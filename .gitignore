@@ -1,0 +1,9 @@
+/data/
+/bin/
+/*.exe
+/.idea/
+/web/node_modules/
+/web/dist/
+/.env
+/internal/console/dist/*
+!/internal/console/dist/.gitkeep

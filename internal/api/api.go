@@ -1,0 +1,138 @@
+// Package api 是中心对外的全部 HTTP 接口：健康检查、控制台的登录与管理接口、执行器接入接口，以及控制台页面。
+//
+// 控制台接口在 /api/v1 下，登录后才能调；执行器接入接口在 /api/v1/executor 下，凭执行器接入令牌调用。
+package api
+
+import (
+	"context"
+	"crypto/subtle"
+	"io"
+	"log/slog"
+	"net/http"
+	"runtime"
+	"runtime/debug"
+	"strings"
+	"time"
+
+	"github.com/gin-gonic/gin"
+	"gorm.io/gorm"
+
+	"github.com/Lookfukc/job-center/internal/auth"
+	"github.com/Lookfukc/job-center/internal/config"
+	consoleui "github.com/Lookfukc/job-center/internal/console"
+	"github.com/Lookfukc/job-center/internal/respond"
+)
+
+// ExecutorTokenHeader 是执行器接入令牌所在的请求头。
+const ExecutorTokenHeader = "X-Job-Center-Token"
+
+// API 装着处理接口要用的东西。
+type API struct {
+	cfg       *config.Config
+	log       *slog.Logger
+	version   string
+	goVersion string
+	db        *gorm.DB
+	auth      *auth.Service
+	started   time.Time
+
+	// Leader 说明这个实例现在是不是调度主实例；为空时按「是」算。调度器接进来时设置。
+	Leader func() bool
+}
+
+// New 建接口集合。
+func New(cfg *config.Config, log *slog.Logger, version string, db *gorm.DB, authSvc *auth.Service) *API {
+	return &API{
+		cfg:       cfg,
+		log:       log,
+		version:   version,
+		goVersion: runtime.Version() + " " + runtime.GOOS + "/" + runtime.GOARCH,
+		db:        db,
+		auth:      authSvc,
+		started:   time.Now(),
+	}
+}
+
+// Router 装出全部接口。
+func (a *API) Router() *gin.Engine {
+	r := gin.New()
+	// 中心在反向代理后面时，请求头里的 X-Forwarded-For 才可信；否则一律按直连地址算。
+	if a.cfg.TrustProxy {
+		_ = r.SetTrustedProxies([]string{"0.0.0.0/0", "::/0"})
+	} else {
+		_ = r.SetTrustedProxies(nil)
+	}
+	r.Use(gin.CustomRecoveryWithWriter(io.Discard, func(c *gin.Context, rec any) {
+		a.log.Error("接口处理出错", "method", c.Request.Method, "path", c.Request.URL.Path, "panic", rec, "stack", string(debug.Stack()))
+		c.AbortWithStatusJSON(http.StatusInternalServerError, respond.Body{Code: http.StatusInternalServerError, Msg: "服务内部错误"})
+	}))
+	if a.log.Enabled(context.Background(), slog.LevelDebug) {
+		r.Use(a.requestLog())
+	}
+
+	r.GET("/healthz", a.healthz)
+
+	v1 := r.Group("/api/v1")
+	v1.POST("/auth/login", a.login)
+	v1.POST("/auth/refresh", a.refresh)
+
+	authed := v1.Group("", a.auth.Middleware())
+	authed.POST("/auth/logout", a.logout)
+	authed.GET("/auth/profile", a.profile)
+	authed.PUT("/auth/password", a.changePassword)
+	authed.GET("/system/info", a.systemInfo)
+
+	pages := consoleui.Handler()
+	r.NoRoute(func(c *gin.Context) {
+		if strings.HasPrefix(c.Request.URL.Path, "/api/") {
+			c.JSON(http.StatusNotFound, respond.Body{Code: http.StatusNotFound, Msg: "接口不存在"})
+			return
+		}
+		if pages == nil {
+			c.String(http.StatusNotFound, "控制台页面没有构建进来。接口在 /api/v1 下，文档见 https://github.com/Lookfukc/job-center")
+			return
+		}
+		pages.ServeHTTP(c.Writer, c.Request)
+	})
+	return r
+}
+
+// healthz 是健康检查：数据库连得上就返回 200。镜像的健康检查和负载均衡用它。
+func (a *API) healthz(c *gin.Context) {
+	ctx, cancel := context.WithTimeout(c.Request.Context(), 2*time.Second)
+	defer cancel()
+	pool, err := a.db.DB()
+	if err == nil {
+		err = pool.PingContext(ctx)
+	}
+	if err != nil {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"status": "down", "db": err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"status": "ok"})
+}
+
+// executorAuth 是执行器接入接口的凭据校验：请求头里的执行器接入令牌要和配置里的一致。
+func (a *API) executorAuth() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		got := []byte(c.GetHeader(ExecutorTokenHeader))
+		if len(got) == 0 || subtle.ConstantTimeCompare(got, []byte(a.cfg.ExecutorToken)) != 1 {
+			c.AbortWithStatusJSON(http.StatusUnauthorized, respond.Body{Code: http.StatusUnauthorized, Msg: "执行器接入令牌不正确"})
+			return
+		}
+		c.Next()
+	}
+}
+
+// requestLog 在 debug 级别下记每个请求：方法、路径、状态码、来源地址、耗时。
+func (a *API) requestLog() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		start := time.Now()
+		c.Next()
+		if c.Request.URL.Path == "/healthz" {
+			return
+		}
+		a.log.Debug("收到请求", "method", c.Request.Method, "path", c.Request.URL.Path,
+			"status", c.Writer.Status(), "ip", c.ClientIP(), "elapsed", time.Since(start).Round(time.Millisecond).String())
+	}
+}
