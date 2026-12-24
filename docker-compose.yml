@@ -1,0 +1,68 @@
+# job-center 的部署示例：docker compose up -d --build
+#
+#   8080  控制台页面、管理接口、执行器接入接口，都在这一个端口上
+#
+# 写成 ${变量:-默认值} 的设置不用改这个文件：在环境变量里设，或者照着 .env.example 写一份 .env
+# 放在这个文件旁边（docker compose 会自动读取）。每个变量的含义见 README 的「配置」。
+#
+# 管理员账号、密码和执行器接入令牌没有默认值，不设起不来。
+
+services:
+  job-center:
+    build:
+      context: .
+      args:
+        VERSION: "${JOB_CENTER_VERSION:-0.1.0}"
+        VCS_REF: "${JOB_CENTER_VCS_REF:-unknown}"
+        # 构建时的下载源。国内网络在启动前设成镜像源，例如：
+        #   GOPROXY=https://goproxy.cn,direct NPM_CONFIG_REGISTRY=https://registry.npmmirror.com docker compose up -d --build
+        GOPROXY: "${GOPROXY:-https://proxy.golang.org,direct}"
+        NPM_CONFIG_REGISTRY: "${NPM_CONFIG_REGISTRY:-https://registry.npmjs.org/}"
+    # 用发布出来的镜像时把 JOB_CENTER_IMAGE 设成镜像名和版本（如 ghcr.io/lookfukc/job-center:0.1.0），
+    # 删掉上面的 build，启动时不加 --build
+    image: ${JOB_CENTER_IMAGE:-job-center:latest}
+    container_name: job-center
+    restart: unless-stopped
+    # 收到退出信号后先把在途请求做完、放掉调度主实例的锁，最多 15 秒
+    stop_grace_period: 20s
+    ports:
+      # 各个业务程序（执行器）要能访问到中心：它们向这个端口报心跳，中心按它们报的地址回调。
+      # JOB_CENTER_BIND 是宿主机上的监听地址：默认对所有网卡开放；
+      # 只给本机的程序用、或者前面有 Nginx 等反向代理时，设成 127.0.0.1。
+      - "${JOB_CENTER_BIND:-0.0.0.0}:${JOB_CENTER_PORT:-8080}:8080"
+    environment:
+      JOB_CENTER_ADDRESS: ":8080"
+      JOB_CENTER_DATA_DIR: /data
+      JOB_CENTER_DB_DRIVER: "${JOB_CENTER_DB_DRIVER:-sqlite}"
+      JOB_CENTER_DB_DSN: "${JOB_CENTER_DB_DSN:-}"
+      JOB_CENTER_ADMIN_USER: "${JOB_CENTER_ADMIN_USER:?没有设置管理员用户名，照 .env.example 填一份 .env}"
+      JOB_CENTER_ADMIN_PASSWORD: "${JOB_CENTER_ADMIN_PASSWORD:?没有设置管理员密码，照 .env.example 填一份 .env}"
+      JOB_CENTER_EXECUTOR_TOKEN: "${JOB_CENTER_EXECUTOR_TOKEN:?没有设置执行器接入令牌（至少 16 位），照 .env.example 填一份 .env}"
+      JOB_CENTER_AUTO_CREATE: "${JOB_CENTER_AUTO_CREATE:-false}"
+      JOB_CENTER_TRUST_PROXY: "${JOB_CENTER_TRUST_PROXY:-false}"
+      JOB_CENTER_RETENTION_DAYS: "${JOB_CENTER_RETENTION_DAYS:-30}"
+      JOB_CENTER_ACCESS_TOKEN_TTL: "${JOB_CENTER_ACCESS_TOKEN_TTL:-2h}"
+      JOB_CENTER_REFRESH_TOKEN_TTL: "${JOB_CENTER_REFRESH_TOKEN_TTL:-168h}"
+      JOB_CENTER_LOG_LEVEL: "${JOB_CENTER_LOG_LEVEL:-info}"
+      JOB_CENTER_LOG_FORMAT: "${JOB_CENTER_LOG_FORMAT:-text}"
+      # 时间表按这个时区计算。时区数据库已经编进程序里，写时区名就行
+      TZ: "${TZ:-Asia/Shanghai}"
+    volumes:
+      # 用命名卷最省事；要放到指定目录就换成绑定挂载，并保证目录对 UID 1000 可写：
+      #   - ./data:/data
+      - job-center-data:/data
+    healthcheck:
+      # 镜像里没有 curl/wget，用 job-center 自带的探活子命令
+      test: ["CMD", "/job-center", "healthcheck"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "3"
+
+volumes:
+  job-center-data:

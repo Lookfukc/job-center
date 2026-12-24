@@ -1,7 +1,7 @@
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 LDFLAGS = -s -w -X main.version=$(VERSION)
 
-.PHONY: all web build test vet dev clean docker sdk-test sdk-e2e sdk-vet \
+.PHONY: all web build test vet dev clean docker up down sdk-test sdk-e2e sdk-vet \
 	java-package java-test java-e2e
 
 all: web build
@@ -49,5 +49,15 @@ dev:
 clean:
 	rm -rf bin sdk/java/target
 
+# 镜像：页面的构建在 Dockerfile 里完成，本机只需要 Docker。
+# 国内网络加下载源参数：--build-arg GOPROXY=https://goproxy.cn,direct --build-arg NPM_CONFIG_REGISTRY=https://registry.npmmirror.com
+VCS_REF ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo unknown)
 docker:
-	docker build -t job-center:$(VERSION) .
+	docker build --build-arg VERSION=$(VERSION) --build-arg VCS_REF=$(VCS_REF) -t job-center:$(VERSION) .
+
+# 用 docker-compose.yml 起一套。配置照 .env.example 填一份 .env 放在仓库根目录。
+up:
+	docker compose up -d --build
+
+down:
+	docker compose down

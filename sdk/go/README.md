@@ -10,8 +10,6 @@
 go get github.com/Lookfukc/job-center/sdk/go@latest
 ```
 
-还没发布时可以先指到本地：`go mod edit -replace github.com/Lookfukc/job-center/sdk/go=../job-center/sdk/go`
-
 ## 接入
 
 能直接跑的例子在 [example/main.go](example/main.go)。核心就三步：

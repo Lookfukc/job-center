@@ -19,11 +19,9 @@
 <dependency>
     <groupId>io.github.lookfukc</groupId>
     <artifactId>job-center-spring-boot-starter</artifactId>
-    <version>0.1.0-SNAPSHOT</version>
+    <version>0.1.0</version>
 </dependency>
 ```
-
-还没有发布到任何仓库。在仓库根目录跑 `make java-install`，装进本机的 Maven 库就能用。
 
 ## 配置
 

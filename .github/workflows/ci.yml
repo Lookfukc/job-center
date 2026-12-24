@@ -1,0 +1,123 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  center:
+    name: 调度中心
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: 格式
+        run: test -z "$(gofmt -l main.go internal)"
+      - name: go vet
+        run: go vet ./...
+      - name: 单元测试
+        run: go test -race -count=1 ./...
+
+  sdk-go:
+    name: Go SDK
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: go vet
+        run: cd sdk/go && go vet -tags e2e ./...
+      - name: 单元测试
+        run: cd sdk/go && go test -race -count=1 ./...
+      # 端到端测试会自己把调度中心编译出来、起一个，再用 SDK 连上去跑一圈
+      - name: 端到端测试
+        run: cd sdk/go && go test -race -tags e2e -count=1 ./...
+
+  web:
+    name: 控制台
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm ci --no-audit --no-fund
+      - run: npm run lint
+      - run: npm run build
+
+  sdk-java:
+    name: Java Starter（JDK ${{ matrix.java }}，Spring Boot ${{ matrix.label }}）
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - java: 8
+            boot: ""
+            label: 默认版本
+          - java: 8
+            boot: "2.1.17.RELEASE"
+            label: "2.1"
+          - java: 17
+            boot: ""
+            label: 默认版本
+          - java: 17
+            boot: "3.5.8"
+            label: "3.5"
+          - java: 17
+            boot: "4.2.1"
+            label: "4.2"
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: ${{ matrix.java }}
+          cache: maven
+      - name: 单元测试
+        run: mvn -B -f sdk/java/pom.xml verify ${{ matrix.boot && format('-Dspring-boot.version={0}', matrix.boot) || '' }}
+
+  sdk-java-e2e:
+    name: Java Starter 端到端
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 17
+          cache: maven
+      # 端到端测试会自己把调度中心编译出来、起一个，再用一个真的 Spring Boot 应用连上去跑一圈
+      - run: mvn -B -f sdk/java/pom.xml verify -Pe2e
+
+  image:
+    name: 镜像
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/build-push-action@v7
+        with:
+          context: .
+          push: false
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
