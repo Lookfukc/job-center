@@ -63,6 +63,9 @@ func New(cfg *config.Config, log *slog.Logger, version string, db *gorm.DB, auth
 // Router 装出全部接口。
 func (a *API) Router() *gin.Engine {
 	r := gin.New()
+	// 接口不做「多了或少了斜杠就重定向」：跟过去的请求可能不再带登录令牌，看到的是莫名其妙的 401。
+	// /api/… 的路径必须写对，错了直接 404。页面路由不受影响，一样交回给控制台。
+	r.RedirectTrailingSlash = false
 	// 中心在反向代理后面时，请求头里的 X-Forwarded-For 才可信；否则一律按直连地址算。
 	if a.cfg.TrustProxy {
 		_ = r.SetTrustedProxies([]string{"0.0.0.0/0", "::/0"})

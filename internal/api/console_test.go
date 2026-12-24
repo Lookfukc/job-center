@@ -27,7 +27,7 @@ func TestConsolePages(t *testing.T) {
 	}
 
 	index := rec.Body.String()
-	for _, path := range []string{"/", "/login", "/runs/abc", "/jobs?app=demo", "/index.html"} {
+	for _, path := range []string{"/", "/login", "/runs/abc", "/jobs?app=demo", "/index.html", "/login/"} {
 		rec := httptest.NewRecorder()
 		r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
 		if rec.Code != http.StatusOK {
@@ -86,5 +86,22 @@ func TestConsolePages(t *testing.T) {
 	}
 	if n, err := io.Copy(io.Discard, rec.Body); err != nil || n == 0 {
 		t.Errorf("GET /%s：正文 %d 字节、出错 %v，要非空", m, n, err)
+	}
+}
+
+// 接口路径的斜杠要写对：多了斜杠不做重定向，直接 404。
+// 重定向过去的请求可能不再带登录令牌，调用方看到的是莫名其妙的「登录已失效」。
+func TestAPIDoesNotRedirectOnTrailingSlash(t *testing.T) {
+	_, r := newTestAPI(t)
+
+	for _, path := range []string{"/api/v1/", "/api/v1/runs/", "/api/v1/jobs/1/", "/api/v1/auth/profile/"} {
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+		if rec.Code != http.StatusNotFound || rec.Header().Get("Location") != "" {
+			t.Errorf("GET %s：状态码 %d、Location %q，要 404 且不重定向", path, rec.Code, rec.Header().Get("Location"))
+		}
+		if !strings.Contains(rec.Header().Get("Content-Type"), "application/json") {
+			t.Errorf("GET %s：Content-Type %q，要 JSON", path, rec.Header().Get("Content-Type"))
+		}
 	}
 }
