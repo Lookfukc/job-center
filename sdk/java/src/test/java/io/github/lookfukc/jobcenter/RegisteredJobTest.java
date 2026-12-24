@@ -1,0 +1,154 @@
+package io.github.lookfukc.jobcenter;
+
+import org.junit.jupiter.api.Test;
+
+import java.lang.reflect.Method;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+import java.util.Map;
+
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/** 登记信息：两种写法的默认值、报给中心的清单、登记时的校验。 */
+class RegisteredJobTest {
+
+    static class Annotated {
+        @JobCenterJob(name = "annotated")
+        public String run(JobContext ctx) {
+            return "x";
+        }
+    }
+
+    private static JobDefinition.Builder def(String name) {
+        return JobDefinition.builder().name(name).handler(ctx -> "done");
+    }
+
+    private static String repeat(char c, int n) {
+        char[] chars = new char[n];
+        Arrays.fill(chars, c);
+        return new String(chars);
+    }
+
+    @Test
+    void annotationAndDefinitionStartFromTheSameDefaults() throws Exception {
+        Method method = Annotated.class.getMethod("run", JobContext.class);
+        RegisteredJob a = RegisteredJob.fromAnnotation(method.getAnnotation(JobCenterJob.class), ctx -> "x",
+                "注解方法 Annotated.run()");
+        RegisteredJob d = RegisteredJob.fromDefinition(def("annotated").build(), "JobDefinition bean x");
+        assertEquals(a.spec(), d.spec());
+        assertArrayEquals(new String[] { "name", "blockStrategy", "routeStrategy" }, new ArrayList<>(d.spec().keySet()).toArray());
+        assertEquals("annotated", d.toString());
+        assertEquals("", d.title);
+        assertEquals(0, d.timeoutSec);
+        // 没写 handler 的 JobDefinition：登记时就报错，不会等到跑的时候
+        IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
+                () -> RegisteredJob.fromDefinition(JobDefinition.builder().name("nohandler").build(), "JobDefinition bean nohandler"));
+        assertTrue(e.getMessage().contains("没有任务方法"), e.getMessage());
+        assertThrows(IllegalArgumentException.class, () -> RegisteredJob.fromDefinition(null, "x"));
+    }
+
+    @Test
+    void theSpecCarriesEverythingThatWasSetAndNothingThatWasNot() {
+        JobDefinition full = def("cleanup.tmp").title("清理临时文件").description("删 7 天前的临时文件").cron("0 30 3 * * *")
+                .param("days=7").timeout(Duration.ofMillis(90_500)).blockStrategy(BlockStrategy.COVER)
+                .routeStrategy(RouteStrategy.FAILOVER).retryCount(3).retryInterval(Duration.ofSeconds(45)).build();
+        Map<String, Object> spec = RegisteredJob.fromDefinition(full, "测试").spec();
+        assertArrayEquals(new String[] { "name", "title", "description", "cron", "param", "timeoutSec", "blockStrategy",
+                "routeStrategy", "retryCount", "retryIntervalSec" }, spec.keySet().toArray());
+        assertEquals("cleanup.tmp", spec.get("name"));
+        assertEquals("清理临时文件", spec.get("title"));
+        assertEquals("删 7 天前的临时文件", spec.get("description"));
+        assertEquals("0 30 3 * * *", spec.get("cron"));
+        assertEquals("days=7", spec.get("param"));
+        assertEquals(91, spec.get("timeoutSec"), "超时向上取整到秒");
+        assertEquals("cover", spec.get("blockStrategy"));
+        assertEquals("failover", spec.get("routeStrategy"));
+        assertEquals(3, spec.get("retryCount"));
+        assertEquals(45, spec.get("retryIntervalSec"));
+    }
+
+    @Test
+    void durationsRoundUpToWholeSecondsAndZeroOrNegativeMeansZero() {
+        JobDefinition d = def("d").timeout(Duration.ofNanos(1)).retryInterval(Duration.ofMillis(2500))
+                .timeoutSec(120).retryIntervalSec(30).build();
+        assertEquals(120, d.timeoutSec(), "后写的覆盖先写的");
+        assertEquals(30, d.retryIntervalSec());
+        assertEquals(1, def("a").timeout(Duration.ofNanos(1)).build().timeoutSec());
+        assertEquals(1, def("b").retryInterval(Duration.ofNanos(1)).build().retryIntervalSec());
+        assertEquals(3, def("b").retryInterval(Duration.ofMillis(2500)).build().retryIntervalSec(), "2.5 秒算 3 秒");
+        assertEquals(2, def("c").timeout(Duration.ofMillis(2000)).build().timeoutSec(), "正好 2 秒就是 2");
+    }
+
+    @Test
+    void toBuilderCopiesEveryFieldAndNullStrategiesFallBackToTheDefaults() throws Exception {
+        JobDefinition full = def("cleanup.tmp").title("t").description("d").cron("c").param("p").timeoutSec(9)
+                .blockStrategy(BlockStrategy.COVER).routeStrategy(RouteStrategy.ROUND).retryCount(2).retryIntervalSec(7)
+                .handler(ctx -> "h").build();
+        JobDefinition copy = full.toBuilder().build();
+        assertEquals(full.toString(), copy.toString());
+        assertEquals("t", copy.title());
+        assertEquals("d", copy.description());
+        assertEquals("c", copy.cron());
+        assertEquals("p", copy.param());
+        assertEquals(9, copy.timeoutSec());
+        assertEquals(BlockStrategy.COVER, copy.blockStrategy());
+        assertEquals(RouteStrategy.ROUND, copy.routeStrategy());
+        assertEquals(2, copy.retryCount());
+        assertEquals(7, copy.retryIntervalSec());
+        assertEquals("h", copy.handler().handle(null));
+        JobDefinition nulled = def("n").blockStrategy(null).routeStrategy(null).handler(null).build();
+        assertEquals(BlockStrategy.SERIAL, nulled.blockStrategy());
+        assertEquals(RouteStrategy.FIRST, nulled.routeStrategy());
+        assertEquals(0, def("z").timeout(Duration.ZERO).retryInterval(Duration.ofSeconds(-5)).build().retryIntervalSec());
+        assertEquals(0, def("z").timeout(null).build().timeoutSec());
+    }
+
+    @Test
+    void everyFieldIsCheckedAgainstTheCentersLimitsWhenRegistered() {
+        RegisteredJob ok = RegisteredJob.fromDefinition(def(repeat('a', 63)).title(repeat('t', 127))
+                .description(repeat('d', 2000)).cron(repeat('c', 127)).timeoutSec(86400).retryCount(10)
+                .retryIntervalSec(3600).build(), "测试");
+        assertEquals(repeat('t', 127), ok.title);
+        Object[][] bad = { { def(repeat('a', 64)), "任务名" }, { def("bad name"), "任务名" }, { def("任务"), "任务名" },
+                { def(""), "任务名" }, { def(null), "任务名" }, { def("ok").title(repeat('t', 128)), "Title" },
+                { def("ok").description(repeat('d', 2001)), "Description" }, { def("ok").cron(repeat('c', 128)), "定时表达式" },
+                { def("ok").timeoutSec(-1), "超时" }, { def("ok").timeoutSec(86401), "超时" },
+                { def("ok").retryCount(11), "重试次数" }, { def("ok").retryCount(-1), "重试次数" },
+                { def("ok").retryIntervalSec(3601), "重试间隔" }, { def("ok").retryIntervalSec(-1), "重试间隔" } };
+        for (Object[] c : bad) {
+            IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
+                    () -> RegisteredJob.fromDefinition(((JobDefinition.Builder) c[0]).build(), "测试"), String.valueOf(c[1]));
+            assertTrue(e.getMessage().contains((String) c[1]), c[1] + " → " + e.getMessage());
+        }
+        // 汉字按字算，不按字节算
+        assertEquals(repeat('字', 127), RegisteredJob.fromDefinition(def("han").title(repeat('字', 127)).build(), "测试").title);
+        // 校验时带上来源，报错好找
+        IllegalArgumentException where = assertThrows(IllegalArgumentException.class,
+                () -> RegisteredJob.fromDefinition(def("ok").retryCount(99).build(), "JobDefinition bean mine"));
+        assertTrue(where.getMessage().contains("JobDefinition bean mine"), where.getMessage());
+    }
+
+    @Test
+    void specsKeepTheGivenOrderAndInvokingTurnsTheReturnValueIntoText() throws Throwable {
+        RegisteredJob b = RegisteredJob.fromDefinition(def("b").handler(ctx -> "b:" + ctx.param()).build(), "b");
+        RegisteredJob a = RegisteredJob.fromDefinition(def("a").handler(ctx -> null).build(), "a");
+        // 顺序由调用方定（执行器里按名字排好再传进来），这里原样输出
+        List<Object> specs = RegisteredJob.specs(Arrays.asList(b, a));
+        assertEquals("b", ((Map<?, ?>) specs.get(0)).get("name"));
+        assertEquals("a", ((Map<?, ?>) specs.get(1)).get("name"));
+        JobContext context = new Run("r", "demo", b, "b", "p", 0, 0).ctx;
+        assertEquals("b:p", b.invoke(context));
+        assertEquals("", a.invoke(context));
+        // 任务方法抛的异常原样穿出来
+        RegisteredJob boom = RegisteredJob.fromDefinition(def("boom").handler(ctx -> {
+            throw new IllegalStateException("boom");
+        }).build(), "boom");
+        IllegalStateException e = assertThrows(IllegalStateException.class, () -> boom.invoke(context));
+        assertEquals("boom", e.getMessage());
+    }
+}

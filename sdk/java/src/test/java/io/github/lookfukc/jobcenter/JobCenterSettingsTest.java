@@ -1,0 +1,230 @@
+package io.github.lookfukc.jobcenter;
+
+import org.junit.jupiter.api.Test;
+import org.springframework.core.env.MapPropertySource;
+import org.springframework.core.env.StandardEnvironment;
+import org.springframework.core.env.SystemEnvironmentPropertySource;
+
+import java.time.Duration;
+import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.Map;
+
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+class JobCenterSettingsTest {
+
+    @Test
+    void defaultsWhenNothingIsConfigured() {
+        JobCenterSettings s = JobCenterSettings.from(env(Collections.emptyMap()));
+        assertTrue(s.enabled());
+        assertEquals("", s.server());
+        assertEquals("", s.app());
+        assertEquals("", s.token());
+        assertEquals("", s.bind());
+        assertEquals(JobCenterSettings.DEFAULT_PORT, s.port());
+        assertEquals("", s.advertise());
+        assertEquals("", s.version());
+        assertEquals(JobCenterSettings.DEFAULT_SHUTDOWN_TIMEOUT, s.shutdownTimeout());
+        assertFalse(s.instanceName().isEmpty());
+        // 没配 server：不校验，也不会因为缺应用名、令牌报错
+        assertDoesNotThrow(s::validate);
+    }
+
+    @Test
+    void readsEveryPropertyAndFallsBackToTheApplicationName() {
+        Map<String, Object> props = new LinkedHashMap<>();
+        props.put("spring.application.name", "orders");
+        props.put("job-center.server", " http://127.0.0.1:8080/// ");
+        props.put("job-center.token", " 0123456789abcdef0123456789abcdef ");
+        props.put("job-center.port", "0");
+        props.put("job-center.bind", "10.0.0.5");
+        props.put("job-center.advertise", "10.0.0.5:9701");
+        props.put("job-center.instance-name", "orders-1");
+        props.put("job-center.version", "1.2.3");
+        props.put("job-center.shutdown-timeout", "1m30s");
+        JobCenterSettings s = JobCenterSettings.fromEnvironment(env(props));
+        assertEquals("http://127.0.0.1:8080", s.server());
+        assertEquals("orders", s.app());
+        assertEquals("0123456789abcdef0123456789abcdef", s.token());
+        assertEquals(0, s.port());
+        assertEquals("10.0.0.5", s.bind());
+        assertEquals("10.0.0.5:9701", s.advertise());
+        assertEquals("orders-1", s.instanceName());
+        assertEquals("1.2.3", s.version());
+        assertEquals(Duration.ofSeconds(90), s.shutdownTimeout());
+        // job-center.app 优先于 spring.application.name
+        Map<String, Object> both = new LinkedHashMap<>(props);
+        both.put("job-center.app", "billing");
+        assertEquals("billing", JobCenterSettings.from(env(both)).app());
+        assertFalse(JobCenterSettings.from(env(both)).toString().contains("0123456789abcdef"), "toString 不能带令牌");
+    }
+
+    @Test
+    void environmentVariablesMatchThroughSpringsRelaxedRules() {
+        StandardEnvironment e = env(Collections.emptyMap());
+        Map<String, Object> vars = new LinkedHashMap<>();
+        vars.put("JOB_CENTER_SERVER", "http://10.0.0.9:8080");
+        vars.put("JOB_CENTER_APP", "billing");
+        vars.put("JOB_CENTER_TOKEN", "0123456789abcdef0123456789abcdef");
+        vars.put("JOB_CENTER_PORT", "19700");
+        vars.put("JOB_CENTER_INSTANCE_NAME", "host-a");
+        vars.put("JOB_CENTER_VERSION", "v9");
+        vars.put("JOB_CENTER_SHUTDOWN_TIMEOUT", "500ms");
+        vars.put("JOB_CENTER_ENABLED", "OFF");
+        e.getPropertySources().addLast(new SystemEnvironmentPropertySource("env", vars));
+        JobCenterSettings s = JobCenterSettings.fromEnvironment(e);
+        assertEquals("http://10.0.0.9:8080", s.server());
+        assertEquals("billing", s.app());
+        assertEquals(19700, s.port());
+        assertEquals("host-a", s.instanceName());
+        assertEquals("v9", s.version());
+        assertEquals(Duration.ofMillis(500), s.shutdownTimeout());
+        assertFalse(s.enabled());
+    }
+
+    @Test
+    void enabledUnderstandsTheUsualFalseSpellings() {
+        for (String off : new String[] { "false", "FALSE", " off ", "no", "NO", "0" }) {
+            assertFalse(JobCenterSettings.from(env(Collections.singletonMap("job-center.enabled", off))).enabled(), off);
+        }
+        for (String on : new String[] { "true", "yes", "on", "1", "anything", "" }) {
+            assertTrue(JobCenterSettings.from(env(Collections.singletonMap("job-center.enabled", on))).enabled(), on);
+        }
+    }
+
+    @Test
+    void validationNamesThePropertyThatIsWrong() {
+        JobCenterSettings good = base().build();
+        assertDoesNotThrow(good::validate);
+        assertEquals("http://127.0.0.1:8080", good.server());
+
+        String[][] bad = {
+                { "server", "ftp://127.0.0.1", "只能是 http 或 https" },
+                { "server", "http://", "没有主机名" },
+                { "server", "http://127.0.0.1:8080?x=1", "查询参数" },
+                { "server", "http://127.0.0.1:8080#frag", "片段" },
+                { "server", "http://user:pw@127.0.0.1:8080", "用户名密码" },
+                { "server", "not a url", "不合法" },
+                { "app", "", "应用名没有配置" },
+                { "app", "订单系统", "应用名" },
+                { "token", "", "job-center.token" },
+                { "token", "has a space in it 0123456789", "空白字符" },
+                { "token", "short-token-12", "太短" },
+                { "advertise", "localhost", "job-center.advertise" },
+                { "advertise", "localhost:99999", "job-center.advertise" } };
+        for (String[] c : bad) {
+            JobCenterSettings.Builder b = base();
+            if ("server".equals(c[0])) {
+                b.server(c[1]);
+            } else if ("app".equals(c[0])) {
+                b.app(c[1]);
+            } else if ("token".equals(c[0])) {
+                b.token(c[1]);
+            } else {
+                b.advertise(c[1]);
+            }
+            IllegalArgumentException e = assertThrows(IllegalArgumentException.class, b.build()::validate, c[1]);
+            assertTrue(e.getMessage().contains(c[2]), c[1] + " → " + e.getMessage());
+        }
+        // 负的时间长度读不出来，在赋值那一步就报错，轮不到 validate
+        IllegalArgumentException negative = assertThrows(IllegalArgumentException.class, () -> {
+            base().shutdownTimeout("-5s");
+        });
+        assertTrue(negative.getMessage().contains("\"-5s\"") && negative.getMessage().contains("不认识"), negative.getMessage());
+        IllegalArgumentException negativeToo = assertThrows(IllegalArgumentException.class,
+                base().shutdownTimeout(Duration.ofSeconds(-5)).build()::validate);
+        assertTrue(negativeToo.getMessage().contains("负数"), negativeToo.getMessage());
+        // 零是可以的：关闭时不等
+        assertDoesNotThrow(base().shutdownTimeout("0").build()::validate);
+        IllegalArgumentException port = assertThrows(IllegalArgumentException.class, () -> base().port(70000).build().validate());
+        assertTrue(port.getMessage().contains("端口"));
+        assertThrows(IllegalArgumentException.class, () -> base().port(-1).build().validate());
+        // https、[::1] 这种地址都行
+        assertDoesNotThrow(() -> base().server("https://jobs.example.com/prefix").advertise("[::1]:9700").build().validate());
+    }
+
+    private static JobCenterSettings.Builder base() {
+        return JobCenterSettings.builder().server("http://127.0.0.1:8080").app("demo")
+                .token("0123456789abcdef0123456789abcdef");
+    }
+
+    @Test
+    void valuesThatHaveToBeNumbersFailEvenWithoutAServer() {
+        IllegalArgumentException port = assertThrows(IllegalArgumentException.class,
+                () -> JobCenterSettings.from(env(Collections.singletonMap("job-center.port", "abc"))));
+        assertTrue(port.getMessage().contains("job-center.port"));
+        assertThrows(IllegalArgumentException.class,
+                () -> JobCenterSettings.from(env(Collections.singletonMap("job-center.shutdown-timeout", "soon"))));
+        // 越界的端口只有配了 server 才管
+        assertDoesNotThrow(() -> JobCenterSettings.from(env(Collections.singletonMap("job-center.port", "70000"))).validate());
+    }
+
+    @Test
+    void durationsAcceptEveryDocumentedSpelling() {
+        assertEquals(Duration.ofMillis(500), JobCenterSettings.parseDuration("500ms"));
+        assertEquals(Duration.ofSeconds(10), JobCenterSettings.parseDuration("10s"));
+        assertEquals(Duration.ofSeconds(90), JobCenterSettings.parseDuration("1m30s"));
+        assertEquals(Duration.ofHours(2), JobCenterSettings.parseDuration("2h"));
+        assertEquals(Duration.ofSeconds(90), JobCenterSettings.parseDuration("90"));
+        assertEquals(Duration.ofMillis(1500), JobCenterSettings.parseDuration("1.5s"));
+        assertEquals(Duration.ofSeconds(3723), JobCenterSettings.parseDuration(" 1h 2m 3s "));
+        assertEquals(Duration.ofSeconds(3723), JobCenterSettings.parseDuration("1h2m3s"));
+        assertEquals(Duration.ofSeconds(3723), JobCenterSettings.parseDuration("3600s 123s"));
+        for (String bad : new String[] { "", "   ", "soon", "5x", "-5s", "1 s 2", "1..5s", "99999999999999999999h" }) {
+            assertThrows(IllegalArgumentException.class, () -> JobCenterSettings.parseDuration(bad), bad);
+        }
+        assertThrows(IllegalArgumentException.class, () -> JobCenterSettings.parseDuration(null));
+    }
+
+    @Test
+    void namesAndRunIdsFollowTheWiredRules() {
+        for (String ok : new String[] { "a", "report.jobs-2_x", "ABC.123" }) {
+            assertTrue(JobCenterSettings.isValidName(ok), ok);
+        }
+        for (String bad : new String[] { null, "", "a b", "订单", "a/b", repeat('a', 64) }) {
+            assertFalse(JobCenterSettings.isValidName(bad), String.valueOf(bad));
+        }
+        assertTrue(JobCenterSettings.isValidName(repeat('a', 63)));
+        assertTrue(JobCenterSettings.isValidRunId("r-1_aB9"));
+        assertTrue(JobCenterSettings.isValidRunId(repeat('r', 64)));
+        for (String bad : new String[] { null, "", "a.b", "a b", repeat('r', 65) }) {
+            assertFalse(JobCenterSettings.isValidRunId(bad), String.valueOf(bad));
+        }
+    }
+
+    private static String repeat(char c, int n) {
+        char[] chars = new char[n];
+        java.util.Arrays.fill(chars, c);
+        return new String(chars);
+    }
+
+    @Test
+    void blockAndRouteStrategiesRoundTripThroughTheirWireNames() {
+        assertEquals("serial", BlockStrategy.SERIAL.wire());
+        assertEquals("discard", BlockStrategy.DISCARD.wire());
+        assertEquals("cover", BlockStrategy.COVER.wire());
+        assertEquals("first", RouteStrategy.FIRST.wire());
+        assertEquals("round", RouteStrategy.ROUND.wire());
+        assertEquals("failover", RouteStrategy.FAILOVER.wire());
+        for (BlockStrategy b : BlockStrategy.values()) {
+            assertEquals(b, BlockStrategy.fromWire(b.wire()));
+        }
+        for (RouteStrategy r : RouteStrategy.values()) {
+            assertEquals(r, RouteStrategy.fromWire(r.wire()));
+        }
+    }
+
+    /** 一个干净的 Environment：没有机器上的环境变量和系统属性，只有给的那几项。 */
+    static StandardEnvironment env(Map<String, Object> props) {
+        StandardEnvironment e = new StandardEnvironment();
+        e.getPropertySources().remove(StandardEnvironment.SYSTEM_ENVIRONMENT_PROPERTY_SOURCE_NAME);
+        e.getPropertySources().remove(StandardEnvironment.SYSTEM_PROPERTIES_PROPERTY_SOURCE_NAME);
+        e.getPropertySources().addFirst(new MapPropertySource("test", props));
+        return e;
+    }
+}

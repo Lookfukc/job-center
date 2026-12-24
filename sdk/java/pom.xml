@@ -1,0 +1,132 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+  <modelVersion>4.0.0</modelVersion>
+
+  <groupId>io.github.lookfukc</groupId>
+  <artifactId>job-center-spring-boot-starter</artifactId>
+  <version>0.1.0-SNAPSHOT</version>
+  <packaging>jar</packaging>
+
+  <name>job-center-spring-boot-starter</name>
+  <description>job-center 调度中心的 Java 执行器：把 Spring Bean 里的方法登记成任务，报心跳、收下发、跑任务、报日志和结果。</description>
+  <url>https://github.com/Lookfukc/job-center</url>
+
+  <properties>
+    <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+    <project.reporting.outputEncoding>UTF-8</project.reporting.outputEncoding>
+    <!-- 一个 jar 走天下：JDK 8 的字节码，只依赖 Spring Framework 自己的 API。换 Spring Boot 版本只用改这一个属性：mvn -Dspring-boot.version=3.5.8 verify -->
+    <spring-boot.version>2.7.18</spring-boot.version>
+    <!-- Boot 2.1 起的 BOM 都管了 JUnit 5 的版本；万一看不到版本号就用这个兜底 -->
+    <junit-bom.version>5.10.2</junit-bom.version>
+    <maven.compiler.source>1.8</maven.compiler.source>
+    <maven.compiler.target>1.8</maven.compiler.target>
+    <!-- 端到端测试默认不跑（要把仓库根目录的调度中心编译出来起一个）：要跑加 -Pe2e -->
+    <jobcenter.excludedGroups>e2e</jobcenter.excludedGroups>
+  </properties>
+
+  <dependencyManagement>
+    <dependencies>
+      <!-- 先写 Boot 的 BOM：它管到的版本以它为准， Starter 才能在 2.1 到 4.x 之间跟着各自的 Spring 版本走 -->
+      <dependency>
+        <groupId>org.springframework.boot</groupId>
+        <artifactId>spring-boot-dependencies</artifactId>
+        <version>${spring-boot.version}</version>
+        <type>pom</type>
+        <scope>import</scope>
+      </dependency>
+      <!-- Boot 的 BOM 没管到的（比如太老的版本里没有 JUnit 5）才用这个 -->
+      <dependency>
+        <groupId>org.junit</groupId>
+        <artifactId>junit-bom</artifactId>
+        <version>${junit-bom.version}</version>
+        <type>pom</type>
+        <scope>import</scope>
+      </dependency>
+    </dependencies>
+  </dependencyManagement>
+
+  <dependencies>
+    <!-- 编译只用到 Spring Framework 自己的 API（spring-context 带进 spring-core / spring-aop / spring-jcl），
+         编译期看不到 spring-boot 的类，也就不可能偷偷依赖它。版本跟着 Spring Boot 的 BOM 走。
+         optional：用这个 Starter 的程序里本来就有 Spring，这里不替它定版本 -->
+    <dependency>
+      <groupId>org.springframework</groupId>
+      <artifactId>spring-context</artifactId>
+      <optional>true</optional>
+    </dependency>
+
+    <!-- 只有测试用得到 Spring Boot：端到端测试要起一个真的 Spring Boot 应用 -->
+    <dependency>
+      <groupId>org.springframework.boot</groupId>
+      <artifactId>spring-boot-starter</artifactId>
+      <scope>test</scope>
+    </dependency>
+
+    <!-- Boot 2.1 / 2.2 默认还是 JUnit 4，所以显式写上 JUnit 5 -->
+    <dependency>
+      <groupId>org.junit.jupiter</groupId>
+      <artifactId>junit-jupiter</artifactId>
+      <scope>test</scope>
+    </dependency>
+  </dependencies>
+
+  <build>
+    <plugins>
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-compiler-plugin</artifactId>
+        <version>3.13.0</version>
+      </plugin>
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-jar-plugin</artifactId>
+        <version>3.4.2</version>
+        <configuration>
+          <archive>
+            <manifestEntries>
+              <Automatic-Module-Name>io.github.lookfukc.jobcenter</Automatic-Module-Name>
+            </manifestEntries>
+          </archive>
+        </configuration>
+      </plugin>
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-surefire-plugin</artifactId>
+        <version>3.5.4</version>
+        <configuration>
+          <!-- 源码、断言信息里都有中文；测试 JVM 按 UTF-8 读文件、输出 -->
+          <argLine>-Dfile.encoding=UTF-8</argLine>
+          <excludedGroups>${jobcenter.excludedGroups}</excludedGroups>
+          <trimStackTrace>false</trimStackTrace>
+          <systemPropertyVariables>
+            <!-- 单个测试卡死时别挂着：默认 3 分钟 -->
+            <junit.jupiter.execution.timeout.default>180 s</junit.jupiter.execution.timeout.default>
+            <junit.jupiter.execution.timeout.thread.mode.default>SEPARATE_THREAD</junit.jupiter.execution.timeout.thread.mode.default>
+          </systemPropertyVariables>
+        </configuration>
+      </plugin>
+    </plugins>
+  </build>
+
+  <profiles>
+    <!-- JDK 9 及以上用 release=8 编译：不碰高版本 JDK 才有的 API，出来的字节码在 JDK 8 上也能跑。JDK 8 上不认 release，用 source/target -->
+    <profile>
+      <id>jdk9-plus</id>
+      <activation>
+        <jdk>[9,)</jdk>
+      </activation>
+      <properties>
+        <maven.compiler.release>8</maven.compiler.release>
+      </properties>
+    </profile>
+    <!-- 端到端测试：mvn -Pe2e verify -->
+    <profile>
+      <id>e2e</id>
+      <properties>
+        <jobcenter.excludedGroups>none</jobcenter.excludedGroups>
+      </properties>
+    </profile>
+  </profiles>
+</project>
