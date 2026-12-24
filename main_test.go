@@ -3,8 +3,27 @@ package main
 import (
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"testing"
 )
+
+func TestInDocker(t *testing.T) {
+	dir := t.TempDir()
+	t.Cleanup(func() { dockerEnvFile = "/.dockerenv" })
+
+	dockerEnvFile = filepath.Join(dir, "missing")
+	if inDocker() {
+		t.Error("没有标记文件时不算在容器里")
+	}
+	dockerEnvFile = filepath.Join(dir, "dockerenv")
+	if err := os.WriteFile(dockerEnvFile, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if !inDocker() {
+		t.Error("有标记文件时算在容器里")
+	}
+}
 
 func TestDisplayAddr(t *testing.T) {
 	cases := map[string]string{

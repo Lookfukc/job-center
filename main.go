@@ -17,6 +17,9 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	// 把时区数据库编进二进制：镜像里没有 /usr/share/zoneinfo，TZ 环境变量照样生效。
+	// 时间表按中心所在的时区计算，所以时区设得对不对，决定任务是不是在预期的时刻跑。
+	_ "time/tzdata"
 
 	"github.com/gin-gonic/gin"
 
@@ -129,7 +132,8 @@ func logStartup(log *slog.Logger, cfg *config.Config) {
 		"autoCreate", cfg.AutoCreate,
 	)
 	log.Info("控制台： http://" + displayAddr(cfg.Address))
-	if host, _, err := net.SplitHostPort(cfg.Address); err == nil && (host == "" || host == "0.0.0.0" || host == "::") {
+	// 容器里的网卡地址在宿主机外面访问不到，端口映射由编排工具决定，所以不打印这一行
+	if host, _, err := net.SplitHostPort(cfg.Address); err == nil && (host == "" || host == "0.0.0.0" || host == "::") && !inDocker() {
 		if ip := nicIPv4(); ip != "" {
 			log.Info("局域网： http://" + net.JoinHostPort(ip, portOf(cfg.Address)))
 		}
@@ -231,6 +235,15 @@ func displayAddr(addr string) string {
 		return net.JoinHostPort("127.0.0.1", port)
 	}
 	return addr
+}
+
+// dockerEnvFile 是 Docker 在每个容器根目录放的标记文件。
+var dockerEnvFile = "/.dockerenv"
+
+// inDocker 判断进程是不是跑在 Docker 容器里。
+func inDocker() bool {
+	_, err := os.Stat(dockerEnvFile)
+	return err == nil
 }
 
 // portOf 取监听地址里的端口；取不出来按默认端口算。
