@@ -92,6 +92,18 @@ jobs:
           cache: maven
       - name: 单元测试
         run: mvn -B -f sdk/java/pom.xml verify ${{ matrix.boot && format('-Dspring-boot.version={0}', matrix.boot) || '' }}
+      # 没过时把失败的用例和原因写成注解，在运行页面上直接能看到；完整的报告另外上传
+      - name: 失败的用例
+        if: failure()
+        run: python3 .github/scripts/failed_tests.py sdk/java/target/surefire-reports
+      - name: 上传测试报告
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: surefire-java${{ matrix.java }}-boot${{ matrix.boot || 'default' }}
+          path: sdk/java/target/surefire-reports/
+          if-no-files-found: ignore
+          retention-days: 14
 
   sdk-java-e2e:
     name: Java Starter 端到端
@@ -108,6 +120,17 @@ jobs:
           cache: maven
       # 端到端测试会自己把调度中心编译出来、起一个，再用一个真的 Spring Boot 应用连上去跑一圈
       - run: mvn -B -f sdk/java/pom.xml verify -Pe2e
+      - name: 失败的用例
+        if: failure()
+        run: python3 .github/scripts/failed_tests.py sdk/java/target/surefire-reports
+      - name: 上传测试报告
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: surefire-java-e2e
+          path: sdk/java/target/surefire-reports/
+          if-no-files-found: ignore
+          retention-days: 14
 
   image:
     name: 镜像
