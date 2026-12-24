@@ -24,7 +24,11 @@ import (
 	"github.com/Lookfukc/job-center/internal/auth"
 	"github.com/Lookfukc/job-center/internal/config"
 	consoleui "github.com/Lookfukc/job-center/internal/console"
+	"github.com/Lookfukc/job-center/internal/executor"
+	"github.com/Lookfukc/job-center/internal/jobs"
 	"github.com/Lookfukc/job-center/internal/logging"
+	"github.com/Lookfukc/job-center/internal/runs"
+	"github.com/Lookfukc/job-center/internal/scheduler"
 	"github.com/Lookfukc/job-center/internal/store"
 )
 
@@ -75,7 +79,8 @@ func run() int {
 		}
 	}()
 
-	if err := store.Migrate(context.Background(), db, instanceID()); err != nil {
+	instance := instanceID()
+	if err := store.Migrate(context.Background(), db, instance); err != nil {
 		log.Error("job-center 异常退出", "err", err)
 		return 1
 	}
@@ -87,8 +92,14 @@ func run() int {
 		return 1
 	}
 
-	a := api.New(cfg, log, version, db, authSvc)
-	a.Leader = func() bool { return true }
+	client := executor.NewClient(cfg.ExecutorToken)
+	jobsSvc := jobs.New(db, log, cfg.AutoCreate, instance)
+	runsSvc := runs.New(db, log, client)
+	jobsSvc.Killer = runsSvc.KillRemote // 停用、删除、覆盖执行时，通知执行器停手
+	sched := scheduler.New(db, log, client, jobsSvc, runsSvc, instance, time.Second, time.Duration(cfg.RetentionDays)*24*time.Hour)
+
+	a := api.New(cfg, log, version, db, authSvc, jobsSvc, runsSvc)
+	a.Leader = sched.Leading
 
 	logStartup(log, cfg)
 	if created {
@@ -101,8 +112,12 @@ func run() int {
 	ctx, stop := context.WithCancel(context.Background())
 	defer stop()
 	go housekeeping(ctx, log, authSvc)
+	go sched.Run(ctx)
 
-	return serveExit(serve(log, cfg.Address, a.Router()))
+	code := serveExit(serve(log, cfg.Address, a.Router()))
+	stop()       // 让调度循环停下来、放掉主实例的锁
+	sched.Stop() // 等在途的下发请求发完，再关数据库
+	return code
 }
 
 // logStartup 打印启动信息：版本、运行环境、访问地址。

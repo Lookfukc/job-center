@@ -58,6 +58,7 @@ type Job struct {
 	ID               uint64 `gorm:"primaryKey"`
 	App              string `gorm:"size:63;uniqueIndex:idx_jobs_app_name;not null"`
 	Name             string `gorm:"size:63;uniqueIndex:idx_jobs_app_name;not null"` // 代码里的任务名
+	FromCode         bool   `gorm:"not null"`                                       // 代码里声明的任务（页面上手动登记的是 false）。只有这类任务会在代码里删掉之后被标成 Missing
 	Title            string `gorm:"size:127;not null"`
 	Description      string `gorm:"type:text"`
 	Param            string `gorm:"type:text"`         // 执行时传给任务的参数
@@ -68,6 +69,7 @@ type Job struct {
 	RetryCount       int    `gorm:"not null"`          // 失败后最多重试几次
 	RetryIntervalSec int    `gorm:"not null"`          // 每次重试前等多少秒
 	Enabled          bool   `gorm:"not null"`          // 停用后既不定时执行，也不能手动执行
+	Missing          bool   `gorm:"not null"`          // 代码里声明过、但应用在线的执行器都不再上报它（多半是代码里删掉了）：不再定时执行
 	NextTrigger      Time   `gorm:"type:bigint;index"` // 下一次定时触发的时刻；不定时执行或已停用时是零值
 	LastTrigger      Time   `gorm:"type:bigint"`       // 最近一次触发（定时或手动）的时刻
 	Decl             string `gorm:"type:text"`         // 代码里声明的设置，JobDecl 的 JSON；没有代码声明是 {}
@@ -78,6 +80,25 @@ type Job struct {
 
 // TableName 是存任务的表。
 func (Job) TableName() string { return "jobs" }
+
+// ParseSettings 读出任务的代码声明和页面上改过的项。
+func (j *Job) ParseSettings() (JobDecl, JobOverrides, error) {
+	decl, err := ParseDecl(j.Decl)
+	if err != nil {
+		return decl, JobOverrides{}, err
+	}
+	overrides, err := ParseOverrides(j.Overrides)
+	return decl, overrides, err
+}
+
+// Effective 返回任务实际生效的设置（没有填默认值的原始叠加结果）。
+func (j *Job) Effective() (JobDecl, error) {
+	decl, overrides, err := j.ParseSettings()
+	if err != nil {
+		return decl, err
+	}
+	return Effective(decl, overrides), nil
+}
 
 // 触发一次执行的原因。
 const (
@@ -104,6 +125,11 @@ func RunFinal(status string) bool {
 		return true
 	}
 	return false
+}
+
+// FinalStatuses 是所有结束状态。
+func FinalStatuses() []string {
+	return []string{RunSuccess, RunFailed, RunKilled, RunLost, RunSkipped}
 }
 
 // JobRun 是一次执行。重试的每一次各占一行，RetryOf 指向它重试的那一次。

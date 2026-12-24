@@ -1,0 +1,376 @@
+package jobs
+
+import (
+	"context"
+	"encoding/json"
+	"sort"
+	"strings"
+	"time"
+
+	"gorm.io/gorm"
+
+	"github.com/Lookfukc/job-center/internal/apperr"
+	"github.com/Lookfukc/job-center/internal/executor"
+	"github.com/Lookfukc/job-center/internal/model"
+	"github.com/Lookfukc/job-center/internal/schedule"
+	"github.com/Lookfukc/job-center/internal/store"
+)
+
+// ErrNoInstance：应用没有在线的执行器。
+var ErrNoInstance = apperr.Conflict("应用没有在线的执行器")
+
+// HeartbeatRequest 是执行器报心跳时带来的内容。
+type HeartbeatRequest struct {
+	App     string          `json:"app" binding:"required"`
+	Address string          `json:"address" binding:"required"` // 执行器自己监听的地址，host:port
+	Name    string          `json:"name,omitempty"`             // 实例的名字，只用来显示
+	Version string          `json:"version,omitempty"`
+	Jobs    []model.JobSpec `json:"jobs"`
+}
+
+// Heartbeat 记下执行器还活着，并把它上报的任务清单和库里的档案对一遍。
+//
+// 清单对账按应用加锁：同一个应用的几个实例同时报心跳时，只有一个做对账，别的只更新自己那一行。
+func (s *Service) Heartbeat(ctx context.Context, req HeartbeatRequest) error {
+	app, address := strings.TrimSpace(req.App), strings.TrimSpace(req.Address)
+	if !model.ValidJobName(app) {
+		return apperr.BadRequest("应用名不合法：%s", model.UserNameRule)
+	}
+	if !executor.ValidAddress(address) {
+		return apperr.BadRequest("address 要写成 host:port，是执行器自己监听的地址，中心要能访问到它")
+	}
+	specs, err := cleanSpecs(req.Jobs)
+	if err != nil {
+		return err
+	}
+	now := s.now()
+	raw, _ := json.Marshal(specs)
+	at := model.FromTime(now)
+
+	err = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		res := tx.Model(&model.Instance{}).
+			Where("app = ? AND address = ?", app, address).
+			Updates(map[string]any{"name": req.Name, "version": req.Version, "jobs": string(raw), "last_beat": at})
+		if res.Error != nil {
+			return res.Error
+		}
+		if res.RowsAffected == 0 {
+			return tx.Create(&model.Instance{
+				App: app, Address: address, Name: req.Name, Version: req.Version, Jobs: string(raw),
+				Registered: at, LastBeat: at,
+			}).Error
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+
+	lock := "jobs-sync:" + app
+	held, err := store.TryLock(ctx, s.db, lock, s.instance, 30*time.Second)
+	if err != nil {
+		return err
+	}
+	if !held {
+		return nil // 同应用的别的实例正在对账，清单差不了多少，等它下一次心跳
+	}
+	defer func() { _ = store.ReleaseLock(context.Background(), s.db, lock, s.instance) }()
+	return s.syncApp(ctx, app, now)
+}
+
+// cleanSpecs 检查上报的任务清单：任务名要合法、不能重复、设置要合法（定时表达式要能解析），按名字排好序。
+func cleanSpecs(specs []model.JobSpec) ([]model.JobSpec, error) {
+	out := make([]model.JobSpec, 0, len(specs))
+	seen := map[string]bool{}
+	for _, spec := range specs {
+		name := strings.TrimSpace(spec.Name)
+		if !model.ValidJobName(name) {
+			return nil, apperr.BadRequest("上报的任务清单里有不合法的任务名: %s", name)
+		}
+		if seen[name] {
+			continue
+		}
+		seen[name] = true
+		if err := spec.JobDecl.Validate(); err != nil {
+			return nil, apperr.BadRequest("任务 %s 的设置不合法: %s", name, err)
+		}
+		if !schedule.Valid(spec.Cron) {
+			_, err := schedule.Parse(spec.Cron)
+			return nil, apperr.BadRequest("任务 %s 的定时表达式不合法: %s", name, err)
+		}
+		spec.Name = name
+		out = append(out, spec)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	return out, nil
+}
+
+// syncApp 把应用 app 的在线实例上报的任务清单合起来，和库里的档案对一遍：
+// 代码里新加的任务建档（如果开了自动建档）、代码里改了的设置透给档案、代码里删掉的任务标成 Missing。
+func (s *Service) syncApp(ctx context.Context, app string, now time.Time) error {
+	union, err := s.reportedDecls(ctx, app, now)
+	if err != nil || len(union) == 0 {
+		return err
+	}
+	var existing []model.Job
+	if err := s.db.WithContext(ctx).Where("app = ?", app).Find(&existing).Error; err != nil {
+		return err
+	}
+	byName := map[string]*model.Job{}
+	for i := range existing {
+		byName[existing[i].Name] = &existing[i]
+	}
+	since := model.FromTime(now)
+	for _, name := range sortNames(union) {
+		decl := union[name]
+		job, ok := byName[name]
+		if !ok {
+			if !s.autoCreate {
+				continue // 等人在页面上登记
+			}
+			stored := decl.WithDefaults()
+			created := &model.Job{
+				App: app, Name: name, FromCode: true, Decl: decl.JSON(), Overrides: "{}",
+				Enabled: true, NextTrigger: s.nextTrigger(stored, true, since), Created: since, Updated: since,
+			}
+			apply(created, stored)
+			if err := s.db.WithContext(ctx).Create(created).Error; err != nil {
+				return err
+			}
+			s.log.Info("自动建档", "app", app, "name", name)
+			continue
+		}
+		if err := s.syncOne(ctx, job, decl, since); err != nil {
+			return err
+		}
+	}
+	for _, job := range existing {
+		if _, ok := union[job.Name]; ok || !job.FromCode || job.Missing {
+			continue
+		}
+		// 代码里声明过、现在在线的实例都不再上报：多半是代码里删掉了。停掉定时触发，等人来删除档案。
+		if err := s.db.WithContext(ctx).Model(&model.Job{}).Where("id = ?", job.ID).
+			Updates(map[string]any{"missing": true, "next_trigger": 0, "updated": since}).Error; err != nil {
+			return err
+		}
+		s.log.Info("在线的执行器都不再上报这个任务，已停止定时触发", "app", app, "name", job.Name)
+	}
+	return nil
+}
+
+// syncOne 把代码里现在的声明同步到已有的档案上：页面上改过的项留着，没改的项跟着代码变。
+func (s *Service) syncOne(ctx context.Context, job *model.Job, decl model.JobDecl, since model.Time) error {
+	_, overrides, err := job.ParseSettings()
+	if err != nil {
+		return err
+	}
+	stored := model.Effective(decl, overrides).WithDefaults()
+	if job.Missing || !job.FromCode || job.Decl != decl.JSON() || stored.Cron != job.Cron ||
+		stored.BlockStrategy != job.BlockStrategy || stored.RouteStrategy != job.RouteStrategy ||
+		stored.TimeoutSec != job.TimeoutSec || stored.RetryCount != job.RetryCount || stored.RetryIntervalSec != job.RetryIntervalSec ||
+		stored.Title != job.Title || stored.Description != job.Description || stored.Param != job.Param {
+		cols := columnMap(stored)
+		cols["decl"], cols["from_code"], cols["missing"], cols["updated"] = decl.JSON(), true, false, since
+		if stored.Cron != job.Cron || job.Missing {
+			cols["next_trigger"] = s.nextTrigger(stored, job.Enabled, since)
+		}
+		return s.db.WithContext(ctx).Model(&model.Job{}).Where("id = ?", job.ID).Updates(cols).Error
+	}
+	return nil
+}
+
+// Live 返回应用 app 此刻在线的实例，按地址排好序。
+func (s *Service) Live(ctx context.Context, app string, now time.Time) ([]model.Instance, error) {
+	var list []model.Instance
+	err := s.db.WithContext(ctx).
+		Where("app = ? AND last_beat >= ?", app, model.FromTime(now.Add(-LiveAfter))).
+		Order("address").Find(&list).Error
+	return list, err
+}
+
+// reportedDecls 把应用 app 的在线实例各自上报的任务清单合成一份：任务名 → 设置。
+//
+// 同一个任务几份清单写的不一样时（发版中途），按地址排序靠后的那份算：结果只和此刻在线的实例有关，和谁先报心跳无关。
+func (s *Service) reportedDecls(ctx context.Context, app string, now time.Time) (map[string]model.JobDecl, error) {
+	live, err := s.Live(ctx, app, now)
+	if err != nil {
+		return nil, err
+	}
+	union := map[string]model.JobDecl{}
+	for _, inst := range live {
+		var specs []model.JobSpec
+		if err := json.Unmarshal([]byte(inst.Jobs), &specs); err != nil {
+			s.log.Warn("执行器上报的任务清单读不出来", "app", app, "address", inst.Address, "err", err)
+			continue
+		}
+		for _, spec := range specs {
+			union[spec.Name] = spec.JobDecl
+		}
+	}
+	return union, nil
+}
+
+// InstanceView 是页面上的一行执行器实例。
+type InstanceView struct {
+	App        string     `json:"app"`
+	Address    string     `json:"address"`
+	Name       string     `json:"name"`
+	Version    string     `json:"version"`
+	Jobs       int        `json:"jobs"` // 上报的任务数
+	Live       bool       `json:"live"`
+	Registered model.Time `json:"registered"`
+	LastBeat   model.Time `json:"lastBeat"`
+}
+
+// Instances 列出实例，按最近心跳从新到旧。app 给了只列那个应用的；onlyLive 为真只列在线的。
+func (s *Service) Instances(ctx context.Context, app string, onlyLive bool) ([]InstanceView, error) {
+	now := s.now()
+	q := s.db.WithContext(ctx).Model(&model.Instance{})
+	if app != "" {
+		q = q.Where("app = ?", app)
+	}
+	if onlyLive {
+		q = q.Where("last_beat >= ?", model.FromTime(now.Add(-LiveAfter)))
+	}
+	var rows []model.Instance
+	if err := q.Order("last_beat DESC").Limit(1000).Find(&rows).Error; err != nil {
+		return nil, err
+	}
+	out := make([]InstanceView, 0, len(rows))
+	for _, r := range rows {
+		var specs []model.JobSpec
+		_ = json.Unmarshal([]byte(r.Jobs), &specs)
+		out = append(out, InstanceView{
+			App: r.App, Address: r.Address, Name: r.Name, Version: r.Version, Jobs: len(specs),
+			Live: r.LastBeat.Time.After(now.Add(-LiveAfter)), Registered: r.Registered, LastBeat: r.LastBeat,
+		})
+	}
+	return out, nil
+}
+
+// AppView 是页面上的一行应用。
+type AppView struct {
+	App        string     `json:"app"`
+	Instances  int        `json:"instances"`  // 在线的实例数
+	Jobs       int        `json:"jobs"`       // 库里的任务数
+	Reported   int        `json:"reported"`   // 在线实例上报的任务数
+	Registered int        `json:"registered"` // 上报的任务里已经建档的数
+	LatestBeat model.Time `json:"latestBeat"`
+}
+
+// Apps 列出全部应用：库里有的、或者有实例报过心跳的。
+func (s *Service) Apps(ctx context.Context) ([]AppView, error) {
+	now := s.now()
+	type count struct {
+		App string
+		N   int
+	}
+	var jobs, live []count
+	if err := s.db.WithContext(ctx).Model(&model.Job{}).Select("app, COUNT(*) AS n").Group("app").Scan(&jobs).Error; err != nil {
+		return nil, err
+	}
+	if err := s.db.WithContext(ctx).Model(&model.Instance{}).Select("app, COUNT(*) AS n").
+		Where("last_beat >= ?", model.FromTime(now.Add(-LiveAfter))).Group("app").Scan(&live).Error; err != nil {
+		return nil, err
+	}
+	var beats []struct {
+		App    string
+		Latest model.Time
+	}
+	if err := s.db.WithContext(ctx).Model(&model.Instance{}).Select("app, MAX(last_beat) AS latest").Group("app").Scan(&beats).Error; err != nil {
+		return nil, err
+	}
+	views := map[string]*AppView{}
+	get := func(app string) *AppView {
+		v, ok := views[app]
+		if !ok {
+			v = &AppView{App: app}
+			views[app] = v
+		}
+		return v
+	}
+	for _, r := range jobs {
+		get(r.App).Jobs = r.N
+	}
+	for _, r := range live {
+		get(r.App).Instances = r.N
+	}
+	for _, r := range beats {
+		get(r.App).LatestBeat = r.Latest
+	}
+	for _, v := range views {
+		if v.Instances == 0 {
+			continue
+		}
+		reported, err := s.Reported(ctx, v.App)
+		if err != nil {
+			return nil, err
+		}
+		v.Reported = len(reported)
+		for _, r := range reported {
+			if r.Registered {
+				v.Registered++
+			}
+		}
+	}
+	out := make([]AppView, 0, len(views))
+	for _, v := range views {
+		out = append(out, *v)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].App < out[j].App })
+	return out, nil
+}
+
+// Reported 是在线的执行器上报的一个任务。
+type Reported struct {
+	model.JobSpec
+	Registered bool     `json:"registered"` // 库里有没有它的档案
+	JobID      string   `json:"jobId,omitempty"`
+	From       []string `json:"from"` // 哪些实例上报了它
+}
+
+// Reported 返回应用 app 的在线实例上报的任务清单（合起来的），标明哪些已经建档。应用不在线时返回空。
+func (s *Service) Reported(ctx context.Context, app string) ([]Reported, error) {
+	live, err := s.Live(ctx, app, s.now())
+	if err != nil {
+		return nil, err
+	}
+	merged := map[string]*Reported{}
+	for _, inst := range live {
+		var specs []model.JobSpec
+		if err := json.Unmarshal([]byte(inst.Jobs), &specs); err != nil {
+			continue
+		}
+		for _, spec := range specs {
+			r, ok := merged[spec.Name]
+			if !ok {
+				r = &Reported{}
+				merged[spec.Name] = r
+			}
+			r.JobSpec, r.From = spec, append(r.From, inst.Address) // 靠后的地址覆盖靠前的，同 reportedDecls
+		}
+	}
+	var jobs []model.Job
+	if err := s.db.WithContext(ctx).Select("id", "name").Where("app = ?", app).Find(&jobs).Error; err != nil {
+		return nil, err
+	}
+	for _, j := range jobs {
+		if r, ok := merged[j.Name]; ok {
+			r.Registered, r.JobID = true, JobID(j.ID)
+		}
+	}
+	out := make([]Reported, 0, len(merged))
+	for _, name := range sortReported(merged) {
+		out = append(out, *merged[name])
+	}
+	return out, nil
+}
+
+func sortReported(m map[string]*Reported) []string {
+	names := make([]string, 0, len(m))
+	for name := range m {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return names
+}

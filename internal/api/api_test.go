@@ -13,9 +13,13 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"gorm.io/gorm"
 
 	"github.com/Lookfukc/job-center/internal/auth"
 	"github.com/Lookfukc/job-center/internal/config"
+	"github.com/Lookfukc/job-center/internal/executor"
+	"github.com/Lookfukc/job-center/internal/jobs"
+	"github.com/Lookfukc/job-center/internal/runs"
 	"github.com/Lookfukc/job-center/internal/store"
 )
 
@@ -42,12 +46,30 @@ func newTestAPI(t *testing.T) (*API, *gin.Engine) {
 	if _, err := svc.Bootstrap(context.Background(), testUser, testPass); err != nil {
 		t.Fatal(err)
 	}
-	a := New(cfg, slog.New(slog.NewTextHandler(io.Discard, nil)), "test", db, svc)
+	jobSvc, runSvc := newJobServices(t, cfg, db)
+	a := New(cfg, slog.New(slog.NewTextHandler(io.Discard, nil)), "test", db, svc, jobSvc, runSvc)
 	return a, a.Router()
 }
 
-// call 发一个请求，返回状态码和响应体。
+// newJobServices 建任务和执行两个服务，接到一个假执行器上。
+func newJobServices(t *testing.T, cfg *config.Config, db *gorm.DB) (*jobs.Service, *runs.Service) {
+	t.Helper()
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	client := executor.NewClient(cfg.ExecutorToken)
+	jobSvc := jobs.New(db, log, cfg.AutoCreate, "test")
+	runSvc := runs.New(db, log, client)
+	jobSvc.Killer = runSvc.KillRemote
+	return jobSvc, runSvc
+}
+
+// call 发一个带管理员登录令牌的请求，返回状态码和响应体。
 func call(t *testing.T, r http.Handler, method, path, token string, body any) (int, map[string]any) {
+	t.Helper()
+	return callExec(t, r, method, path, "", token, body)
+}
+
+// callExec 发一个带执行器接入令牌的请求，返回状态码和响应体。executorToken、adminToken 为空时对应的请求头不带。
+func callExec(t *testing.T, r http.Handler, method, path, executorToken, adminToken string, body any) (int, map[string]any) {
 	t.Helper()
 	var buf bytes.Buffer
 	if body != nil {
@@ -57,8 +79,11 @@ func call(t *testing.T, r http.Handler, method, path, token string, body any) (i
 	}
 	req := httptest.NewRequest(method, path, &buf)
 	req.Header.Set("Content-Type", "application/json")
-	if token != "" {
-		req.Header.Set("Authorization", "Bearer "+token)
+	if adminToken != "" {
+		req.Header.Set("Authorization", "Bearer "+adminToken)
+	}
+	if executorToken != "" {
+		req.Header.Set("X-Job-Center-Token", executorToken)
 	}
 	w := httptest.NewRecorder()
 	r.ServeHTTP(w, req)

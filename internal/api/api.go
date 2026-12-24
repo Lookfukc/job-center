@@ -1,6 +1,7 @@
 // Package api 是中心对外的全部 HTTP 接口：健康检查、控制台的登录与管理接口、执行器接入接口，以及控制台页面。
 //
 // 控制台接口在 /api/v1 下，登录后才能调；执行器接入接口在 /api/v1/executor 下，凭执行器接入令牌调用。
+// 路径里带 :id 的是任务编号（十进制），带 :runId 的是一次执行的编号。
 package api
 
 import (
@@ -20,7 +21,9 @@ import (
 	"github.com/Lookfukc/job-center/internal/auth"
 	"github.com/Lookfukc/job-center/internal/config"
 	consoleui "github.com/Lookfukc/job-center/internal/console"
+	"github.com/Lookfukc/job-center/internal/jobs"
 	"github.com/Lookfukc/job-center/internal/respond"
+	"github.com/Lookfukc/job-center/internal/runs"
 )
 
 // ExecutorTokenHeader 是执行器接入令牌所在的请求头。
@@ -34,6 +37,8 @@ type API struct {
 	goVersion string
 	db        *gorm.DB
 	auth      *auth.Service
+	jobs      *jobs.Service
+	runs      *runs.Service
 	started   time.Time
 
 	// Leader 说明这个实例现在是不是调度主实例；为空时按「是」算。调度器接进来时设置。
@@ -41,7 +46,7 @@ type API struct {
 }
 
 // New 建接口集合。
-func New(cfg *config.Config, log *slog.Logger, version string, db *gorm.DB, authSvc *auth.Service) *API {
+func New(cfg *config.Config, log *slog.Logger, version string, db *gorm.DB, authSvc *auth.Service, jobSvc *jobs.Service, runSvc *runs.Service) *API {
 	return &API{
 		cfg:       cfg,
 		log:       log,
@@ -49,6 +54,8 @@ func New(cfg *config.Config, log *slog.Logger, version string, db *gorm.DB, auth
 		goVersion: runtime.Version() + " " + runtime.GOOS + "/" + runtime.GOARCH,
 		db:        db,
 		auth:      authSvc,
+		jobs:      jobSvc,
+		runs:      runSvc,
 		started:   time.Now(),
 	}
 }
@@ -72,7 +79,7 @@ func (a *API) Router() *gin.Engine {
 
 	r.GET("/healthz", a.healthz)
 
-	v1 := r.Group("/api/v1")
+	v1 := r.Group("/api/v1", a.limitBody())
 	v1.POST("/auth/login", a.login)
 	v1.POST("/auth/refresh", a.refresh)
 
@@ -81,6 +88,30 @@ func (a *API) Router() *gin.Engine {
 	authed.GET("/auth/profile", a.profile)
 	authed.PUT("/auth/password", a.changePassword)
 	authed.GET("/system/info", a.systemInfo)
+
+	authed.GET("/apps", a.listApps)
+	authed.GET("/instances", a.listInstances)
+	authed.GET("/reported", a.listReported)
+
+	authed.GET("/jobs", a.listJobs)
+	authed.POST("/jobs", a.createJob)
+	authed.GET("/jobs/:id", a.getJob)
+	authed.PUT("/jobs/:id", a.updateJob)
+	authed.DELETE("/jobs/:id", a.deleteJob)
+	authed.PUT("/jobs/:id/enabled", a.setEnabled)
+	authed.POST("/jobs/:id/revert", a.revertJob)
+	authed.POST("/jobs/:id/run", a.triggerJob)
+
+	authed.GET("/runs", a.listRuns)
+	authed.GET("/runs/:runId", a.getRun)
+	authed.GET("/runs/:runId/logs", a.runLogs)
+	authed.POST("/runs/:runId/kill", a.killRun)
+
+	// 执行器接入接口：凭执行器接入令牌，不走管理员的登录。
+	exec := v1.Group("/executor", a.executorAuth())
+	exec.POST("/heartbeat", a.executorHeartbeat)
+	exec.POST("/runs/:runId/report", a.executorReport)
+	exec.POST("/runs/:runId/logs", a.executorLogs)
 
 	pages := consoleui.Handler()
 	r.NoRoute(func(c *gin.Context) {
@@ -120,6 +151,19 @@ func (a *API) executorAuth() gin.HandlerFunc {
 			c.AbortWithStatusJSON(http.StatusUnauthorized, respond.Body{Code: http.StatusUnauthorized, Msg: "执行器接入令牌不正确"})
 			return
 		}
+		c.Next()
+	}
+}
+
+// limitBody 限制请求体的大小：控制台接口 1 MB，执行器推日志的接口 16 MB。超了的读请求体时会出错，按 400 处理。
+func (a *API) limitBody() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		const mb = 1 << 20
+		limit := int64(mb)
+		if strings.HasPrefix(c.Request.URL.Path, "/api/v1/executor/") {
+			limit = 16 * mb
+		}
+		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, limit)
 		c.Next()
 	}
 }
