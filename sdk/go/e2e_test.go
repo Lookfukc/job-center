@@ -1,0 +1,502 @@
+//go:build e2e
+
+// 端到端测试：把调度中心编译出来起一个，让 SDK 真的连上去跑一圈。
+// 单测里的中心是假的，这里验证的是 SDK 和真中心的接口对得上：心跳建档、手动执行、
+// 定时触发、日志、失败、人工终止、超时。
+//
+// 默认不跑，要显式打开（中心在仓库根目录，所以要先把它构建一遍）：
+//
+//	go test -tags e2e -count=1 -v ./...
+package jobcenter_test
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"sort"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	jobcenter "github.com/Lookfukc/job-center/sdk/go"
+)
+
+const (
+	executorToken = "e2e-token-0123456789abcdef"
+	adminUser     = "admin"
+	adminPassword = "e2e-admin-password"
+	appName       = "e2e-demo"
+)
+
+func TestSDKAgainstCenter(t *testing.T) {
+	center := startCenter(t)
+	a := &api{base: center.base, client: &http.Client{Timeout: 10 * time.Second}}
+
+	// 管理员登录，拿调用管理接口的令牌。
+	data := a.call(t, http.MethodPost, "/api/v1/auth/login", map[string]string{"userName": adminUser, "password": adminPassword})
+	a.token = fmt.Sprint(obj(data)["access_token"])
+	if a.token == "" {
+		t.Fatal("登录没返回 access_token")
+	}
+
+	// hang：一直挂着，直到被终止。slow：挂 2 秒以上，等中心按超时终止。
+	hangStarted := make(chan error, 1)
+	hangStopped := make(chan error, 1)
+	slowStopped := make(chan error, 1)
+	exe, err := jobcenter.New(jobcenter.Config{
+		Center:  center.base,
+		Token:   executorToken,
+		App:     appName,
+		Name:    "inst-1",
+		Version: "e2e",
+		Address: "127.0.0.1:0", // 中心也在本机，不走网卡
+		Logger:  testLogger(t),
+	})
+	if err != nil {
+		t.Fatalf("新建执行器: %v", err)
+	}
+	exe.MustRegister(jobcenter.Job{
+		Name:  "hello",
+		Title: "问好",
+		Cron:  "*/5 * * * * *",
+		Param: "世界",
+		Run: func(ctx context.Context) (string, error) {
+			jobcenter.Logger(ctx).Info("开始问好", "参数", jobcenter.Param(ctx))
+			return "你好，" + jobcenter.Param(ctx), nil
+		},
+	})
+	exe.MustRegister(jobcenter.Job{
+		Name: "boom",
+		Run: func(ctx context.Context) (string, error) {
+			jobcenter.Logger(ctx).Warn("马上失败")
+			return "", errors.New("故意失败")
+		},
+	})
+	exe.MustRegister(jobcenter.Job{
+		Name:    "hang",
+		Timeout: 2 * time.Minute,
+		Run: func(ctx context.Context) (string, error) {
+			hangStarted <- nil
+			<-ctx.Done()
+			hangStopped <- ctx.Err()
+			return "", ctx.Err()
+		},
+	})
+	exe.MustRegister(jobcenter.Job{
+		Name:    "slow",
+		Timeout: 2 * time.Second,
+		Run: func(ctx context.Context) (string, error) {
+			<-ctx.Done()
+			slowStopped <- ctx.Err()
+			return "", ctx.Err()
+		},
+	})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	exited := make(chan error, 1)
+	go func() { exited <- exe.Start(ctx) }()
+	t.Cleanup(func() {
+		cancel()
+		select {
+		case <-exited:
+		case <-time.After(20 * time.Second):
+			t.Error("执行器没有停下来")
+		}
+	})
+
+	// 执行器报第一次心跳时任务清单跟着上去，中心开了自动建档。
+	var jobs map[string]any
+	deadline := time.Now().Add(15 * time.Second)
+	for {
+		if jobs = jobMap(t, a); len(jobs) == 4 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("中心给上报的任务建档：15 秒后只有 %d 个: %v\n上报清单: %s", len(jobs), keys(jobs),
+				a.call(t, http.MethodGet, "/api/v1/reported?app="+appName, nil))
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	if cron := obj(jobs["hello"])["cron"]; cron != "*/5 * * * * *" {
+		t.Errorf("中心记下的定时表达式是 %v，想要 */5 * * * * *", cron)
+	}
+	jobParam, _ := obj(jobs["hello"])["param"].(string)
+
+	// 中心看到的执行器实例。
+	instances := list(a.call(t, http.MethodGet, "/api/v1/instances?app="+appName, nil))
+	if len(instances) != 1 {
+		t.Fatalf("中心看到 %d 个实例，想要 1 个", len(instances))
+	}
+	inst := obj(instances[0])
+	for key, want := range map[string]any{"name": "inst-1", "version": "e2e", "live": true, "jobs": float64(4)} {
+		if inst[key] != want {
+			t.Errorf("实例的 %s 是 %v，想要 %v", key, inst[key], want)
+		}
+	}
+
+	// 手动执行：参数、返回值、日志都走一遍。
+	runID := trigger(t, a, jobs, "hello", "中心")
+	run := waitRun(t, a, runID, 10*time.Second)
+	if run["status"] != "success" || run["result"] != "你好，中心" || run["trigger"] != "manual" || num(run, "attempt") != 0 {
+		t.Fatalf("hello 的执行记录不对: status=%v result=%v trigger=%v attempt=%v", run["status"], run["result"], run["trigger"], run["attempt"])
+	}
+	lines := logLines(t, a, runID)
+	if !containsLine(lines, "开始问好") || !containsLine(lines, "中心") {
+		t.Errorf("中心存的日志里没有任务写的那两行: %v", lines)
+	}
+	if obj(jobs["hello"])["param"] != jobParam {
+		t.Error("只对一次执行生效的参数改掉了任务的参数")
+	}
+
+	// 失败：错误原样带回中心。
+	runID = trigger(t, a, jobs, "boom", "")
+	run = waitRun(t, a, runID, 10*time.Second)
+	if run["status"] != "failed" || !strings.Contains(fmt.Sprint(run["error"]), "故意失败") {
+		t.Fatalf("boom 应该失败并带回原因: status=%v error=%v", run["status"], run["error"])
+	}
+	if n := num(run, "logLines"); n < 1 {
+		t.Errorf("失败的那次执行中心存了 %v 行日志，任务写过一行", n)
+	}
+
+	// 定时触发：hello 每 5 秒一次，走的是任务自己的参数。
+	waitFor(t, "定时触发 hello", 15*time.Second, func() bool {
+		for _, r := range runs(t, a, "hello") {
+			if obj(r)["trigger"] == "cron" && obj(r)["status"] == "success" {
+				if obj(r)["result"] != "你好，"+jobParam {
+					t.Errorf("定时执行用的参数不对: result=%v，任务的参数是 %q", obj(r)["result"], jobParam)
+				}
+				return true
+			}
+		}
+		return false
+	})
+
+	// 人工终止：中心改状态，通知执行器，任务的 ctx 被取消。
+	runID = trigger(t, a, jobs, "hang", "")
+	waitSignal(t, "hang 开始执行", hangStarted, 10*time.Second)
+	run = obj(a.call(t, http.MethodGet, "/api/v1/runs/"+runID, nil))
+	if run["status"] != "running" {
+		t.Fatalf("hang 应该正在执行，现在是 %v", run["status"])
+	}
+	killed := obj(a.call(t, http.MethodPost, "/api/v1/runs/"+runID+"/kill", map[string]string{"reason": "不需要了"}))
+	if killed["status"] != "killed" || !strings.Contains(fmt.Sprint(killed["error"]), "不需要了") {
+		t.Fatalf("终止之后的状态不对: status=%v error=%v", killed["status"], killed["error"])
+	}
+	if err := waitSignal(t, "hang 的 ctx 被取消", hangStopped, 5*time.Second); !errors.Is(err, context.Canceled) {
+		t.Errorf("hang 的 ctx 错误是 %v，想要 context.Canceled", err)
+	}
+
+	// 超时：任务 2 秒没结束。SDK 到点自己取消、报失败（协议「给 SDK 的说明」第 5 条）；
+	// 中心要留 30 秒宽限才动手，所以这里应该是 failed。万一中心先记了，就是 killed。
+	runID = trigger(t, a, jobs, "slow", "")
+	run = waitRun(t, a, runID, 15*time.Second)
+	if (run["status"] != "failed" && run["status"] != "killed") || !strings.Contains(fmt.Sprint(run["error"]), "超时") {
+		t.Fatalf("slow 应该按超时结束: status=%v error=%v", run["status"], run["error"])
+	}
+	if err := waitSignal(t, "slow 的 ctx 被取消", slowStopped, 5*time.Second); !errors.Is(err, context.Canceled) {
+		t.Errorf("slow 的 ctx 错误是 %v，想要 context.Canceled", err)
+	}
+
+	// 再终止一次已经结束的执行：原样返回，不报错。
+	if again := obj(a.call(t, http.MethodPost, "/api/v1/runs/"+runID+"/kill", nil)); again["status"] != run["status"] {
+		t.Errorf("终止已经结束的执行返回了 %v", again)
+	}
+}
+
+// center 是跑起来的调度中心。
+type center struct {
+	base string
+	cmd  *exec.Cmd
+	mu   sync.Mutex
+	out  bytes.Buffer
+}
+
+// startCenter 把仓库根目录的调度中心编译出来，用一个临时数据目录起一个，等它能访问了再返回。
+func startCenter(t *testing.T) *center {
+	t.Helper()
+	tmp := t.TempDir()
+	ext := ""
+	if runtime.GOOS == "windows" {
+		ext = ".exe"
+	}
+	bin := filepath.Join(tmp, "job-center"+ext)
+	root, err := filepath.Abs(filepath.Join("..", ".."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	build := exec.Command("go", "build", "-o", bin, ".")
+	build.Dir = root
+	build.Env = append(os.Environ(), "GOTOOLCHAIN=local")
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("编译调度中心失败: %v\n%s", err, out)
+	}
+
+	addr := freeAddr(t)
+	c := &center{base: "http://" + addr, cmd: exec.Command(bin)}
+	c.cmd.Env = append(os.Environ(),
+		"JOB_CENTER_ADDRESS="+addr,
+		"JOB_CENTER_DATA_DIR="+filepath.Join(tmp, "data"),
+		"JOB_CENTER_ADMIN_USER="+adminUser,
+		"JOB_CENTER_ADMIN_PASSWORD="+adminPassword,
+		"JOB_CENTER_EXECUTOR_TOKEN="+executorToken,
+		"JOB_CENTER_AUTO_CREATE=true",
+		"JOB_CENTER_LOG_LEVEL=debug",
+	)
+	c.cmd.Stdout = &centerWriter{c: c}
+	c.cmd.Stderr = &centerWriter{c: c}
+	if err := c.cmd.Start(); err != nil {
+		t.Fatalf("启动调度中心: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = c.cmd.Process.Kill()
+		_ = c.cmd.Wait()
+		if t.Failed() {
+			log := c.output()
+			if len(log) > 8000 {
+				log = "…（前面省略）…\n" + log[len(log)-8000:]
+			}
+			t.Logf("调度中心的输出:\n%s", log)
+		}
+	})
+
+	client := &http.Client{Timeout: 2 * time.Second}
+	deadline := time.Now().Add(30 * time.Second)
+	for {
+		resp, err := client.Get(c.base + "/healthz")
+		if err == nil {
+			_, _ = io.Copy(io.Discard, resp.Body)
+			_ = resp.Body.Close()
+			if resp.StatusCode == http.StatusOK {
+				break
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("调度中心 30 秒内没有就绪:\n%s", c.output())
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	return c
+}
+
+type centerWriter struct{ c *center }
+
+func (w *centerWriter) Write(p []byte) (int, error) {
+	w.c.mu.Lock()
+	defer w.c.mu.Unlock()
+	return w.c.out.Write(p)
+}
+
+func (c *center) output() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.out.String()
+}
+
+// freeAddr 找一个现在没人用的本机端口。关掉监听到中心真正用上它之间有个极短的空档，本机测试够用。
+func freeAddr(t *testing.T) string {
+	t.Helper()
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := l.Addr().String()
+	if err := l.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return addr
+}
+
+// api 调中心的管理接口。token 空着就是不带令牌。
+type api struct {
+	base   string
+	token  string
+	client *http.Client
+}
+
+// call 发一个请求，返回应答里的 data（已经解成 map / 列表 / 数字 / 字符串）；HTTP 状态或业务码不对就直接判失败。
+func (a *api) call(t *testing.T, method, path string, body any) any {
+	t.Helper()
+	var r io.Reader
+	if body != nil {
+		b, err := json.Marshal(body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r = bytes.NewReader(b)
+	}
+	req, err := http.NewRequest(method, a.base+path, r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if a.token != "" {
+		req.Header.Set("Authorization", "Bearer "+a.token)
+	}
+	resp, err := a.client.Do(req)
+	if err != nil {
+		t.Fatalf("%s %s: %v", method, path, err)
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatalf("%s %s: 读应答: %v", method, path, err)
+	}
+	var env struct {
+		Code int             `json:"code"`
+		Msg  string          `json:"msg"`
+		Data json.RawMessage `json:"data"`
+	}
+	if err := json.Unmarshal(raw, &env); err != nil {
+		t.Fatalf("%s %s: HTTP %d，应答不是 JSON: %s", method, path, resp.StatusCode, raw)
+	}
+	if resp.StatusCode != http.StatusOK || env.Code != http.StatusOK {
+		t.Fatalf("%s %s: HTTP %d code %d: %s", method, path, resp.StatusCode, env.Code, env.Msg)
+	}
+	var data any
+	if len(env.Data) > 0 {
+		if err := json.Unmarshal(env.Data, &data); err != nil {
+			t.Fatalf("%s %s: data 解不开: %v", method, path, err)
+		}
+	}
+	return data
+}
+
+// jobMap 是这个应用的任务，按任务名索引。
+func jobMap(t *testing.T, a *api) map[string]any {
+	t.Helper()
+	m := map[string]any{}
+	for _, item := range list(obj(a.call(t, http.MethodGet, "/api/v1/jobs?app="+appName+"&pageSize=200", nil))["items"]) {
+		if j := obj(item); j["name"] != nil {
+			m[fmt.Sprint(j["name"])] = j
+		}
+	}
+	return m
+}
+
+// trigger 在页面上点一次「立即执行」。param 是只对这一次生效的参数，空串是不带。
+func trigger(t *testing.T, a *api, jobs map[string]any, name, param string) string {
+	t.Helper()
+	var body any
+	if param != "" {
+		body = map[string]string{"param": param}
+	}
+	run := obj(a.call(t, http.MethodPost, "/api/v1/jobs/"+fmt.Sprint(obj(jobs[name])["id"])+"/run", body))
+	if run["status"] != "running" && run["status"] != "queued" {
+		t.Fatalf("执行 %s 登记下来的状态是 %v", name, run["status"])
+	}
+	return fmt.Sprint(run["id"])
+}
+
+// runs 是某个任务的执行记录。
+func runs(t *testing.T, a *api, jobName string) []any {
+	t.Helper()
+	return list(obj(a.call(t, http.MethodGet, "/api/v1/runs?app="+appName+"&jobName="+jobName+"&pageSize=200", nil))["items"])
+}
+
+// waitRun 等一次执行结束，返回最终的记录。
+func waitRun(t *testing.T, a *api, runID string, limit time.Duration) map[string]any {
+	t.Helper()
+	path := "/api/v1/runs/" + runID
+	run := obj(a.call(t, http.MethodGet, path, nil))
+	waitFor(t, "执行 "+runID+" 结束", limit, func() bool {
+		run = obj(a.call(t, http.MethodGet, path, nil))
+		switch run["status"] {
+		case "running", "queued":
+			return false
+		}
+		return true
+	})
+	return run
+}
+
+// logLines 是中心存下来的某次执行的日志行。
+func logLines(t *testing.T, a *api, runID string) []string {
+	t.Helper()
+	var lines []string
+	for _, item := range list(obj(a.call(t, http.MethodGet, "/api/v1/runs/"+runID+"/logs?limit=5000", nil))["items"]) {
+		lines = append(lines, fmt.Sprint(obj(item)["message"]))
+	}
+	return lines
+}
+
+func containsLine(lines []string, want string) bool {
+	for _, line := range lines {
+		if strings.Contains(line, want) {
+			return true
+		}
+	}
+	return false
+}
+
+// keys 是 map 里所有的键，排好序，只为打日志。
+func keys(m map[string]any) []string {
+	s := make([]string, 0, len(m))
+	for k := range m {
+		s = append(s, k)
+	}
+	sort.Strings(s)
+	return s
+}
+
+func waitFor(t *testing.T, what string, limit time.Duration, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(limit)
+	for !cond() {
+		if time.Now().After(deadline) {
+			t.Fatalf("等了 %s：%s", limit, what)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+// waitSignal 等任务方法里发出来的信号，拿不到就判失败；拿到的话把信号里的错误原样交回去。
+func waitSignal(t *testing.T, what string, ch <-chan error, limit time.Duration) error {
+	t.Helper()
+	select {
+	case err := <-ch:
+		return err
+	case <-time.After(limit):
+		t.Fatalf("等了 %s：%s", limit, what)
+		return nil
+	}
+}
+
+func testLogger(t *testing.T) *slog.Logger {
+	return slog.New(slog.NewTextHandler(testWriter{t}, &slog.HandlerOptions{Level: slog.LevelDebug}))
+}
+
+type testWriter struct{ t *testing.T }
+
+func (w testWriter) Write(p []byte) (int, error) {
+	w.t.Logf("[执行器] %s", bytes.TrimRight(p, "\r\n"))
+	return len(p), nil
+}
+
+// obj、list、num 把 JSON 解出来的值换成好用的样子；对不上类型时返回空值。
+func obj(v any) map[string]any {
+	m, _ := v.(map[string]any)
+	return m
+}
+
+func list(v any) []any {
+	if l, ok := v.([]any); ok {
+		return l
+	}
+	return nil
+}
+
+func num(m map[string]any, key string) float64 {
+	n, _ := m[key].(float64)
+	return n
+}
