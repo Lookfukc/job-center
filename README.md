@@ -142,29 +142,31 @@ go get github.com/Lookfukc/job-center/sdk/go@latest
 ```go
 import jobcenter "github.com/Lookfukc/job-center/sdk/go"
 
-exe, err := jobcenter.New(jobcenter.ConfigFromEnv()) // 中心在哪、我是谁、令牌
-if err != nil {
-	log.Fatal(err)
+func main() {
+	log.Fatal(jobcenter.Run()) // 启动执行器，一般放在 main 的最后一行
 }
 
-exe.MustRegister(jobcenter.Job{
-	Name:    "cleanup",
-	Title:   "清理临时文件",
-	Cron:    "0 3 * * *", // 每天 3 点
-	Param:   "/tmp/app",
-	Timeout: 10 * time.Minute,
-	Run: func(ctx context.Context) (string, error) {
-		jobcenter.Logger(ctx).Info("开始清理", "目录", jobcenter.Param(ctx)) // 页面上看得到
-		n, err := clean(ctx, jobcenter.Param(ctx))
-		if err != nil {
-			return "", err // 返回 error 就是这次执行失败
-		}
-		return fmt.Sprintf("删了 %d 个文件", n), nil
-	},
-})
-
-log.Fatal(exe.Run())
+// 每加一个任务就是多一段登记。可以集中放一个文件，也可以放到各自的业务包里。
+func init() {
+	jobcenter.MustRegister(jobcenter.Job{
+		Name:    "cleanup",
+		Title:   "清理临时文件",
+		Cron:    jobcenter.Daily(3, 0), // 每天 3 点；也可以直接写 "0 3 * * *"
+		Param:   "/tmp/app",
+		Timeout: 10 * time.Minute,
+		Run: func(ctx context.Context) (string, error) {
+			jobcenter.Logger(ctx).Info("开始清理", "目录", jobcenter.Param(ctx)) // 日志在页面上看得到
+			n, err := clean(ctx, jobcenter.Param(ctx))
+			if err != nil {
+				return "", err // 返回 error 就是这次执行失败
+			}
+			return fmt.Sprintf("删了 %d 个文件", n), nil
+		},
+	})
+}
 ```
+
+中心地址、应用名、令牌从环境变量读。执行器在 `jobcenter.Run()` 里才建，在那之前登记的任务到时一并登记上；重名、设置不合法在 `MustRegister` 那一行就 panic，不用等到启动。
 
 ```sh
 JOB_CENTER_SERVER=http://127.0.0.1:8080 \
@@ -213,7 +215,7 @@ public class ReportJobs {
 
 | 设置 | 说明 |
 | --- | --- |
-| 时间表 | 5 段（分 时 日 月 周）或 6 段（秒 分 时 日 月 周），也认 `@every 30s`、`@hourly`、`@daily`。空表示不定时，只能在页面上手工执行 |
+| 时间表 | 5 段（分 时 日 月 周）或 6 段（秒 分 时 日 月 周），也认 `@every 30s`、`@hourly`、`@daily`。空表示不定时，只能在页面上手工执行。SDK 里有现成的写法：Go 用 `jobcenter.Daily(3, 0)`、`jobcenter.Every(10 * time.Minute)` 和常量 `jobcenter.CronDaily`；Java 用常量 `Crons.DAILY` 和方法 `Crons.daily(3, 0)` |
 | 参数 | 执行时原样交给任务，`jobcenter.Param(ctx)` / `ctx.param()` 取到 |
 | 超时 | 单次执行的最长时间，到了由执行器取消任务并按失败上报 |
 | 阻塞策略 | 上一次还没跑完、下一次又到点了：排队等（默认）、丢弃这一次、终止上一次马上跑 |
