@@ -12,53 +12,74 @@ go get github.com/Lookfukc/job-center/sdk/go@latest
 
 ## 接入
 
-能直接跑的例子在 [example/main.go](example/main.go)。核心就三步：
+能直接跑的例子在 [example/main.go](example/main.go)。整个程序只启动一次，之后每加一个任务就是多一段登记：
 
 ```go
 import jobcenter "github.com/Lookfukc/job-center/sdk/go"
 
-exe, err := jobcenter.New(jobcenter.ConfigFromEnv()) // 1. 配置：中心在哪、我是谁、令牌
+func main() {
+	log.Fatal(jobcenter.Run()) // 启动，一般放在 main 的最后一行
+}
+
+// 登记任务：设置写在代码里。可以集中放一个文件，也可以放到各自的业务包里。
+func init() {
+	jobcenter.MustRegister(jobcenter.Job{
+		Name:    "cleanup",
+		Title:   "清理临时文件",
+		Cron:    "0 3 * * *",
+		Param:   "/tmp/app",
+		Timeout: 10 * time.Minute,
+		Run: func(ctx context.Context) (string, error) {
+			jobcenter.Logger(ctx).Info("开始清理", "目录", jobcenter.Param(ctx)) // 日志在页面上看得到
+			n, err := clean(ctx, jobcenter.Param(ctx))
+			if err != nil {
+				return "", err // 返回 error 就是这次执行失败
+			}
+			return fmt.Sprintf("删了 %d 个文件", n), nil // 返回的这句话是执行结果
+		},
+	})
+}
+```
+
+中心地址、应用名、令牌从环境变量读（见[配置](#配置)）。执行器在 `Run` 第一次运行时才建，在那之前登记的任务到时一并登记上。
+重名、设置不合法在 `MustRegister` 那一行就 panic，不用等到启动。
+
+包级函数一共这几个：
+
+| 函数 | 说明 |
+| --- | --- |
+| `MustRegister(job)`、`Register(job)` | 登记任务。`Register` 返回 error，`MustRegister` 出错直接 panic |
+| `Run()` | 启动，一直跑到程序退出。自己听 Ctrl+C、SIGTERM |
+| `Start(ctx)` | 启动，ctx 结束它就退出。传程序的主上下文 |
+| `Attach(ctx)` | 启动但不监听端口，接口用 `HTTPHandler()` 挂到程序已有的 HTTP 服务上 |
+| `HTTPHandler()` | 默认执行器的 `http.Handler`，给 `Attach` 用 |
+| `Jobs()` | 已登记的任务名，按字母顺序 |
+| `Default()` | 默认执行器本身（`*Executor`），要调它的其它方法时用 |
+
+想自己管配置（比如在测试里换掉中心地址），就用 `New` 建一个执行器，再用它的方法。
+两种写法选一种，不要混用：包级函数管的是 SDK 自己持有的那一个执行器，`New` 出来的和它不是同一个。
+
+```go
+exe, err := jobcenter.New(jobcenter.ConfigFromEnv()) // 配置：中心在哪、我是谁、令牌
 if err != nil {
 	log.Fatal(err)
 }
 
-exe.MustRegister(jobcenter.Job{ // 2. 登记任务：设置写在代码里
-	Name:    "cleanup",
-	Title:   "清理临时文件",
-	Cron:    "0 3 * * *",
-	Param:   "/tmp/app",
-	Timeout: 10 * time.Minute,
-	Run: func(ctx context.Context) (string, error) {
-		jobcenter.Logger(ctx).Info("开始清理", "目录", jobcenter.Param(ctx)) // 日志在页面上看得到
-		n, err := clean(ctx, jobcenter.Param(ctx))
-		if err != nil {
-			return "", err // 返回 error 就是这次执行失败
-		}
-		return fmt.Sprintf("删了 %d 个文件", n), nil // 返回的这句话是执行结果
-	},
-})
+exe.MustRegister(jobcenter.Job{Name: "cleanup", Run: cleanup})
 
-log.Fatal(exe.Run()) // 3. 启动，一般放在 main 的最后一行
+log.Fatal(exe.Run())
 ```
 
 任务设置随心跳报给中心。之后在中心的页面上可以改，改过的项不再跟代码走，直到在页面上撤掉。
 
-第三步有三种写法：
-
-| 写法 | 适合什么时候 |
-| --- | --- |
-| `exe.Run()` | 程序只为跑任务而活。自己听 Ctrl+C、SIGTERM |
-| `exe.Start(ctx)` | ctx 结束它就退出。传程序的主上下文 |
-| `exe.Attach(ctx)` + `exe.Handler()` | 程序里已经有 HTTP 服务，不想再多开一个端口 |
-
 挂到自己的路由上时，三个接口要挂在**根路径**下。中心只认 `host:port`，回调的也是这个地址的根路径：
 
 ```go
-h := exe.Handler()
+h := jobcenter.HTTPHandler()
 mux.Handle("/run", h)  // 下发执行：POST /run
 mux.Handle("/kill", h) // 终止执行：POST /kill
 mux.Handle("/run/", h) // 查状态：GET /run/<runId>/status
-go func() { _ = exe.Attach(ctx) }()
+go func() { _ = jobcenter.Attach(ctx) }()
 ```
 
 - 挂到子路径下面（比如 `/job-center/run`）中心找不到。
@@ -112,6 +133,20 @@ jobcenter.Job{
 ```
 
 `Cron` 空着表示不定时，只能在页面上点「立即执行」。
+
+`Cron` 也可以用现成的写法，得到的是同样的字符串：
+
+```go
+Cron: jobcenter.CronDaily,                  // 时刻固定的几种：CronHourly 每小时整点、CronDaily 每天 0 点、
+                                            // CronWeekly 每周一 0 点、CronMonthly 每月 1 号 0 点、CronYearly 每年 1 月 1 日 0 点
+Cron: jobcenter.Every(10 * time.Minute),    // 每隔 10 分钟。最短 1 秒，不足 1 秒的部分舍去
+Cron: jobcenter.Hourly(30),                 // 每小时 30 分
+Cron: jobcenter.Daily(3, 0),                // 每天 3:00
+Cron: jobcenter.Weekly(time.Friday, 18, 0), // 每周五 18:00
+Cron: jobcenter.Monthly(1, 9, 30),          // 每月 1 号 9:30；写 31 号的话，没有 31 号的月份那个月不跑
+```
+
+传进去的数超出范围（比如小时写了 24）会直接 panic，并说明是哪一项：这些值是写死在代码里的，错了就是程序写错了。
 
 **阻塞策略**（上一次还没跑完，下一次触发时间又到了）：
 

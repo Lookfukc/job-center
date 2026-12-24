@@ -25,18 +25,23 @@ import (
 	jobcenter "github.com/Lookfukc/job-center/sdk/go"
 )
 
+// main 里只管启动。配置（中心在哪、我是谁、令牌）从环境变量读，执行器在启动时才建。
+//
+// Run 一直跑到按 Ctrl+C 或收到 SIGTERM：那时先不再接新任务，等正在跑的任务做完（最多 10 秒）再退出。
 func main() {
-	exe, err := jobcenter.New(jobcenter.ConfigFromEnv())
-	if err != nil {
-		slog.Error("执行器的配置不对", "err", err)
+	if err := jobcenter.Run(); err != nil {
+		slog.Error("执行器退出", "err", err)
 		os.Exit(1)
 	}
+}
 
+// 任务放在各自的业务代码里，每个任务一行登记。这里为了例子放在一个文件里。
+func init() {
 	// 每 10 秒报一次数。失败后隔 5 秒重试，最多两次。
-	exe.MustRegister(jobcenter.Job{
+	jobcenter.MustRegister(jobcenter.Job{
 		Name:          "tick",
 		Title:         "报数",
-		Cron:          "@every 10s",
+		Cron:          jobcenter.Every(10 * time.Second), // 每 10 秒
 		Timeout:       time.Minute,
 		RetryCount:    2,
 		RetryInterval: 5 * time.Second,
@@ -51,7 +56,7 @@ func main() {
 	})
 
 	// 不定时：在页面上点「立即执行」才跑，参数也由点的那一下给。
-	exe.MustRegister(jobcenter.Job{
+	jobcenter.MustRegister(jobcenter.Job{
 		Name:  "greet",
 		Title: "打招呼",
 		Run: func(ctx context.Context) (string, error) {
@@ -66,12 +71,6 @@ func main() {
 			return "你好，" + name, nil
 		},
 	})
-
-	// 一直跑到按 Ctrl+C 或收到 SIGTERM：那时先不再接新任务，等正在跑的任务做完（最多 10 秒）再退出。
-	if err := exe.Run(); err != nil {
-		slog.Error("执行器退出", "err", err)
-		os.Exit(1)
-	}
 }
 
 func wave(ctx context.Context) error {

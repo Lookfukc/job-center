@@ -38,7 +38,7 @@ type Job struct {
 
 	Title       string // 页面上显示的名称，最多 127 字；空则显示任务名
 	Description string // 说明，最多 2000 字
-	Cron        string // 定时表达式（5 段或 6 段，也认 @every 30s、@hourly、@daily）；空表示不定时，只能手动执行
+	Cron        string // 定时表达式（5 段或 6 段，也认 @every 30s、@hourly、@daily）；空表示不定时，只能手动执行。也可以用 Every、Daily 这些现成写法，见 cron.go
 	Param       string // 任务参数，执行时原样交给任务方法，在方法里用 Param(ctx) 取
 
 	Timeout       time.Duration // 单次执行的最长时长，最多 24 小时；0 是不限制

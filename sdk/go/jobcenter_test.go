@@ -823,9 +823,22 @@ func TestHeartbeatFollowsCenterInterval(t *testing.T) {
 	h := startWith(t, func(_ *Config, f *fakeCenter) { f.setBeatSec(1) },
 		Job{Name: "a", Run: func(context.Context) (string, error) { return "", nil }})
 	waitFor(t, "按中心建议的间隔报的 4 次心跳", 6*time.Second, func() bool { return h.f.beatCount() >= 4 })
+	// 两次到达之间的间隔，除了 SDK 等的那一段，还包含上一次请求的处理时间和线程被调度到的延迟。
+	// 机器很忙时（比如同时跑着别的测试）这两样能多出零点几秒，所以上限留了余量；SDK 等待本身的抖动范围在 TestJitter 里验。
 	for n := 1; n < 4; n++ {
-		if gap := h.f.beatTime(n).Sub(h.f.beatTime(n - 1)); gap < 850*time.Millisecond || gap > 1150*time.Millisecond {
-			t.Errorf("第 %d 次心跳离上一次 %s，中心说 1 秒一次（可以有正负一成的抖动）", n, gap)
+		if gap := h.f.beatTime(n).Sub(h.f.beatTime(n - 1)); gap < 850*time.Millisecond || gap > 1600*time.Millisecond {
+			t.Errorf("第 %d 次心跳离上一次 %s，中心说 1 秒一次，应该在 0.85–1.6 秒之间", n, gap)
+		}
+	}
+}
+
+func TestJitter(t *testing.T) {
+	for _, d := range []time.Duration{time.Second, 9 * time.Second, 30 * time.Second, 5 * time.Minute} {
+		lo, hi := d-d/10-1, d+d/10+1 // 函数里的除法会舍去零头，边界放宽 1 纳秒
+		for i := 0; i < 20000; i++ {
+			if j := jitter(d); j < lo || j > hi {
+				t.Fatalf("jitter(%s) = %s，超出了正负一成", d, j)
+			}
 		}
 	}
 }

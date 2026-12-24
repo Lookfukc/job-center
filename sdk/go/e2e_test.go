@@ -214,6 +214,36 @@ func TestSDKAgainstCenter(t *testing.T) {
 	}
 }
 
+// cron.go 里的常量和方法生成的时间表，中心都要认：每个都在中心上真的建一个任务，看算不算得出下一次触发时间。
+func TestCronHelpersAgainstCenter(t *testing.T) {
+	center := startCenter(t)
+	a := &api{base: center.base, client: &http.Client{Timeout: 10 * time.Second}}
+	data := a.call(t, http.MethodPost, "/api/v1/auth/login", map[string]string{"userName": adminUser, "password": adminPassword})
+	a.token = fmt.Sprint(obj(data)["access_token"])
+
+	specs := []struct{ name, cron string }{
+		{"hourly", jobcenter.CronHourly},
+		{"daily", jobcenter.CronDaily},
+		{"weekly", jobcenter.CronWeekly},
+		{"monthly", jobcenter.CronMonthly},
+		{"yearly", jobcenter.CronYearly},
+		{"every-10m", jobcenter.Every(10 * time.Minute)},
+		{"at-half", jobcenter.Hourly(30)},
+		{"at-3", jobcenter.Daily(3, 0)},
+		{"friday-evening", jobcenter.Weekly(time.Friday, 18, 0)},
+		{"first-day", jobcenter.Monthly(1, 9, 30)},
+	}
+	for _, s := range specs {
+		job := obj(a.call(t, http.MethodPost, "/api/v1/jobs", map[string]any{"app": "cron-check", "name": s.name, "cron": s.cron}))
+		if job["cron"] != s.cron {
+			t.Errorf("%s：中心记下的时间表是 %v，想要 %q", s.name, job["cron"], s.cron)
+		}
+		if next, _ := job["nextTrigger"].(string); !strings.HasPrefix(next, "20") {
+			t.Errorf("%s（%s）：中心没有算出下一次触发时间: %v", s.name, s.cron, job["nextTrigger"])
+		}
+	}
+}
+
 // center 是跑起来的调度中心。
 type center struct {
 	base string
