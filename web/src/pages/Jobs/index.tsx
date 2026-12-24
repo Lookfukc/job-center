@@ -316,13 +316,7 @@ export default function Jobs() {
           onRow={(job) => ({ className: "row-link", onClick: () => navigate(`/runs?jobId=${job.id}`) })}
           locale={{
             emptyText: (
-              <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={app || keyword ? "没有符合条件的任务" : "还没有任务"}>
-                {!app && !keyword && (
-                  <Button type="primary" onClick={() => update({ create: "1" })}>
-                    新建任务
-                  </Button>
-                )}
-              </Empty>
+              <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={app || keyword ? "没有符合条件的任务" : "还没有任务"} />
             ),
           }}
         />
