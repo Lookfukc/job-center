@@ -1,0 +1,949 @@
+// 容器里各个页面共用的样式：页面骨架、工具条、表格、指标块、面板、描述列表、日志。
+// 颜色都用容器定义的 --tl-* 变量，深浅两套主题自动跟着走。
+
+// ===== 页面骨架 =====
+.page {
+  max-width: 1480px;
+  margin: 0 auto;
+  padding: 16px 20px 28px;
+
+  @media (max-width: 720px) {
+    padding: 12px 12px 20px;
+  }
+}
+
+.page-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 14px;
+}
+
+.page-title {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 600;
+  line-height: 1.4;
+  color: var(--tl-text-1);
+}
+
+.page-sub {
+  margin: 2px 0 0;
+  font-size: 13px;
+  color: var(--tl-text-2);
+}
+
+.page-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+// ===== 工具条 =====
+.toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 12px;
+
+  .ant-input-affix-wrapper,
+  .ant-select,
+  .ant-picker {
+    min-width: 0;
+  }
+}
+
+.toolbar-spacer {
+  flex: 1 1 auto;
+}
+
+.toolbar-sep {
+  width: 1px;
+  height: 20px;
+  margin: 0 4px;
+  background: var(--tl-border);
+}
+
+.toolbar-label {
+  font-size: 13px;
+  color: var(--tl-text-2);
+}
+
+.toolbar-count {
+  font-size: 13px;
+  color: var(--tl-text-2);
+  font-variant-numeric: tabular-nums;
+}
+
+// ===== 文字 =====
+.mono {
+  font-family: ui-monospace, "SF Mono", "Cascadia Code", Consolas, "Liberation Mono", monospace;
+  font-size: 12.5px;
+}
+
+.num {
+  font-variant-numeric: tabular-nums;
+}
+
+.muted {
+  color: var(--tl-text-2);
+}
+
+.faint {
+  color: var(--tl-text-faint);
+}
+
+.strong {
+  font-weight: 600;
+  color: var(--tl-text-1);
+}
+
+.nowrap {
+  white-space: nowrap;
+}
+
+.break {
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+
+.ellipsis {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.code {
+  display: inline-block;
+  max-width: 100%;
+  padding: 0 6px;
+  border-radius: 5px;
+  background: var(--tl-code-bg);
+  color: var(--tl-text-1);
+  font-family: ui-monospace, "SF Mono", "Cascadia Code", Consolas, "Liberation Mono", monospace;
+  font-size: 12.5px;
+}
+
+// ===== 状态 =====
+.status-tag {
+  margin-inline-end: 0;
+}
+
+.dot-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+
+  i {
+    flex: none;
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--tl-text-faint);
+  }
+
+  &.is-on i {
+    background: #389e0d;
+    box-shadow: 0 0 0 3px rgba(56, 158, 13, 0.16);
+
+    html.dark-theme & {
+      background: #52c41a;
+      box-shadow: 0 0 0 3px rgba(82, 196, 26, 0.2);
+    }
+  }
+
+  &.is-on.tone-info i {
+    background: #2457f5;
+    box-shadow: 0 0 0 3px rgba(36, 87, 245, 0.16);
+
+    html.dark-theme & {
+      background: #7b90ff;
+      box-shadow: 0 0 0 3px rgba(123, 144, 255, 0.2);
+    }
+  }
+
+  &.is-on.tone-warn i {
+    background: #d48806;
+    box-shadow: 0 0 0 3px rgba(212, 136, 6, 0.16);
+
+    html.dark-theme & {
+      background: #faad14;
+    }
+  }
+}
+
+// ===== 表格卡片 =====
+.table-card {
+  overflow: hidden;
+  background: var(--tl-card-bg);
+  border: 1px solid var(--tl-border);
+  border-radius: 10px;
+
+  .ant-table {
+    background: transparent;
+  }
+
+  .ant-table-thead > tr > th {
+    padding: 10px 12px;
+    background: var(--tl-thead-bg) !important;
+    color: var(--tl-text-2);
+    font-size: 12.5px;
+    font-weight: 600;
+  }
+
+  .ant-table-tbody > tr > td {
+    padding: 10px 12px;
+    color: var(--tl-text-1);
+  }
+
+  .ant-pagination {
+    margin: 12px 16px !important;
+  }
+}
+
+.table-link {
+  color: var(--tl-text-1);
+  font-weight: 500;
+
+  &:hover {
+    color: var(--tl-blue);
+  }
+}
+
+// ===== 指标块 =====
+.kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+  margin-bottom: 12px;
+
+  @media (max-width: 1100px) {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+.kpi {
+  display: block;
+  min-width: 0;
+  padding: 14px 16px;
+  background: var(--tl-tile-bg);
+  border: 1px solid var(--tl-border);
+  border-radius: 10px;
+  color: inherit;
+  text-align: left;
+  text-decoration: none;
+
+  &.is-link:hover,
+  &.is-link:focus-visible {
+    border-color: var(--tl-blue);
+    text-decoration: none;
+  }
+}
+
+.kpi-label {
+  font-size: 13px;
+  color: var(--tl-text-2);
+}
+
+.kpi-value {
+  margin-top: 4px;
+  font-size: 28px;
+  font-weight: 600;
+  line-height: 1.2;
+  color: var(--tl-text-1);
+  font-variant-numeric: tabular-nums;
+
+  small {
+    margin-left: 4px;
+    font-size: 13px;
+    font-weight: 400;
+    color: var(--tl-text-2);
+  }
+}
+
+.kpi-foot {
+  margin-top: 4px;
+  font-size: 12px;
+  color: var(--tl-text-2);
+}
+
+// ===== 面板 =====
+.panel {
+  min-width: 0;
+  background: var(--tl-card-bg);
+  border: 1px solid var(--tl-border);
+  border-radius: 10px;
+}
+
+.panel-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--tl-border);
+}
+
+.panel-title {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--tl-text-1);
+}
+
+.panel-sub {
+  margin-left: 8px;
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--tl-text-2);
+}
+
+.panel-extra {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.panel-body {
+  padding: 16px;
+}
+
+.grid-2 {
+  display: grid;
+  grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr);
+  gap: 12px;
+  align-items: start;
+
+  @media (max-width: 1100px) {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.gap-top {
+  margin-top: 12px;
+}
+
+// 卡片里的表格：不另画外框
+.table-noborder {
+  .ant-table {
+    background: transparent;
+  }
+
+  .ant-table-thead > tr > th {
+    padding: 9px 16px;
+    background: var(--tl-thead-bg) !important;
+    color: var(--tl-text-2);
+    font-size: 12.5px;
+    font-weight: 600;
+  }
+
+  .ant-table-tbody > tr > td {
+    padding: 9px 16px;
+    color: var(--tl-text-1);
+    font-size: 13px;
+  }
+}
+
+.day-legend {
+  display: flex;
+  gap: 14px;
+  font-size: 12px;
+  color: var(--tl-text-2);
+
+  span {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  i {
+    width: 8px;
+    height: 8px;
+    border-radius: 2px;
+
+    &.ok {
+      background: var(--tl-blue);
+    }
+
+    &.warn {
+      background: #d48806;
+
+      html.dark-theme & {
+        background: #faad14;
+      }
+    }
+
+    &.fail {
+      background: #cf1322;
+
+      html.dark-theme & {
+        background: #ff4d4f;
+      }
+    }
+  }
+}
+
+.up-next {
+  display: flex;
+  flex-direction: column;
+  flex: none;
+  align-items: flex-end;
+
+  b {
+    font-weight: 500;
+    color: var(--tl-text-1);
+  }
+
+  span {
+    font-size: 12px;
+    color: var(--tl-text-2);
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+.sys-line {
+  margin: 14px 2px 0;
+  font-size: 12px;
+}
+
+// 简单的清单：一行一项，左右两端对齐
+.rows {
+  display: flex;
+  flex-direction: column;
+
+  > a,
+  > div,
+  > button {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    min-height: 40px;
+    padding: 8px 16px;
+    border-top: 1px solid var(--tl-border);
+    color: var(--tl-text-1);
+    text-align: left;
+    text-decoration: none;
+    background: none;
+
+    &:first-child {
+      border-top: 0;
+    }
+
+    &:hover {
+      background: var(--tl-hover-bg);
+      color: var(--tl-text-1);
+    }
+  }
+}
+
+.rows-main {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+
+  b {
+    font-weight: 500;
+  }
+
+  span {
+    font-size: 12px;
+    color: var(--tl-text-2);
+  }
+}
+
+// ===== 描述列表 =====
+.desc {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  column-gap: 16px;
+  row-gap: 8px;
+  margin: 0;
+  font-size: 13px;
+
+  dt {
+    color: var(--tl-text-2);
+    white-space: nowrap;
+  }
+
+  dd {
+    margin: 0;
+    color: var(--tl-text-1);
+    word-break: break-word;
+  }
+}
+
+// ===== 表单 =====
+.form-card {
+  max-width: 560px;
+}
+
+.form-narrow {
+  max-width: 460px;
+}
+
+.form-actions {
+  display: flex;
+  gap: 8px;
+}
+
+.form-hint {
+  margin: 12px 0 0;
+  font-size: 12px;
+  line-height: 1.7;
+  color: var(--tl-text-2);
+}
+
+.notice {
+  margin-bottom: 12px;
+}
+
+// ===== 日志 =====
+// 深色的终端样式，深浅主题下都一样
+.log-view {
+  max-height: 520px;
+  overflow: auto;
+  padding: 8px 0;
+  background: #0b1220;
+  border: 1px solid var(--tl-border);
+  border-radius: 8px;
+  color: #c6d3e6;
+  font-family: ui-monospace, "SF Mono", "Cascadia Code", Consolas, "Liberation Mono", monospace;
+  font-size: 12.5px;
+  line-height: 1.75;
+}
+
+.log-line {
+  display: grid;
+  grid-template-columns: 156px 46px minmax(0, 1fr);
+  gap: 0 10px;
+  padding: 0 14px;
+  white-space: pre-wrap;
+  word-break: break-word;
+
+  &:hover {
+    background: rgba(255, 255, 255, 0.04);
+  }
+}
+
+.log-time {
+  color: #6f82a0;
+}
+
+.log-level {
+  font-weight: 600;
+}
+
+.level-info .log-level {
+  color: #7ab7ff;
+}
+
+.level-warn .log-level {
+  color: #f7b955;
+}
+
+.level-warn .log-msg {
+  color: #f7d794;
+}
+
+.level-error .log-level {
+  color: #ff7875;
+}
+
+.level-error .log-msg {
+  color: #ffb3b1;
+}
+
+.level-debug .log-time,
+.level-debug .log-msg {
+  color: #8799b5;
+}
+
+.log-empty {
+  padding: 28px 14px;
+  text-align: center;
+  color: #6f82a0;
+}
+
+// ===== 24 小时柱状图（概览页和登录页用）=====
+.day-bars {
+  --bar-ok: #2457f5;
+  --bar-warn: #d48806;
+  --bar-fail: #cf1322;
+
+  html.dark-theme & {
+    --bar-ok: #5b7cff;
+    --bar-warn: #faad14;
+    --bar-fail: #ff4d4f;
+  }
+
+  display: grid;
+  grid-template-columns: repeat(24, 1fr);
+  gap: 4px;
+  align-items: end;
+  height: 120px;
+
+  .day-col {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    justify-content: flex-end;
+    gap: 2px;
+    height: 100%;
+
+    // 每小时一条竖的淡线做底
+    &::before {
+      content: "";
+      position: absolute;
+      inset: 0;
+      background: var(--tl-hover-bg);
+      border-radius: 3px;
+    }
+
+    i {
+      position: relative;
+      display: block;
+      min-height: 2px;
+      border-radius: 2px;
+
+      &.ok {
+        background: var(--bar-ok);
+      }
+
+      &.warn {
+        background: var(--bar-warn);
+      }
+
+      &.fail {
+        background: var(--bar-fail);
+      }
+    }
+  }
+}
+
+.day-hours {
+  display: grid;
+  grid-template-columns: repeat(24, 1fr);
+  gap: 4px;
+  margin-top: 6px;
+  font-size: 11px;
+  color: var(--tl-text-faint);
+  font-variant-numeric: tabular-nums;
+
+  span {
+    text-align: center;
+  }
+}
+
+// ===== 表格和表单里的小件 =====
+.small {
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+
+.stack-sm {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.tag-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.row-link {
+  cursor: pointer;
+}
+
+.actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  white-space: nowrap;
+}
+
+// 文字按钮不要左右内边距，和表格文字对齐
+.pad-none {
+  padding-inline: 0 !important;
+  height: auto;
+}
+
+.mono-input {
+  input,
+  textarea {
+    font-family: ui-monospace, "SF Mono", "Cascadia Code", Consolas, "Liberation Mono", monospace;
+    font-size: 12.5px;
+  }
+}
+
+.num-full {
+  width: 100%;
+}
+
+.form-stack {
+  display: grid;
+  gap: 12px;
+
+  &.ant-form {
+    display: block;
+  }
+}
+
+.field-label {
+  font-size: 13px;
+  color: var(--tl-text-2);
+}
+
+.choice-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.choice-hint {
+  margin-left: 8px;
+  font-size: 12.5px;
+  color: var(--tl-text-faint);
+}
+
+.job-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 16px;
+}
+
+.drawer-foot {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+
+  .faint {
+    margin-right: auto;
+  }
+}
+
+// 表格上的筛选标签
+.chip-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  margin: -4px 0 12px;
+  font-size: 13px;
+}
+
+// 表格里的结果摘要：只留一行
+.cell-result {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12.5px;
+  color: var(--tl-text-2);
+
+  &.is-error {
+    color: var(--tl-stamp-red);
+  }
+}
+
+// ===== 执行详情 =====
+// 两栏：左主右辅，各自是一叠面板
+.col-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+
+.run-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.run-live {
+  display: inline-flex;
+  align-items: center;
+  font-size: 12.5px;
+}
+
+// 面板里直接铺满的东西（日志框、表格）：自己带边距
+.panel-body-flush {
+  padding: 12px;
+}
+
+// 结果和错误：原样显示，保留换行
+.code-block {
+  margin: 0;
+  padding: 12px 14px;
+  max-height: 360px;
+  overflow: auto;
+  background: var(--tl-thead-bg);
+  border: 1px solid var(--tl-border);
+  border-radius: 8px;
+  color: var(--tl-text-1);
+  font-family: ui-monospace, "SF Mono", "Cascadia Code", Consolas, "Liberation Mono", monospace;
+  font-size: 12.5px;
+  line-height: 1.7;
+  white-space: pre-wrap;
+  word-break: break-word;
+
+  &.is-error {
+    background: rgba(207, 19, 34, 0.06);
+    border-color: rgba(207, 19, 34, 0.28);
+    color: var(--tl-stamp-red);
+  }
+}
+
+.log-toolbar {
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.toolbar-label {
+  font-size: 12.5px;
+  color: var(--tl-text-2);
+}
+
+// 不换行：每行一条，长了横向滚动
+.log-view:not(.is-wrap) .log-line {
+  white-space: pre;
+  word-break: normal;
+
+  .log-msg {
+    min-width: max-content;
+  }
+}
+
+.log-notice {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 14px;
+  font-size: 12px;
+  color: #6f82a0;
+}
+
+// 右栏：同一任务的其它执行
+.sibling {
+  display: flex;
+  align-items: center;
+  padding: 8px 16px;
+  border-top: 1px solid var(--tl-border);
+  color: var(--tl-text-1);
+  text-decoration: none;
+
+  &:first-child {
+    border-top: 0;
+  }
+
+  &:hover {
+    background: var(--tl-hover-bg);
+    color: var(--tl-text-1);
+  }
+
+  &.is-retry-of {
+    background: var(--tl-hover-bg);
+  }
+
+  .rows-main {
+    width: 100%;
+
+    > b {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+  }
+}
+
+// 几条带提示的说明，一行一条
+.hint-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  font-size: 13px;
+  line-height: 1.7;
+  color: var(--tl-text-2);
+
+  .ant-tag {
+    margin-right: 6px;
+  }
+}
+
+// ===== 执行器 =====
+// 左边窄的应用清单，右边宽的实例和任务
+.grid-side {
+  grid-template-columns: minmax(0, 320px) minmax(0, 1fr);
+}
+
+.app-list {
+  display: flex;
+  flex-direction: column;
+  padding: 6px;
+}
+
+.app-row {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 4px;
+  width: 100%;
+  padding: 10px 12px;
+  border: 0;
+  border-radius: 8px;
+  background: none;
+  color: var(--tl-text-1);
+  text-align: left;
+  cursor: pointer;
+
+  &:hover {
+    background: var(--tl-hover-bg);
+  }
+
+  &.is-active {
+    background: var(--tl-selected-bg);
+
+    b {
+      color: var(--tl-menu-selected-text);
+    }
+  }
+
+  b {
+    font-weight: 600;
+    word-break: break-all;
+  }
+}
+
+.app-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+
+  .ant-tag {
+    margin: 0;
+  }
+}
+
+.beat {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  white-space: nowrap;
+}
+
+.pad {
+  padding: 20px 16px;
+  font-size: 13px;
+  color: var(--tl-text-2);
+}

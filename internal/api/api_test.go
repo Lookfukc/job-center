@@ -17,6 +17,7 @@ import (
 
 	"github.com/Lookfukc/job-center/internal/auth"
 	"github.com/Lookfukc/job-center/internal/config"
+	"github.com/Lookfukc/job-center/internal/console"
 	"github.com/Lookfukc/job-center/internal/executor"
 	"github.com/Lookfukc/job-center/internal/jobs"
 	"github.com/Lookfukc/job-center/internal/runs"
@@ -237,6 +238,10 @@ func TestUnknownRoutes(t *testing.T) {
 	status, body := call(t, r, http.MethodGet, "/api/v1/nope", "", nil)
 	if status != http.StatusNotFound || body["code"] != float64(404) {
 		t.Fatalf("不存在的接口应回 404 的统一响应体: %d %v", status, body)
+	}
+	// 接口之外不认识的路径：构建过页面就交给页面路由（TestConsolePages 覆盖），没构建过要说明原因。
+	if console.Ready() {
+		return
 	}
 	w := httptest.NewRecorder()
 	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/jobs", nil))

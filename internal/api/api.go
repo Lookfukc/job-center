@@ -123,6 +123,8 @@ func (a *API) Router() *gin.Engine {
 			c.String(http.StatusNotFound, "控制台页面没有构建进来。接口在 /api/v1 下，文档见 https://github.com/Lookfukc/job-center")
 			return
 		}
+		// 走到这里时 gin 已经把状态码记成 404，页面文件自己不会改它，要先改回 200。
+		c.Status(http.StatusOK)
 		pages.ServeHTTP(c.Writer, c.Request)
 	})
 	return r

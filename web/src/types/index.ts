@@ -1,0 +1,183 @@
+// 任务里代码和页面都能设置的那些项。空串和 0 表示「没有指定」，按默认值处理。
+export interface JobDecl {
+  title?: string;
+  description?: string;
+  cron?: string;
+  param?: string;
+  timeoutSec?: number;
+  blockStrategy?: string;
+  routeStrategy?: string;
+  retryCount?: number;
+  retryIntervalSec?: number;
+}
+
+// 页面上改过的设置项：提交时只带改过的项，带 null 表示把这一项清空。
+export type JobOverrides = { [K in keyof JobDecl]?: JobDecl[K] | null };
+
+export type BlockStrategy = "serial" | "discard" | "cover";
+export type RouteStrategy = "first" | "round" | "failover";
+
+export const BLOCK_STRATEGIES: { value: BlockStrategy; label: string; hint: string }[] = [
+  { value: "serial", label: "排队", hint: "等上一次跑完再跑这一次" },
+  { value: "discard", label: "丢弃", hint: "丢掉这一次，不执行" },
+  { value: "cover", label: "覆盖", hint: "终止上一次，马上跑这一次" },
+];
+
+export const ROUTE_STRATEGIES: { value: RouteStrategy; label: string; hint: string }[] = [
+  { value: "first", label: "固定第一个", hint: "每次都发给排在最前面的实例" },
+  { value: "round", label: "轮询", hint: "在线的实例轮流执行" },
+  { value: "failover", label: "故障转移", hint: "优先发给上一次执行成功的实例" },
+];
+
+// 任务列表里的一行：任务档案，加上最近一次执行的结果。
+export interface JobView {
+  id: string;
+  app: string;
+  name: string;
+  title: string;
+  description: string;
+  cron: string;
+  param: string;
+  timeoutSec: number;
+  blockStrategy: string;
+  routeStrategy: string;
+  retryCount: number;
+  retryIntervalSec: number;
+  enabled: boolean;
+  /** 代码里已经没有这个任务了（在线的执行器都没有再上报它） */
+  missing: boolean;
+  fromCode: boolean;
+  /** 页面上改过的项 */
+  changed: string[];
+  nextTrigger: string | null;
+  lastTrigger: string | null;
+  /** 最近一次执行的状态；没执行过是空串 */
+  lastStatus: string;
+  lastFinished: string | null;
+  created: string | null;
+  updated: string | null;
+}
+
+export interface JobListParams {
+  app?: string;
+  keyword?: string;
+  enabled?: boolean;
+  page?: number;
+  pageSize?: number;
+}
+
+export interface JobCreatePayload extends JobOverrides {
+  app: string;
+  name: string;
+}
+
+export type RunTrigger = "cron" | "manual" | "retry";
+
+export type RunStatus = "queued" | "running" | "success" | "failed" | "killed" | "lost" | "skipped";
+
+export const RUN_STATUSES: { value: RunStatus; label: string }[] = [
+  { value: "queued", label: "待执行" },
+  { value: "running", label: "执行中" },
+  { value: "success", label: "成功" },
+  { value: "failed", label: "失败" },
+  { value: "killed", label: "已终止" },
+  { value: "lost", label: "失联" },
+  { value: "skipped", label: "已跳过" },
+];
+
+export const TRIGGERS: { value: RunTrigger; label: string }[] = [
+  { value: "cron", label: "定时触发" },
+  { value: "manual", label: "手动执行" },
+  { value: "retry", label: "失败重试" },
+];
+
+// 一次执行
+export interface RunView {
+  id: string;
+  jobId: string;
+  app: string;
+  jobName: string;
+  trigger: RunTrigger;
+  /** 第几次尝试：第一次是 0，重试一次加一 */
+  attempt: number;
+  /** 重试的那一次指向它重试的执行 */
+  retryOf?: string;
+  status: RunStatus;
+  /** 执行它的实例 */
+  address?: string;
+  param: string;
+  timeoutSec: number;
+  /** 手动执行时的操作人 */
+  operator?: string;
+  triggered: string | null;
+  started: string | null;
+  finished: string | null;
+  result?: string;
+  error?: string;
+  logLines: number;
+}
+
+export interface RunListParams {
+  jobId?: string;
+  app?: string;
+  jobName?: string;
+  status?: string;
+  trigger?: string;
+  page?: number;
+  pageSize?: number;
+}
+
+export interface LogLine {
+  seq: number;
+  at: string | null;
+  level: string;
+  message: string;
+}
+
+export interface LogsPage {
+  items: LogLine[];
+  /** 可能还有没取完的：下一批从行号比它大的开始取；0 是已经取完 */
+  next: number;
+}
+
+// 应用一览里的一行
+export interface AppView {
+  app: string;
+  instances: number;
+  jobs: number;
+  reported: number;
+  registered: number;
+  latestBeat: string | null;
+}
+
+// 执行器实例
+export interface InstanceView {
+  app: string;
+  address: string;
+  name: string;
+  version: string;
+  jobs: number;
+  live: boolean;
+  registered: string | null;
+  lastBeat: string | null;
+}
+
+// 在线的执行器上报上来的一个任务，标明库里有没有它的档案
+export interface ReportedJob extends JobDecl {
+  name: string;
+  registered: boolean;
+  jobId?: string;
+  /** 哪些实例上报了它 */
+  from: string[];
+}
+
+export interface SystemInfo {
+  version: string;
+  goVersion: string;
+  startedAt: string | null;
+  serverTime: string | null;
+  dbDriver: string;
+  autoCreate: boolean;
+  retentionDays: number;
+  leader: boolean;
+}
