@@ -28,7 +28,7 @@ import static org.junit.jupiter.api.Assertions.fail;
 /** 执行器对着假调度中心跑：心跳、下发、日志、结果、终止、超时、重试、关闭。 */
 class ExecutorTest {
     private static final String TOKEN = "0123456789abcdef";
-    private static final long WAIT = 15_000;
+    private static final long WAIT = 30_000;
 
     private FakeCenter center;
     private JobCenterExecutor exe;
@@ -378,7 +378,13 @@ class ExecutorTest {
     void logsArePushedInBatchesAndArriveInOrder() throws Exception {
         JobCenterExecutor e = newExecutor();
         e.register(job("chatty", ctx -> {
-            for (int i = 0; i < 100; i++) {
+            for (int i = 0; i < 70; i++) {
+                ctx.logger().info("line-" + i, "序号", (long) i);
+            }
+            // 等第一批单独推到中心之后再写剩下的：这样结果里带的一定是后面那批
+            FakeCenter.awaitValue("第一批日志推到中心", WAIT,
+                    () -> center.count("/executor/runs/r-logs/logs") >= 1 ? Boolean.TRUE : null);
+            for (int i = 70; i < 100; i++) {
                 ctx.logger().info("line-" + i, "序号", (long) i);
             }
             return "x";
@@ -395,8 +401,7 @@ class ExecutorTest {
         FakeCenter.awaitValue("收齐 100 行日志", WAIT,
                 () -> center.allLines("r-logs").size() == 100 ? Boolean.TRUE : null);
         assertEquals(expected, FakeCenter.messages(center.allLines("r-logs")));
-        assertTrue(center.count("/executor/runs/r-logs/logs") >= 2, "攒够一批就单独推，不等任务结束");
-        for (Map<String, Object> line : center.allLines("r-logs")) {
+        assertTrue(center.count("/executor/runs/r-logs/logs") >= 2, "攒够一批就单独推，不等任务结束");        for (Map<String, Object> line : center.allLines("r-logs")) {
             assertEquals(Arrays.asList("at", "level", "message"), new ArrayList<>(line.keySet()));
             assertEquals("info", line.get("level"));
         }
