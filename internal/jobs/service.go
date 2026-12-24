@@ -334,10 +334,10 @@ func (s *Service) SetEnabled(ctx context.Context, id uint64, enabled bool) (View
 func (s *Service) Create(ctx context.Context, req CreateRequest) (View, error) {
 	app, name := strings.TrimSpace(req.App), strings.TrimSpace(req.Name)
 	if !model.ValidJobName(app) {
-		return View{}, apperr.BadRequest("应用名不合法：" + model.UserNameRule)
+		return View{}, apperr.BadRequest("应用名不合法：" + model.NameRule)
 	}
 	if !model.ValidJobName(name) {
-		return View{}, apperr.BadRequest("任务名不合法：" + model.UserNameRule)
+		return View{}, apperr.BadRequest("任务名不合法：" + model.NameRule)
 	}
 	var n int64
 	if err := s.db.WithContext(ctx).Model(&model.Job{}).Where("app = ? AND name = ?", app, name).Count(&n).Error; err != nil {

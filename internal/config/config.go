@@ -22,11 +22,11 @@ type Config struct {
 	DataDir         string        // 数据目录。数据库是 SQLite 时，数据库文件放在这里
 	DBDriver        string        // 数据库：sqlite、mysql 或 postgres
 	DBDSN           string        // 数据库连接串。mysql、postgres 必填；sqlite 留空时用数据目录里的 job-center.db
-	AdminUser       string        // 管理员用户名。只在库里一个管理员都没有时，用它创建第一个管理员
-	AdminPassword   string        // 管理员密码，同上
+	AdminUser       string        // 管理员用户名，一律按小写存。只在库里一个管理员都没有时，用它创建第一个管理员
+	AdminPassword   string        // 管理员密码，同上。用户名和密码都只要求不为空、不含空白字符
 	ExecutorToken   string        // 执行器接入令牌。执行器调用中心、中心调用执行器时都要带上，两边设成同一个值
 	AutoCreate      bool          // 是否按执行器上报的任务清单自动建档
-	TrustProxy      bool          // 中心在反向代理后面时打开：登录失败的次数按 X-Forwarded-For 里的地址分别统计
+	TrustProxy      bool          // 中心在反向代理后面时打开：日志和登录记录里的来源地址按 X-Forwarded-For 取
 	AccessTokenTTL  time.Duration // 访问令牌的有效期
 	RefreshTokenTTL time.Duration // 刷新令牌的有效期
 	RetentionDays   int           // 执行记录和执行日志的保留天数
@@ -64,7 +64,7 @@ func FromEnv(get func(string) (string, bool)) (*Config, error) {
 		DataDir:         env(get, "JOB_CENTER_DATA_DIR", "./data"),
 		DBDriver:        strings.ToLower(env(get, "JOB_CENTER_DB_DRIVER", DriverSQLite)),
 		DBDSN:           strings.TrimSpace(raw(get, "JOB_CENTER_DB_DSN")),
-		AdminUser:       strings.ToLower(strings.TrimSpace(raw(get, "JOB_CENTER_ADMIN_USER"))),
+		AdminUser:       strings.ToLower(raw(get, "JOB_CENTER_ADMIN_USER")), // 不去首尾空白：带了空白就按规则报错，不悄悄改掉
 		AdminPassword:   raw(get, "JOB_CENTER_ADMIN_PASSWORD"),
 		ExecutorToken:   raw(get, "JOB_CENTER_EXECUTOR_TOKEN"),
 		AutoCreate:      autoCreate,

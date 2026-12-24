@@ -24,11 +24,10 @@ var bcryptCost = 12
 
 // 登录相关的错误。
 var (
-	ErrInvalidCredentials = apperr.New(http.StatusUnauthorized, "用户名或密码不正确")         // 不区分是哪一个不对
-	ErrInvalidToken       = apperr.New(http.StatusUnauthorized, "登录已失效，请重新登录")       // 令牌不存在、已过期或已被注销
-	ErrWrongPassword      = apperr.New(http.StatusBadRequest, "原密码不正确")              // 改密码时
-	ErrSamePassword       = apperr.New(http.StatusBadRequest, "新密码不能和原密码相同")         // 改密码时
-	ErrTooManyAttempts    = apperr.New(http.StatusTooManyRequests, "登录失败次数太多，请稍后再试") // 见 maxFailures、failWindow
+	ErrInvalidCredentials = apperr.New(http.StatusUnauthorized, "用户名或密码不正确")   // 不区分是哪一个不对
+	ErrInvalidToken       = apperr.New(http.StatusUnauthorized, "登录已失效，请重新登录") // 令牌不存在、已过期或已被注销
+	ErrWrongPassword      = apperr.New(http.StatusBadRequest, "原密码不正确")        // 改密码时
+	ErrSamePassword       = apperr.New(http.StatusBadRequest, "新密码不能和原密码相同")   // 改密码时
 )
 
 // Service 是登录服务。
@@ -37,8 +36,7 @@ type Service struct {
 	accessTTL  time.Duration
 	refreshTTL time.Duration
 	now        func() time.Time
-	dummyHash  []byte // 用户不存在时拿它比一次：响应耗时和用户存在时一样，看不出用户名存不存在
-	limiter    failureLimiter
+	dummyHash  string // 用户不存在时拿它比一次：响应耗时和用户存在时一样，看不出用户名存不存在
 }
 
 // Tokens 是一次登录发出的一对令牌。
@@ -50,7 +48,7 @@ type Tokens struct {
 
 // New 建登录服务。accessTTL、refreshTTL 是访问令牌和刷新令牌的有效期。
 func New(db *gorm.DB, accessTTL, refreshTTL time.Duration) *Service {
-	dummy, err := bcrypt.GenerateFromPassword([]byte("job-center-dummy-password"), bcryptCost)
+	dummy, err := hashPassword("job-center-dummy-password")
 	if err != nil {
 		panic(err)
 	}
@@ -67,8 +65,8 @@ func New(db *gorm.DB, accessTTL, refreshTTL time.Duration) *Service {
 // 已经有管理员时什么都不做：之后再改配置里的账号密码，不会改动库里的管理员。
 func (s *Service) Bootstrap(ctx context.Context, username, password string) (bool, error) {
 	username = strings.ToLower(strings.TrimSpace(username))
-	if !model.ValidUserName(username) {
-		return false, errors.New("JOB_CENTER_ADMIN_USER 不合法：" + model.UserNameRule)
+	if err := model.CheckAdminUser(username); err != nil {
+		return false, errors.New("JOB_CENTER_ADMIN_USER 不合法：" + err.Error())
 	}
 	if err := model.CheckPassword(password); err != nil {
 		return false, errors.New("JOB_CENTER_ADMIN_PASSWORD 不合法：" + err.Error())
@@ -80,7 +78,7 @@ func (s *Service) Bootstrap(ctx context.Context, username, password string) (boo
 	if n > 0 {
 		return false, nil
 	}
-	hash, err := bcrypt.GenerateFromPassword([]byte(password), bcryptCost)
+	hash, err := hashPassword(password)
 	if err != nil {
 		return false, err
 	}
@@ -93,13 +91,10 @@ func (s *Service) Bootstrap(ctx context.Context, username, password string) (boo
 	return err == nil, err
 }
 
-// Login 校验用户名和密码，发一对令牌。ip 是这次登录来自的地址，用来记失败次数。
+// Login 校验用户名和密码，发一对令牌。ip 是这次登录来自的地址，只记在登录记录里。
+// 不限制失败的次数：输错多少次都能接着试。
 func (s *Service) Login(ctx context.Context, username, password, ip string) (*model.Admin, *Tokens, error) {
 	username = strings.ToLower(strings.TrimSpace(username))
-	key := ip + "|" + username
-	if s.limiter.blocked(key, s.now()) {
-		return nil, nil, ErrTooManyAttempts
-	}
 	admin := &model.Admin{}
 	err := s.db.WithContext(ctx).Where("username = ?", username).First(admin).Error
 	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
@@ -107,13 +102,11 @@ func (s *Service) Login(ctx context.Context, username, password, ip string) (*mo
 	}
 	hash := s.dummyHash
 	if err == nil {
-		hash = []byte(admin.PasswordHash)
+		hash = admin.PasswordHash
 	}
-	if err != nil || bcrypt.CompareHashAndPassword(hash, []byte(password)) != nil {
-		s.limiter.record(key, s.now())
+	if err != nil || !verifyPassword(hash, password) {
 		return nil, nil, ErrInvalidCredentials
 	}
-	s.limiter.clear(key)
 	tokens, err := s.issue(ctx, admin.ID, ip)
 	if err != nil {
 		return nil, nil, err
@@ -174,19 +167,19 @@ func (s *Service) ChangePassword(ctx context.Context, a *model.Admin, oldPasswor
 	if err := model.CheckPassword(newPassword); err != nil {
 		return apperr.BadRequest("新密码不合法：%s", err.Error())
 	}
-	if bcrypt.CompareHashAndPassword([]byte(a.PasswordHash), []byte(oldPassword)) != nil {
+	if !verifyPassword(a.PasswordHash, oldPassword) {
 		return ErrWrongPassword
 	}
 	if oldPassword == newPassword {
 		return ErrSamePassword
 	}
-	hash, err := bcrypt.GenerateFromPassword([]byte(newPassword), bcryptCost)
+	hash, err := hashPassword(newPassword)
 	if err != nil {
 		return err
 	}
 	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if err := tx.Model(&model.Admin{}).Where("id = ?", a.ID).
-			Updates(map[string]any{"password_hash": string(hash), "updated": s.nowTime()}).Error; err != nil {
+			Updates(map[string]any{"password_hash": hash, "updated": s.nowTime()}).Error; err != nil {
 			return err
 		}
 		return tx.Where("admin_id = ?", a.ID).Delete(&model.Session{}).Error
@@ -253,6 +246,24 @@ func (s *Service) issueOn(db *gorm.DB, adminID uint64, ip string) (*Tokens, erro
 }
 
 func (s *Service) nowTime() model.Time { return model.FromTime(s.now()) }
+
+// hashPassword 算出密码存进库里的哈希。
+func hashPassword(password string) (string, error) {
+	h, err := bcrypt.GenerateFromPassword(digest(password), bcryptCost)
+	return string(h), err
+}
+
+// verifyPassword 判断 password 是不是库里存的那个密码。
+func verifyPassword(stored, password string) bool {
+	return bcrypt.CompareHashAndPassword([]byte(stored), digest(password)) == nil
+}
+
+// digest 是交给 bcrypt 的输入：密码的 SHA-256，写成 44 个字符。
+// bcrypt 自己只看每个密码的前 72 字节，先过一遍 SHA-256 之后长短的密码都整串参与计算，长度就不用限了。
+func digest(password string) []byte {
+	sum := sha256.Sum256([]byte(password))
+	return []byte(base64.StdEncoding.EncodeToString(sum[:]))
+}
 
 // newToken 生成一个令牌：32 字节的随机数，写成 43 个字符。
 func newToken() (string, error) {

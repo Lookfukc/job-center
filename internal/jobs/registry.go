@@ -34,7 +34,7 @@ type HeartbeatRequest struct {
 func (s *Service) Heartbeat(ctx context.Context, req HeartbeatRequest) error {
 	app, address := strings.TrimSpace(req.App), strings.TrimSpace(req.Address)
 	if !model.ValidJobName(app) {
-		return apperr.BadRequest("应用名不合法：%s", model.UserNameRule)
+		return apperr.BadRequest("应用名不合法：%s", model.NameRule)
 	}
 	if !executor.ValidAddress(address) {
 		return apperr.BadRequest("address 要写成 host:port，是执行器自己监听的地址，中心要能访问到它")

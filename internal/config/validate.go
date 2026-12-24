@@ -25,14 +25,14 @@ func (c *Config) Validate() error {
 	if c.AdminUser == "" {
 		return errors.New("必须设置 JOB_CENTER_ADMIN_USER：库里一个管理员都没有时，用它创建第一个管理员")
 	}
-	if !model.ValidUserName(c.AdminUser) {
-		return errors.New("JOB_CENTER_ADMIN_USER 不合法：" + model.UserNameRule)
+	if err := model.CheckAdminUser(c.AdminUser); err != nil {
+		return errors.New("JOB_CENTER_ADMIN_USER 不合法：" + err.Error())
 	}
-	if strings.TrimSpace(c.AdminPassword) == "" {
+	if c.AdminPassword == "" {
 		return errors.New("必须设置 JOB_CENTER_ADMIN_PASSWORD：库里一个管理员都没有时，用它创建第一个管理员")
 	}
 	if err := model.CheckPassword(c.AdminPassword); err != nil {
-		return errors.New("JOB_CENTER_ADMIN_PASSWORD 不合法：" + err.Error())
+		return errors.New("JOB_CENTER_ADMIN_PASSWORD 不合法：" + err.Error() + "（多半是复制时带上了空格或换行）")
 	}
 	if strings.TrimSpace(c.ExecutorToken) == "" {
 		return errors.New("必须设置 JOB_CENTER_EXECUTOR_TOKEN：执行器接入令牌，执行器和中心要设成同一个值")

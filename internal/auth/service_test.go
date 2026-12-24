@@ -6,6 +6,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -32,6 +33,16 @@ type testEnv struct {
 
 func newTestEnv(t *testing.T) *testEnv {
 	t.Helper()
+	env := newEmptyEnv(t)
+	if ok, err := env.svc.Bootstrap(context.Background(), testUser, testPass); err != nil || !ok {
+		t.Fatalf("建管理员: created=%v, %v", ok, err)
+	}
+	return env
+}
+
+// newEmptyEnv 同 newTestEnv，但库里还没有管理员。
+func newEmptyEnv(t *testing.T) *testEnv {
+	t.Helper()
 	old := bcryptCost
 	bcryptCost = 4 // 测试里调低强度，不然每次算哈希都要等
 	t.Cleanup(func() { bcryptCost = old })
@@ -49,9 +60,6 @@ func newTestEnv(t *testing.T) *testEnv {
 	svc := New(db, 15*time.Minute, 24*time.Hour)
 	svc.now = func() time.Time { return env.at }
 	env.svc = svc
-	if ok, err := svc.Bootstrap(context.Background(), testUser, testPass); err != nil || !ok {
-		t.Fatalf("建管理员: created=%v, %v", ok, err)
-	}
 	return env
 }
 
@@ -79,15 +87,43 @@ func TestBootstrapOnlyOnce(t *testing.T) {
 func TestBootstrapRejectsBadInput(t *testing.T) {
 	e := newTestEnv(t)
 	ctx := context.Background()
-	if _, err := e.svc.Bootstrap(ctx, "a b", testPass); err == nil {
-		t.Fatal("不合法的用户名应报错")
+	if _, err := e.svc.Bootstrap(ctx, "张 三", testPass); err == nil {
+		t.Fatal("带空白的用户名应报错")
 	}
-	if _, err := e.svc.Bootstrap(ctx, "admin2", "short"); err == nil {
-		t.Fatal("不合法的密码应报错")
+	if _, err := e.svc.Bootstrap(ctx, "admin2", "has space"); err == nil {
+		t.Fatal("带空白的密码应报错")
 	}
 	var n int64
 	if err := e.db.Model(&model.Admin{}).Count(&n).Error; err != nil || n != 1 {
 		t.Fatalf("不应建出多余的管理员: n=%d, %v", n, err)
+	}
+}
+
+func TestLooseAccountRules(t *testing.T) {
+	ctx := context.Background()
+	// 中文用户名、一位的密码都行。
+	e := newEmptyEnv(t)
+	if ok, err := e.svc.Bootstrap(ctx, "张三", "1"); err != nil || !ok {
+		t.Fatalf("中文用户名、短密码应能建管理员: created=%v, %v", ok, err)
+	}
+	if _, tokens, err := e.svc.Login(ctx, "张三", "1", testIP); err != nil || tokens == nil {
+		t.Fatalf("应能用 %q 和 %q 登录: %v", "张三", "1", err)
+	}
+	if _, _, err := e.svc.Login(ctx, "张三", "2", testIP); !errors.Is(err, ErrInvalidCredentials) {
+		t.Fatalf("密码不对不应登录: %v", err)
+	}
+
+	// 超过 72 字节的密码也行，而且整串都参与校验：只有第 73 字节之后不同的密码不算同一个。
+	e = newEmptyEnv(t)
+	long := strings.Repeat("a", 72) + "X"
+	if ok, err := e.svc.Bootstrap(ctx, "admin", long); err != nil || !ok {
+		t.Fatalf("长密码应能建管理员: created=%v, %v", ok, err)
+	}
+	if _, _, err := e.svc.Login(ctx, "admin", long, testIP); err != nil {
+		t.Fatalf("长密码应能登录: %v", err)
+	}
+	if _, _, err := e.svc.Login(ctx, "admin", strings.Repeat("a", 72)+"Y", testIP); !errors.Is(err, ErrInvalidCredentials) {
+		t.Fatalf("第 73 字节之后不同的密码不应登录: %v", err)
 	}
 }
 
@@ -188,7 +224,7 @@ func TestChangePassword(t *testing.T) {
 	if err := e.svc.ChangePassword(ctx, admin, testPass, testPass); !errors.Is(err, ErrSamePassword) {
 		t.Fatalf("新旧密码相同应回 ErrSamePassword: %v", err)
 	}
-	err = e.svc.ChangePassword(ctx, admin, testPass, "short")
+	err = e.svc.ChangePassword(ctx, admin, testPass, "bad password")
 	if status, _ := apperr.HTTP(err); status != http.StatusBadRequest {
 		t.Fatalf("新密码不合法应回 400: %v", err)
 	}
@@ -212,24 +248,15 @@ func (e *testEnv) loginWith(t *testing.T, password string) {
 	}
 }
 
-func TestLoginFailureLimiter(t *testing.T) {
+func TestLoginFailuresNeverBlock(t *testing.T) {
 	e := newTestEnv(t)
 	ctx := context.Background()
-	for i := 0; i < maxFailures; i++ {
+	for i := 0; i < 10; i++ {
 		if _, _, err := e.svc.Login(ctx, testUser, "wrong-password", testIP); !errors.Is(err, ErrInvalidCredentials) {
 			t.Fatalf("第 %d 次失败应回 ErrInvalidCredentials: %v", i+1, err)
 		}
 	}
-	if _, _, err := e.svc.Login(ctx, testUser, testPass, testIP); !errors.Is(err, ErrTooManyAttempts) {
-		t.Fatalf("失败太多次后密码对了也应被拒绝: %v", err)
-	}
-	// 换一个地址来的不受影响。
-	if _, _, err := e.svc.Login(ctx, testUser, testPass, "10.0.0.2"); err != nil {
-		t.Fatalf("别的地址不应被牵连: %v", err)
-	}
-	// 这一波失败过完之后重新开始记。
-	e.at = e.at.Add(failWindow + time.Second)
-	e.login(t)
+	e.login(t) // 输错多少次都不锁：密码对了照样登录
 }
 
 func TestCleanExpired(t *testing.T) {

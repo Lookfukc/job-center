@@ -58,7 +58,7 @@ func TestFromEnvOverrides(t *testing.T) {
 		"JOB_CENTER_RETENTION_DAYS":    "7",
 		"JOB_CENTER_LOG_LEVEL":         "Debug",
 		"JOB_CENTER_LOG_FORMAT":        "JSON",
-		"JOB_CENTER_ADMIN_PASSWORD":    "  padded-password  ",
+		"JOB_CENTER_ADMIN_PASSWORD":    "Padded-Passw0rd!~",
 		"JOB_CENTER_EXECUTOR_TOKEN":    "  0123456789abcdef-token  ",
 	}
 	for k, v := range set {
@@ -85,7 +85,7 @@ func TestFromEnvOverrides(t *testing.T) {
 		{"日志级别", c.LogLevel, "debug"},
 		{"日志格式", c.LogFormat, "json"},
 		{"管理员用户名", c.AdminUser, "admin"},
-		{"密码原文（首尾空白不动）", c.AdminPassword, "  padded-password  "},
+		{"密码原文（不改大小写、不动符号）", c.AdminPassword, "Padded-Passw0rd!~"},
 		{"接入令牌原文（首尾空白不动）", c.ExecutorToken, "  0123456789abcdef-token  "},
 	}
 	for _, ch := range checks {
@@ -106,7 +106,9 @@ func TestFromEnvInvalid(t *testing.T) {
 		{"JOB_CENTER_RETENTION_DAYS", "x", "JOB_CENTER_RETENTION_DAYS"},
 		{"JOB_CENTER_RETENTION_DAYS", "0", "JOB_CENTER_RETENTION_DAYS"},
 		{"JOB_CENTER_ADMIN_USER", "a b", "JOB_CENTER_ADMIN_USER"},
-		{"JOB_CENTER_ADMIN_PASSWORD", "short", "JOB_CENTER_ADMIN_PASSWORD"},
+		{"JOB_CENTER_ADMIN_USER", " admin", "空白字符"},
+		{"JOB_CENTER_ADMIN_PASSWORD", "pass word", "JOB_CENTER_ADMIN_PASSWORD"},
+		{"JOB_CENTER_ADMIN_PASSWORD", "password\n", "空白字符"},
 		{"JOB_CENTER_EXECUTOR_TOKEN", "short", "JOB_CENTER_EXECUTOR_TOKEN"},
 		{"JOB_CENTER_ADDRESS", "localhost:8080", "JOB_CENTER_ADDRESS"},
 		{"JOB_CENTER_ADDRESS", ":99999", "JOB_CENTER_ADDRESS"},
