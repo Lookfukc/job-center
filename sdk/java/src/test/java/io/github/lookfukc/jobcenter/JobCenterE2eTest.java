@@ -16,6 +16,7 @@ import java.io.File;
 import java.io.IOException;
 import java.io.InputStreamReader;
 import java.net.ServerSocket;
+import java.time.DayOfWeek;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -180,6 +181,27 @@ class JobCenterE2eTest {
         // 再终止一次已经结束的执行：原样返回，不报错。
         Map<String, Object> again = obj(call("POST", "/api/v1/runs/" + runId + "/kill", mapOf()));
         assertEquals(run.get("status"), again.get("status"), String.valueOf(again));
+    }
+
+    /** Crons 里的常量和方法生成的时间表，中心都要认：每个都真的在中心上建一个任务，看算不算得出下一次触发时间。 */
+    @Test
+    void cronHelpersAreAcceptedByTheCenter() throws Exception {
+        Map<String, String> specs = new LinkedHashMap<>();
+        specs.put("hourly", Crons.HOURLY);
+        specs.put("daily", Crons.DAILY);
+        specs.put("weekly", Crons.WEEKLY);
+        specs.put("monthly", Crons.MONTHLY);
+        specs.put("yearly", Crons.YEARLY);
+        specs.put("every-10m", Crons.every(10, TimeUnit.MINUTES));
+        specs.put("at-half", Crons.hourly(30));
+        specs.put("at-3", Crons.daily(3, 0));
+        specs.put("friday-evening", Crons.weekly(DayOfWeek.FRIDAY, 18, 0));
+        specs.put("first-day", Crons.monthly(1, 9, 30));
+        for (Map.Entry<String, String> e : specs.entrySet()) {
+            Map<String, Object> job = obj(call("POST", "/api/v1/jobs", mapOf("app", "cron-check", "name", e.getKey(), "cron", e.getValue())));
+            assertEquals(e.getValue(), job.get("cron"), "中心记下的 " + e.getKey() + " 的时间表");
+            assertTrue(String.valueOf(job.get("nextTrigger")).startsWith("20"), e.getKey() + " 没有算出下一次触发时间：" + job);
+        }
     }
 
     /** 关掉 Spring Boot 程序：执行器跟着停，正在跑的任务按取消报给中心。这个用例自己起一个程序（另一个应用名），关的也是它。 */

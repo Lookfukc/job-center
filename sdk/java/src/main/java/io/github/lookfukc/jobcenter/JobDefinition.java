@@ -10,7 +10,7 @@ import java.time.Duration;
  * JobDefinition cleanup() {
  *     return JobDefinition.builder()
  *             .name("cleanup.tmp")
- *             .cron("0 30 3 * * *")
+ *             .cron(Crons.daily(3, 30))
  *             .timeout(Duration.ofMinutes(5))
  *             .handler(ctx -> {
  *                 ctx.logger().info("开始清理");

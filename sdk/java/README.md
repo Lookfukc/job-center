@@ -84,6 +84,8 @@ public class ReportJobs {
 
 两个任务重名，程序启动失败。
 
+`cron` 不想手写时用 `Crons` 里的常量：`Crons.HOURLY` 每小时整点、`Crons.DAILY` 每天 0 点、`Crons.WEEKLY` 每周一 0 点、`Crons.MONTHLY` 每月 1 号 0 点、`Crons.YEARLY` 每年 1 月 1 日 0 点，例如 `cron = Crons.DAILY`。时刻要自己定的用 `Crons` 的方法：`Crons.every(10, TimeUnit.MINUTES)`、`Crons.hourly(30)`、`Crons.daily(3, 0)`、`Crons.weekly(DayOfWeek.FRIDAY, 18, 0)`、`Crons.monthly(1, 9, 30)`。注解里放不了方法调用，所以这些方法只能用在下面 `JobDefinition` 的写法里。数超出范围会抛 `IllegalArgumentException`。
+
 ## 写任务：JobDefinition bean
 
 任务是运行时才定下来的（名字、cron 来自数据库或配置），就声明一个 `JobDefinition` bean，Starter 会按类型自动登记：
