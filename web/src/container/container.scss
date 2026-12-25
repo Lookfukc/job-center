@@ -78,7 +78,8 @@ html.dark-theme {
 }
 
 .container-layout {
-  min-height: 100vh;
+  height: 100vh;
+  height: 100dvh;
   background: var(--tl-bg-layout) !important;
 
   > .ant-layout {

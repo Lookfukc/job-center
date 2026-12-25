@@ -38,6 +38,11 @@ function Container() {
   const { user, access_token, setUser, setLogout } = useAuthStore();
   const { isDark, setTheme } = useTheme();
 
+  // 内容区自己滚动，切换页面后把它拉回顶部
+  useEffect(() => {
+    contentRef.current?.scrollTo({ top: 0 });
+  }, [pathname]);
+
   useEffect(() => {
     if (!access_token || user) return;
     authApi
