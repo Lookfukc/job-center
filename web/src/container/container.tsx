@@ -13,7 +13,7 @@ import {
   SunOutlined,
 } from "@ant-design/icons";
 import { Outlet, useLocation, useNavigate } from "react-router-dom";
-import { Suspense, useEffect, useState, type ReactNode } from "react";
+import {Suspense, useEffect, useState, type ReactNode, useRef} from "react";
 import { authApi } from "@/api";
 import { useAuthStore } from "@/stores";
 import { useTheme } from "@/hooks/useTheme";
@@ -37,11 +37,12 @@ function Container() {
   const [openKeys, setOpenKeys] = useState<string[]>([]);
   const { user, access_token, setUser, setLogout } = useAuthStore();
   const { isDark, setTheme } = useTheme();
+  const contentRef = useRef<HTMLDivElement>(null);
 
   // 内容区自己滚动，切换页面后把它拉回顶部
   useEffect(() => {
     contentRef.current?.scrollTo({ top: 0 });
-  }, [pathname]);
+  }, [location.pathname]);
 
   useEffect(() => {
     if (!access_token || user) return;
