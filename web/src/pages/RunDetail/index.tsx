@@ -203,7 +203,7 @@ export default function RunDetail() {
     );
   }
 
-  const jobRuns = `/runs?jobId=${r.jobId}`;
+  const jobRuns = `/runs`;
   const elapsed = runElapsed(r);
 
   return (

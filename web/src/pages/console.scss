@@ -5,7 +5,6 @@ $mono: ui-monospace, "SF Mono", "Cascadia Code", Consolas, "Liberation Mono", mo
 
 // ===== 页面骨架 =====
 .page {
-  max-width: 1440px;
   margin: 0 auto;
   padding: 24px 28px 40px;
 
@@ -1032,21 +1031,41 @@ $mono: ui-monospace, "SF Mono", "Cascadia Code", Consolas, "Liberation Mono", mo
 }
 
 // ===== 执行器 =====
-// 应用排成一排可选的块；下面的实例和任务各占整行
+// 应用竖着排在左边当切换栏，实例和任务在右边；窄屏就摞成一行
+.exec-layout {
+  display: grid;
+  grid-template-columns: 240px minmax(0, 1fr);
+  gap: 12px;
+  align-items: start;
+
+  @media (max-width: 900px) {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+// 页面往下滚之后吸在顶栏下面；高度按视口算（顶栏 56 + 页面上边距 24 + 上下各留 12），太长在自己里面滚，不把页面撑长
 .app-strip {
+  position: sticky;
+  top: 12px;
   display: flex;
-  flex-wrap: wrap;
+  flex-direction: column;
   gap: 8px;
-  margin-bottom: 12px;
+  max-height: calc(100vh - 104px);
+  max-height: calc(100dvh - 104px);
+  overflow-y: auto;
+
+  @media (max-width: 900px) {
+    position: static;
+    max-height: none;
+  }
 }
 
 .app-row {
-  display: inline-flex;
-  align-items: center;
-  gap: 10px;
-  max-width: 100%;
-  height: 40px;
-  padding: 0 14px;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 4px;
+  padding: 10px 12px;
   border: 1px solid var(--tl-border);
   border-radius: 8px;
   background: var(--tl-card-bg);
@@ -1071,10 +1090,12 @@ $mono: ui-monospace, "SF Mono", "Cascadia Code", Consolas, "Liberation Mono", mo
     }
   }
 
+  // 名字在左、在线状态在右；名字太长就省略
   .app-name {
-    display: inline-flex;
+    display: flex;
     align-items: center;
-    gap: 6px;
+    justify-content: space-between;
+    gap: 8px;
     min-width: 0;
     font-weight: 600;
 
@@ -1088,7 +1109,6 @@ $mono: ui-monospace, "SF Mono", "Cascadia Code", Consolas, "Liberation Mono", mo
   .app-meta {
     font-size: 12px;
     color: var(--tl-text-3);
-    white-space: nowrap;
   }
 }
 

@@ -75,10 +75,9 @@ function Container() {
             <ClockCircleOutlined />
           </span>
           <span className="logo-text">调度中心</span>
-          <span className="logo-sub">Job Center</span>
         </div>
         <div className="header-right">
-          {/* 主题切换：深空深色 / 云白浅色 */}
+          {/* 主题切换 */}
           <button
             className="theme-toggle"
             title={isDark ? "切换到浅色" : "切换到深色"}

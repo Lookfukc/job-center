@@ -132,7 +132,7 @@ export default function Executors() {
         ) : (
           <Popconfirm
             title="移除这个实例？"
-            description="只删掉它的登记，任务和执行记录不受影响。执行器还在跑的话，下一次心跳会重新出现。"
+            description="只删掉它的登记，任务和执行记录不受影响，执行器还在跑的话，下一次心跳会重新出现"
             okText="移除"
             okButtonProps={{ danger: true }}
             cancelText="取消"
@@ -231,7 +231,7 @@ export default function Executors() {
       )}
 
       {list.length > 0 && (
-        <>
+        <div className="exec-layout">
           <div className="app-strip" role="tablist" aria-label="应用">
             {list.map((a: AppView) => (
               <button key={a.app} role="tab" aria-selected={a.app === app} className={`app-row ${a.app === app ? "is-active" : ""}`} onClick={() => patch({ app: a.app })}>
@@ -263,7 +263,7 @@ export default function Executors() {
                   {!liveOnly && offline > 0 && (
                     <Popconfirm
                       title={`移除 ${offline} 个离线的实例？`}
-                      description="只删掉它们的登记，任务和执行记录不受影响。"
+                      description="只删掉它们的登记，任务和执行记录不受影响"
                       okText="移除"
                       okButtonProps={{ danger: true }}
                       cancelText="取消"
@@ -316,7 +316,7 @@ export default function Executors() {
               />
             </section>
           </div>
-        </>
+        </div>
       )}
     </div>
   );
