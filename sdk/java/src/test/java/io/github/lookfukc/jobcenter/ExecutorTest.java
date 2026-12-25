@@ -376,32 +376,40 @@ class ExecutorTest {
 
     @Test
     void logsArePushedInBatchesAndArriveInOrder() throws Exception {
-        JobCenterExecutor e = newExecutor();
+        JobCenterExecutor e = newExecutor(); // 一批 32 行，300ms 推一次
+        AtomicReference<String> problem = new AtomicReference<>();
         e.register(job("chatty", ctx -> {
-            for (int i = 0; i < 70; i++) {
+            for (int i = 0; i < 32; i++) {
                 ctx.logger().info("line-" + i, "序号", (long) i);
             }
-            // 等第一批单独推到中心之后再写剩下的：这样结果里带的一定是后面那批
+            // 任务还在跑，攒够一批就该单独推到中心：这时候结果还没报
             FakeCenter.awaitValue("第一批日志推到中心", WAIT,
                     () -> center.count("/executor/runs/r-logs/logs") >= 1 ? Boolean.TRUE : null);
-            for (int i = 70; i < 100; i++) {
+            if (center.count("/executor/runs/r-logs/report") != 0) {
+                problem.set("日志推到中心的时候，结果已经报了");
+                return "x";
+            }
+            for (int i = 32; i < 100; i++) {
                 ctx.logger().info("line-" + i, "序号", (long) i);
             }
+            // 后面的按批推，最后不够一批的到了间隔也会推。等中心收齐再结束，结果里不用带日志；
+            // 不等的话任务一结束剩下的就随结果报走了，单独推了几次全看线程谁快。
+            FakeCenter.awaitValue("收齐 100 行日志", WAIT,
+                    () -> center.allLines("r-logs").size() == 100 ? Boolean.TRUE : null);
             return "x";
         }));
         e.start();
         dispatch("r-logs", "chatty");
         awaitReport("r-logs");
 
+        assertEquals(null, problem.get(), "日志要走在结果前面");
         List<String> expected = new ArrayList<>();
         for (int i = 0; i < 100; i++) {
             expected.add("line-" + i + " 序号=" + i);
         }
-        // 最后一批随结果报，可能还在路上：等中心收齐
-        FakeCenter.awaitValue("收齐 100 行日志", WAIT,
-                () -> center.allLines("r-logs").size() == 100 ? Boolean.TRUE : null);
         assertEquals(expected, FakeCenter.messages(center.allLines("r-logs")));
-        assertTrue(center.count("/executor/runs/r-logs/logs") >= 2, "攒够一批就单独推，不等任务结束");        for (Map<String, Object> line : center.allLines("r-logs")) {
+        assertTrue(center.count("/executor/runs/r-logs/logs") >= 2, "攒够一批就单独推，不等任务结束");
+        for (Map<String, Object> line : center.allLines("r-logs")) {
             assertEquals(Arrays.asList("at", "level", "message"), new ArrayList<>(line.keySet()));
             assertEquals("info", line.get("level"));
         }
