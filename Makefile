@@ -43,6 +43,13 @@ java-test:
 java-e2e: build
 	$(MAVEN) -Pe2e verify $(BOOT_FLAG)
 
+# 发布 Java Starter 到 Maven Central。先把 sdk/java/pom.xml 里的版本号和 scm 地址改成新的，
+# 打 sdk/java/vX.Y.Z 标签并推送，再跑这个（版本号在 Central 上用过就不能再用）。
+# settings.xml 里要有 id 为 central 的凭据；签名用本机的 GPG 密钥，口令缓存过期时会弹窗要口令。
+# gpg 不在 PATH 上时指定路径：make java-release GPG="C:/Program Files/Git/usr/bin/gpg.exe"
+java-release:
+	$(MAVEN) clean deploy -Prelease $(if $(GPG),-Dgpg.executable=$(GPG),)
+
 dev:
 	go run .
 

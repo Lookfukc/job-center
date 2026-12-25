@@ -6,12 +6,43 @@
 
   <groupId>io.github.lookfukc</groupId>
   <artifactId>job-center-spring-boot-starter</artifactId>
-  <version>0.1.0-SNAPSHOT</version>
+  <version>0.1.0</version>
   <packaging>jar</packaging>
 
   <name>job-center-spring-boot-starter</name>
   <description>job-center 调度中心的 Java 执行器：把 Spring Bean 里的方法登记成任务，报心跳、收下发、跑任务、报日志和结果。</description>
   <url>https://github.com/Lookfukc/job-center</url>
+
+  <licenses>
+    <license>
+      <name>Apache License, Version 2.0</name>
+      <url>https://www.apache.org/licenses/LICENSE-2.0</url>
+      <distribution>repo</distribution>
+    </license>
+  </licenses>
+
+  <developers>
+    <developer>
+      <id>lookfukc</id>
+      <name>lookfukc</name>
+      <url>https://github.com/Lookfukc</url>
+    </developer>
+  </developers>
+
+  <scm>
+    <url>https://github.com/Lookfukc/job-center/tree/sdk/java/v0.1.0/sdk/java</url>
+    <connection>scm:git:https://github.com/Lookfukc/job-center.git</connection>
+    <developerConnection>scm:git:ssh://git@github.com/Lookfukc/job-center.git</developerConnection>
+    <tag>sdk/java/v0.1.0</tag>
+  </scm>
+
+  <!-- 发布到 Maven Central。凭据取 settings.xml 里 id 为 central 的 server。 -->
+  <distributionManagement>
+    <repository>
+      <id>central</id>
+      <url>https://central.sonatype.com/api/v1/publisher/upload</url>
+    </repository>
+  </distributionManagement>
 
   <properties>
     <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
@@ -127,6 +158,79 @@
       <properties>
         <jobcenter.excludedGroups>none</jobcenter.excludedGroups>
       </properties>
+    </profile>
+    <!-- 发布到 Maven Central：mvn clean deploy -Prelease（用 JDK 9 及以上，文档包按 Java 8 的 API 生成）。
+         源码包、文档包和每个文件的 GPG 签名都是 Maven Central 的硬性要求；签名用本机的 GPG 密钥，
+         上传凭据取 settings.xml 里 id 为 central 的 server。平时不带 -Prelease 的构建不动用 GPG 密钥，也不联系 Maven Central。 -->
+    <profile>
+      <id>release</id>
+      <build>
+        <plugins>
+          <plugin>
+            <groupId>org.apache.maven.plugins</groupId>
+            <artifactId>maven-source-plugin</artifactId>
+            <version>3.3.1</version>
+            <executions>
+              <execution>
+                <id>attach-sources</id>
+                <goals>
+                  <goal>jar-no-fork</goal>
+                </goals>
+              </execution>
+            </executions>
+          </plugin>
+          <plugin>
+            <groupId>org.apache.maven.plugins</groupId>
+            <artifactId>maven-javadoc-plugin</artifactId>
+            <version>3.12.0</version>
+            <configuration>
+              <release>8</release>
+              <!-- 注释是中文写的，固定用中文生成，不随构建机器的语言变 -->
+              <locale>zh_CN</locale>
+              <charset>UTF-8</charset>
+              <docencoding>UTF-8</docencoding>
+              <!-- 不去网上取 JDK 文档的链接表 -->
+              <detectJavaApiLink>false</detectJavaApiLink>
+              <!-- 没写注释的成员不报警，其余检查照常 -->
+              <doclint>all,-missing</doclint>
+            </configuration>
+            <executions>
+              <execution>
+                <id>attach-javadocs</id>
+                <goals>
+                  <goal>jar</goal>
+                </goals>
+              </execution>
+            </executions>
+          </plugin>
+          <plugin>
+            <groupId>org.apache.maven.plugins</groupId>
+            <artifactId>maven-gpg-plugin</artifactId>
+            <version>3.2.8</version>
+            <executions>
+              <execution>
+                <id>sign-artifacts</id>
+                <phase>verify</phase>
+                <goals>
+                  <goal>sign</goal>
+                </goals>
+              </execution>
+            </executions>
+          </plugin>
+          <plugin>
+            <groupId>org.sonatype.central</groupId>
+            <artifactId>central-publishing-maven-plugin</artifactId>
+            <version>0.12.0</version>
+            <extensions>true</extensions>
+            <configuration>
+              <publishingServerId>central</publishingServerId>
+              <deploymentName>job-center-spring-boot-starter ${project.version}</deploymentName>
+              <autoPublish>true</autoPublish>
+              <waitUntil>published</waitUntil>
+            </configuration>
+          </plugin>
+        </plugins>
+      </build>
     </profile>
   </profiles>
 </project>

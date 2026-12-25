@@ -16,6 +16,7 @@ import org.springframework.core.env.Environment;
  *
  * <p>配置项：
  * <table border="1">
+ * <caption>配置项、默认值与说明</caption>
  * <tr><th>配置</th><th>默认</th><th>说明</th></tr>
  * <tr><td>job-center.enabled</td><td>true</td><td>false 时什么都不创建</td></tr>
  * <tr><td>job-center.server</td><td>无</td><td>调度中心地址。没配就不启动执行器，只打一行 WARN</td></tr>
@@ -35,7 +36,7 @@ import org.springframework.core.env.Environment;
 public final class JobCenterSettings {
     /** 配置前缀。 */
     public static final String PREFIX = "job-center";
-    /** 执行器默认监听端口，和 Go SDK 一样。 */
+    /** 执行器默认监听端口。 */
     public static final int DEFAULT_PORT = 9700;
     /** 关闭时默认等任务收尾的时间。 */
     public static final Duration DEFAULT_SHUTDOWN_TIMEOUT = Duration.ofSeconds(10);

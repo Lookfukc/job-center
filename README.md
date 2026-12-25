@@ -339,6 +339,14 @@ npm run dev        # http://localhost:5173，/api 转发到本机 8080 上的调
 
 调度中心不在 8080 上时，用环境变量 `JOB_CENTER_URL` 指过去。
 
+### 发布新版本
+
+| 发什么 | 做法 |
+|---|---|
+| 调度中心（镜像与可执行文件） | 打 `vX.Y.Z` 标签并推送，GitHub Actions 自动构建并挂到 Release 上 |
+| Go SDK | 打 `sdk/go/vX.Y.Z` 标签并推送，之后就能 `go get github.com/Lookfukc/job-center/sdk/go@vX.Y.Z` |
+| Java Starter | 改 `sdk/java/pom.xml` 里的版本号和 `scm` 地址，打 `sdk/java/vX.Y.Z` 标签并推送，再执行 `make java-release` 发布到 Maven Central |
+
 ## 许可证
 
 [Apache License 2.0](LICENSE)

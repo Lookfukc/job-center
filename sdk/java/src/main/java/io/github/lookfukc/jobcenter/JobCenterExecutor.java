@@ -36,7 +36,7 @@ import com.sun.net.httpserver.HttpServer;
 
 /**
  * 执行器：在自己的端口上接中心的 /run、/kill、/run/:id/status，按时报心跳，跑任务、推日志、报结果。
- * 行为和 Go SDK 一致（看 sdk/go 的 README 就知道它替你做了什么）。
+ * 日志攒够一批或到了间隔就单独推给中心，不等任务结束；结果和错误都会报回去，中心暂时联系不上时重试。
  *
  * <p>用法：构造（会校验配置）→ {@link #register(JobDefinition)} 登记任务 → {@link #start()} → {@link #stop()}。
  * 停了还能再启动（Spring 容器 stop 之后再 start 的时候用得上）；正在运行时不能再启动。
@@ -341,7 +341,6 @@ public final class JobCenterExecutor {
 
     /**
      * 挑一个中心能访问到的本机 IPv4：第一个不是回环、不是链路本地地址的网卡 IP；都没有就 127.0.0.1。
-     * 和 Go SDK 的 detectHost 一样，所以两个 SDK 报的地址一致。
      */
     static String detectHost() {
         try {
@@ -637,7 +636,7 @@ public final class JobCenterExecutor {
         }
     }
 
-    /** 秒数写成 Go 的 Duration 写法（1s、1m30s、2h0m0s），和 Go SDK 报的错一样。 */
+    /** 秒数写成 1s、1m30s、2h0m0s 这样的时长。 */
     static String goDuration(long sec) {
         if (sec < 60) {
             return sec + "s";

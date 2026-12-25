@@ -88,7 +88,6 @@ final class LogFormat {
 
     /**
      * 需要时加引号：空串、带空白、带等号、带引号、带控制字符的加双引号并转义；别的原样。
-     * 和 Go SDK 的 quote 一个规则，日志里看起来才一致。
      */
     static String quote(String s) {
         if (s.isEmpty()) {

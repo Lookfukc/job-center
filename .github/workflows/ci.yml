@@ -92,6 +92,10 @@ jobs:
           cache: maven
       - name: 单元测试
         run: mvn -B -f sdk/java/pom.xml verify ${{ matrix.boot && format('-Dspring-boot.version={0}', matrix.boot) || '' }}
+      # 发布用的源码包和文档包要能打出来（JDK 17、默认的 Spring Boot 版本）；这里不签名、不上传
+      - name: 发布用的包
+        if: matrix.java == 17 && matrix.boot == ''
+        run: mvn -B -f sdk/java/pom.xml verify -Prelease -DskipTests -Dgpg.skip=true
       # 没过时把失败的用例和原因写成注解，在运行页面上直接能看到；完整的报告另外上传
       - name: 失败的用例
         if: failure()

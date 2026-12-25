@@ -20,7 +20,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * 调调度中心的 HTTP 客户端。只用 JDK 的 HttpURLConnection，不走重定向（令牌头不能跟着跑到别的主机去），
- * 连接和读取各 10 秒，整个调用也有 10 秒的总上限（和 Go SDK 一样）。
+ * 连接和读取各 10 秒，整个调用也有 10 秒的总上限。
  *
  * <p>应答的格式是 {@code {"code":200,"msg":"ok","data":...}}：HTTP 状态是 200 且 code 是 200 才算成功，其余都变成
  * {@link ApiException}。
