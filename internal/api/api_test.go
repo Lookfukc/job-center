@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -34,7 +35,7 @@ const (
 func newTestAPI(t *testing.T) (*API, *gin.Engine) {
 	t.Helper()
 	gin.SetMode(gin.TestMode)
-	cfg := &config.Config{DBDriver: config.DriverSQLite, DataDir: t.TempDir(), ExecutorToken: testToken, RetentionDays: 7}
+	cfg := &config.Config{Database: config.SQLiteURL(filepath.Join(t.TempDir(), "job-center.db")), ExecutorToken: testToken, RetentionDays: 7}
 	db, err := store.Open(cfg, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	if err != nil {
 		t.Fatal(err)

@@ -248,6 +248,62 @@ func (s *Service) Instances(ctx context.Context, app string, onlyLive bool) ([]I
 	return out, nil
 }
 
+// ErrInstanceLive：实例还在线。在线的实例不移，它下一次心跳又会把自己登记回来，要先停掉执行器。
+var ErrInstanceLive = apperr.Conflict("这个实例还在线，停掉执行器之后才能移除")
+
+// offlineBefore 是此刻算离线的最近心跳时刻：不晚于它的都算离线（和 Live、Instances 的判断一致）。
+func offlineBefore(now time.Time) model.Time {
+	return model.FromTime(now.Add(-LiveAfter))
+}
+
+// RemoveInstance 移除一个离线的实例：删掉它的登记和它上报的任务清单。任务档案和执行记录不动。
+// 实例还在线时返回 ErrInstanceLive，没有这个实例返回 404。
+// 执行器其实还在跑的话，下一次心跳会把它重新登记上来。
+func (s *Service) RemoveInstance(ctx context.Context, app, address string) error {
+	if !model.ValidJobName(app) {
+		return apperr.BadRequest("应用名不合法：%s", model.NameRule)
+	}
+	if !executor.ValidAddress(address) {
+		return apperr.BadRequest("address 要写成 host:port，是执行器自己监听的地址，中心要能访问到它")
+	}
+	res := s.db.WithContext(ctx).
+		Where("app = ? AND address = ? AND last_beat <= ?", app, address, offlineBefore(s.now())).
+		Delete(&model.Instance{})
+	if res.Error != nil {
+		return res.Error
+	}
+	if res.RowsAffected > 0 {
+		s.log.Info("移除了执行器实例", "app", app, "address", address)
+		return nil
+	}
+	var n int64
+	if err := s.db.WithContext(ctx).Model(&model.Instance{}).Where("app = ? AND address = ?", app, address).Count(&n).Error; err != nil {
+		return err
+	}
+	if n > 0 {
+		return ErrInstanceLive
+	}
+	return apperr.NotFound("没有这个实例：%s 的 %s", app, address)
+}
+
+// CleanupInstances 移除全部离线的实例，app 给了只移除这个应用的，返回移除了几个。
+// 执行器换了地址重启、容器重建之后，旧地址的实例会一直留在列表里，用这个一次清掉。
+func (s *Service) CleanupInstances(ctx context.Context, app string) (int64, error) {
+	if app != "" && !model.ValidJobName(app) {
+		return 0, apperr.BadRequest("应用名不合法：%s", model.NameRule)
+	}
+	q := s.db.WithContext(ctx).Where("last_beat <= ?", offlineBefore(s.now()))
+	if app != "" {
+		q = q.Where("app = ?", app)
+	}
+	res := q.Delete(&model.Instance{})
+	if res.Error != nil {
+		return 0, res.Error
+	}
+	s.log.Info("清理了离线的执行器实例", "app", app, "removed", res.RowsAffected)
+	return res.RowsAffected, nil
+}
+
 // AppView 是页面上的一行应用。
 type AppView struct {
 	App        string     `json:"app"`

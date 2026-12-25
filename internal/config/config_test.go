@@ -1,35 +1,56 @@
 package config
 
 import (
+	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
 )
 
-func validEnv() map[string]string {
-	return map[string]string{
-		"JOB_CENTER_ADMIN_USER":     "Admin",
-		"JOB_CENTER_ADMIN_PASSWORD": "secret-password-1",
-		"JOB_CENTER_EXECUTOR_TOKEN": "0123456789abcdef",
+// identities 是必填的三项账号凭据；sqliteLine 是最简单的数据库地址。每份测试配置都从这两段拼起来。
+const (
+	identities = "admin_user: Admin\nadmin_password: secret-password-1\nexecutor_token: 0123456789abcdef\n"
+	sqlite     = "sqlite:///data/job-center.db"
+	sqliteLine = "database: " + sqlite + "\n"
+)
+
+// replace 把 base 里以 key: 开头的那一行换成 line；base 里没有这一行就直接加上。
+func replace(base, key, line string) string {
+	var kept []string
+	for _, l := range strings.Split(base, "\n") {
+		if !strings.HasPrefix(l, key+":") {
+			kept = append(kept, l)
+		}
 	}
+	return strings.Join(kept, "\n") + line + "\n"
 }
 
-func from(m map[string]string) func(string) (string, bool) {
-	return func(k string) (string, bool) {
-		v, ok := m[k]
-		return v, ok
-	}
-}
-
-func TestFromEnvDefaults(t *testing.T) {
-	c, err := FromEnv(from(validEnv()))
+// abs 是 path 按当前目录算出来的绝对路径，和 ParseDatabase 的算法一致。
+func abs(t *testing.T, path string) string {
+	t.Helper()
+	p, err := filepath.Abs(filepath.FromSlash(path))
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := &Config{
+	return p
+}
+
+func mustParse(t *testing.T, text string) *Config {
+	t.Helper()
+	c, err := Parse([]byte(text))
+	if err != nil {
+		t.Fatalf("这份配置应当合法，却报错: %v\n%s", err, text)
+	}
+	return c
+}
+
+func TestParseDefaults(t *testing.T) {
+	c := mustParse(t, identities+sqliteLine)
+	want := Config{
 		Address:         ":8080",
-		DataDir:         "./data",
-		DBDriver:        DriverSQLite,
+		Database:        sqlite,
 		AdminUser:       "admin",
 		AdminPassword:   "secret-password-1",
 		ExecutorToken:   "0123456789abcdef",
@@ -39,104 +60,244 @@ func TestFromEnvDefaults(t *testing.T) {
 		LogLevel:        "info",
 		LogFormat:       "text",
 	}
-	if *c != *want {
-		t.Fatalf("默认配置 = %+v\nwant %+v", *c, *want)
+	if *c != want {
+		t.Fatalf("没写的项应当用默认值:\ngot  %+v\nwant %+v", *c, want)
+	}
+	loc, err := c.Location()
+	if err != nil || loc != nil {
+		t.Fatalf("没写时区时应沿用进程时区（返回 nil）: %v, %v", loc, err)
 	}
 }
 
-func TestFromEnvOverrides(t *testing.T) {
-	m := validEnv()
-	set := map[string]string{
-		"JOB_CENTER_ADDRESS":           "127.0.0.1:9000",
-		"JOB_CENTER_DATA_DIR":          "/var/lib/job-center",
-		"JOB_CENTER_DB_DRIVER":         "MySQL",
-		"JOB_CENTER_DB_DSN":            " user:pass@/db ",
-		"JOB_CENTER_AUTO_CREATE":       "true",
-		"JOB_CENTER_TRUST_PROXY":       "1",
-		"JOB_CENTER_ACCESS_TOKEN_TTL":  "30m",
-		"JOB_CENTER_REFRESH_TOKEN_TTL": "24h",
-		"JOB_CENTER_RETENTION_DAYS":    "7",
-		"JOB_CENTER_LOG_LEVEL":         "Debug",
-		"JOB_CENTER_LOG_FORMAT":        "JSON",
-		"JOB_CENTER_ADMIN_PASSWORD":    "Padded-Passw0rd!~",
-		"JOB_CENTER_EXECUTOR_TOKEN":    "  0123456789abcdef-token  ",
+func TestParseEveryKey(t *testing.T) {
+	c := mustParse(t, `
+address: "127.0.0.1:9000"
+timezone: "Asia/Tokyo"
+database: "MySQL://root:s3cret@db:3307/job_center?charset=utf8mb4"
+admin_user: "Admin"
+admin_password: "Padded-Passw0rd!~"
+executor_token: "0123456789abcdef-token"
+auto_create: true
+trust_proxy: true
+access_token_ttl: "30m"
+refresh_token_ttl: "7d"
+retention_days: 7
+log:
+  level: Debug
+  format: JSON
+`)
+	type pair struct{ name, got, want string }
+	for _, p := range []pair{
+		{"address", c.Address, "127.0.0.1:9000"},
+		{"timezone", c.Timezone, "Asia/Tokyo"},
+		{"database（原样保留）", c.Database, "MySQL://root:s3cret@db:3307/job_center?charset=utf8mb4"},
+		{"admin_user（转小写）", c.AdminUser, "admin"},
+		{"admin_password（不改大小写、不动符号）", c.AdminPassword, "Padded-Passw0rd!~"},
+		{"executor_token（首尾空白不动）", c.ExecutorToken, "0123456789abcdef-token"},
+		{"access_token_ttl", c.AccessTokenTTL.String(), "30m0s"},
+		{"refresh_token_ttl（7d）", c.RefreshTokenTTL.String(), "168h0m0s"},
+		{"log.level", c.LogLevel, "debug"},
+		{"log.format", c.LogFormat, "json"},
+	} {
+		if p.got != p.want {
+			t.Errorf("%s = %q, want %q", p.name, p.got, p.want)
+		}
 	}
-	for k, v := range set {
-		m[k] = v
+	if !c.AutoCreate || !c.TrustProxy || c.RetentionDays != 7 {
+		t.Errorf("auto_create=%v trust_proxy=%v retention_days=%d", c.AutoCreate, c.TrustProxy, c.RetentionDays)
 	}
-	c, err := FromEnv(from(m))
+	loc, err := c.Location()
+	if err != nil || loc == nil || loc.String() != "Asia/Tokyo" {
+		t.Errorf("timezone 应能解析出时区: %v, %v", loc, err)
+	}
+	db, err := c.DB()
+	if err != nil || db.Driver != DriverMySQL || db.DSN != "root:s3cret@tcp(db:3307)/job_center?charset=utf8mb4" {
+		t.Errorf("MySQL 地址应换成驱动要的连接串: %+v, %v", db, err)
+	}
+}
+
+func TestParseDurations(t *testing.T) {
+	for text, want := range map[string]time.Duration{
+		"":         defaultRefreshTokenTTL,
+		" 24h ":    24 * time.Hour,
+		"7d":       168 * time.Hour,
+		"0.5d":     12 * time.Hour,
+		"90m":      90 * time.Minute,
+		"900000ms": 15 * time.Minute,
+	} {
+		d, err := duration(text, defaultRefreshTokenTTL)
+		if err != nil || d != want {
+			t.Errorf("duration(%q) = %v, %v, want %v", text, d, err, want)
+		}
+	}
+	for _, text := range []string{"7", "soon", "1M", "-1h", "0d", "0", "1e3h?"} {
+		if _, err := duration(text, defaultRefreshTokenTTL); err == nil {
+			t.Errorf("duration(%q) 应报错", text)
+		}
+	}
+}
+
+func TestParseInvalid(t *testing.T) {
+	cases := []struct{ key, text, want string }{
+		{"address", `address: "localhost:8080"`, "address"},
+		{"address", `address: ":99999"`, "address"},
+		{"address", `address: "8080"`, "address"},
+		{"timezone", `timezone: "Mars/Olympus"`, "timezone"},
+		{"access_token_ttl", `access_token_ttl: "30s"`, "access_token_ttl"},
+		{"access_token_ttl", `access_token_ttl: "soon"`, "access_token_ttl"},
+		{"refresh_token_ttl", `refresh_token_ttl: "1m"`, "refresh_token_ttl"},
+		{"refresh_token_ttl", `refresh_token_ttl: "8761h"`, "refresh_token_ttl"},
+		{"retention_days", `retention_days: 0`, "retention_days"},
+		{"retention_days", `retention_days: "seven"`, "retention_days"},
+		{"admin_user", `admin_user: "a b"`, "admin_user"},
+		{"admin_user", `admin_user: " admin"`, "admin_user"},
+		{"admin_password", `admin_password: "pass word"`, "admin_password"},
+		{"executor_token", `executor_token: "short"`, "executor_token"},
+		{"executor_token", `executor_token: [a, b]`, "executor_token"},
+		{"", "log:\n  level: verbose", "log.level"},
+		{"", "log:\n  format: xml", "log.format"},
+		{"", "log:\n  lvl: info", "lvl"},
+		{"", "retention_day: 5", "retention_day"},
+		{"", "auto_creat: true", "auto_creat"},
+		{"retention_days", "retention_days: 1\nretention_days: 2", "retention_days"},
+	}
+	for _, c := range cases {
+		text := identities + sqliteLine
+		if c.key != "" {
+			text = replace(text, c.key, c.text)
+		} else {
+			text = strings.TrimSuffix(text, "\n") + "\n" + c.text + "\n"
+		}
+		_, err := Parse([]byte(text))
+		t.Logf("%s -> %v", c.text, err)
+		if err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: err = %v，应点名 %s", c.text, err, c.want)
+		}
+		if err != nil && strings.Contains(err.Error(), "\n") {
+			t.Errorf("%s: 报错应当只有一行，得到:\n%v", c.text, err)
+		}
+	}
+	// 类型写错的那一行紧挨着密码：报错里要把那一行点出来，但不能把密码带出来
+	_, err := Parse([]byte(identities + sqliteLine + "retention_days: x\n"))
+	if err == nil || !strings.Contains(err.Error(), "retention_days") {
+		t.Errorf("类型写错时应点名出错的项: %v", err)
+	}
+	for _, text := range []string{
+		identities + sqliteLine + "retention_days: x\n",
+		`admin_password: secret-password-1
+admin_password: [a, b]
+executor_token: 0123456789abcdef
+database: sqlite:///data/job-center.db
+`,
+	} {
+		if _, err := Parse([]byte(text)); err != nil && strings.Contains(err.Error(), "secret-password-1") {
+			t.Errorf("报错里不该带出密码: %v", err)
+		}
+	}
+	for _, text := range []string{"", "# 只有注释\n", "- a\n- b\n"} {
+		if _, err := Parse([]byte(text)); err == nil {
+			t.Errorf("%q 不该是合法的配置", text)
+		}
+	}
+}
+
+func TestParseRequired(t *testing.T) {
+	for _, key := range []string{"database", "admin_user", "admin_password", "executor_token"} {
+		text := replace(identities+sqliteLine, key, key+`: ""`)
+		if _, err := Parse([]byte(text)); err == nil || !strings.Contains(err.Error(), key) {
+			t.Errorf("%s 留空时应拒绝启动并点名: %v", key, err)
+		}
+	}
+}
+
+// dbCase 是一条数据库地址和它解析出来的样子。
+type dbCase struct{ raw, driver, dsn string }
+
+func TestParseDatabase(t *testing.T) {
+	cases := []dbCase{
+		{"sqlite:///data/job-center.db", DriverSQLite, abs(t, "/data/job-center.db")},
+		{"  sqlite://data/job-center.db  ", DriverSQLite, abs(t, "data/job-center.db")},
+		{"sqlite://./data/job-center.db", DriverSQLite, abs(t, "data/job-center.db")},
+		{"MySQL://root:p@ss:w/d@db/job_center", DriverMySQL, "root:p@ss:w/d@tcp(db)/job_center"},
+		{"mysql://root:pw@db:3306/job_center?charset=utf8mb4&parseTime=True&loc=Local", DriverMySQL, "root:pw@tcp(db:3306)/job_center?charset=utf8mb4&parseTime=True&loc=Local"},
+		{"mysql://root@db/job_center", DriverMySQL, "root@tcp(db)/job_center"},
+		{"mysql://root:pw@[::1]:3306/job_center", DriverMySQL, "root:pw@tcp([::1]:3306)/job_center"},
+		{"postgres://u:p@h:5432/db?sslmode=disable", DriverPostgres, "postgres://u:p@h:5432/db?sslmode=disable"},
+		{"postgresql://u@h/db", DriverPostgres, "postgresql://u@h/db"},
+	}
+	if runtime.GOOS == "windows" {
+		cases = append(cases,
+			dbCase{"sqlite:///C:/data/job-center.db", DriverSQLite, `C:\data\job-center.db`},
+			dbCase{"sqlite://C:/data/job-center.db", DriverSQLite, `C:\data\job-center.db`},
+		)
+	}
+	for _, c := range cases {
+		got, err := ParseDatabase(c.raw)
+		if err != nil || got.Driver != c.driver || got.DSN != c.dsn {
+			t.Errorf("ParseDatabase(%q) = %+v, %v, want %s %s", c.raw, got, err, c.driver, c.dsn)
+		}
+		if name := DriverName(c.raw); name != c.driver {
+			t.Errorf("DriverName(%q) = %q, want %q", c.raw, name, c.driver)
+		}
+	}
+	for _, raw := range []string{"", "data/job-center.db", "root:s3cret@h/db", "oracle://x", "sqlite://", "sqlite://   ", "sqlite:///data/x.db?_pragma=1",
+		"mysql://root:s3cret@localhost", "mysql://root:s3cret@localhost/", "mysql://localhost/job_center", "mysql://:pw@localhost/job_center",
+		"mysql://root:s3cret@tcp(localhost:3306)/job_center", "://x"} {
+		_, err := ParseDatabase(raw)
+		if err == nil {
+			t.Errorf("ParseDatabase(%q) 应报错", raw)
+			continue
+		}
+		if strings.Contains(err.Error(), "s3cret") {
+			t.Errorf("报错里不该带密码: %v", err)
+		}
+		if !strings.Contains(err.Error(), "database") {
+			t.Errorf("报错应点名 database: %v", err)
+		}
+	}
+	if got := DriverName("root:pw@tcp(h)/db"); got != "" {
+		t.Errorf("不认识的地址 DriverName 应是空串，得到 %q", got)
+	}
+	if got := SQLiteURL(filepath.Join("data", "job-center.db")); got != "sqlite://data/job-center.db" {
+		t.Errorf("SQLiteURL = %q", got)
+	}
+}
+
+func TestLoad(t *testing.T) {
+	path := filepath.Join(t.TempDir(), DefaultFile)
+	if err := os.WriteFile(path, []byte(identities+sqliteLine), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(path); err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	_, err := Load(filepath.Join(t.TempDir(), "nope.yaml"))
+	if err == nil || !strings.Contains(err.Error(), "config.example.yaml") || !strings.Contains(err.Error(), "-c") {
+		t.Errorf("文件不存在时应说明怎么办: %v", err)
+	}
+	if err := os.WriteFile(path, []byte(identities+sqliteLine+"log:\n  level: loud\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(path); err == nil || !strings.Contains(err.Error(), path) || !strings.Contains(err.Error(), "log.level") {
+		t.Errorf("内容有问题时应带上文件路径和出错的项: %v", err)
+	}
+}
+
+// 仓库里的样例：不改密码和令牌就起不来，免得有人带着样例里的值上线；补上这两项之后应当能直接用。
+func TestExampleFile(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join("..", "..", "config.example.yaml"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	checks := []struct {
-		name string
-		got  any
-		want any
-	}{
-		{"监听地址", c.Address, "127.0.0.1:9000"},
-		{"数据目录", c.DataDir, "/var/lib/job-center"},
-		{"数据库驱动", c.DBDriver, DriverMySQL},
-		{"连接串", c.DBDSN, "user:pass@/db"},
-		{"自动建档", c.AutoCreate, true},
-		{"信任代理", c.TrustProxy, true},
-		{"访问令牌有效期", c.AccessTokenTTL.String(), "30m0s"},
-		{"刷新令牌有效期", c.RefreshTokenTTL.String(), "24h0m0s"},
-		{"保留天数", c.RetentionDays, 7},
-		{"日志级别", c.LogLevel, "debug"},
-		{"日志格式", c.LogFormat, "json"},
-		{"管理员用户名", c.AdminUser, "admin"},
-		{"密码原文（不改大小写、不动符号）", c.AdminPassword, "Padded-Passw0rd!~"},
-		{"接入令牌原文（首尾空白不动）", c.ExecutorToken, "  0123456789abcdef-token  "},
+	if _, err := Parse(data); err == nil || !strings.Contains(err.Error(), "admin_password") {
+		t.Fatalf("样例里的管理员密码留空时不应通过校验: %v", err)
 	}
-	for _, ch := range checks {
-		if ch.got != ch.want {
-			t.Errorf("%s = %v, want %v", ch.name, ch.got, ch.want)
-		}
+	filled := strings.Replace(string(data), `admin_password: ""`, "admin_password: secret-password-1", 1)
+	filled = strings.Replace(filled, `executor_token: ""`, "executor_token: 0123456789abcdef", 1)
+	if filled == string(data) {
+		t.Fatal("样例里应有留空的 admin_password 和 executor_token")
 	}
-}
-
-func TestFromEnvInvalid(t *testing.T) {
-	cases := []struct{ key, val, want string }{
-		{"JOB_CENTER_DB_DRIVER", "oracle", "JOB_CENTER_DB_DRIVER"},
-		{"JOB_CENTER_AUTO_CREATE", "yes", "JOB_CENTER_AUTO_CREATE"},
-		{"JOB_CENTER_ACCESS_TOKEN_TTL", "30s", "JOB_CENTER_ACCESS_TOKEN_TTL"},
-		{"JOB_CENTER_ACCESS_TOKEN_TTL", "soon", "JOB_CENTER_ACCESS_TOKEN_TTL"},
-		{"JOB_CENTER_REFRESH_TOKEN_TTL", "1m", "JOB_CENTER_REFRESH_TOKEN_TTL"},
-		{"JOB_CENTER_REFRESH_TOKEN_TTL", "8761h", "JOB_CENTER_REFRESH_TOKEN_TTL"},
-		{"JOB_CENTER_RETENTION_DAYS", "x", "JOB_CENTER_RETENTION_DAYS"},
-		{"JOB_CENTER_RETENTION_DAYS", "0", "JOB_CENTER_RETENTION_DAYS"},
-		{"JOB_CENTER_ADMIN_USER", "a b", "JOB_CENTER_ADMIN_USER"},
-		{"JOB_CENTER_ADMIN_USER", " admin", "空白字符"},
-		{"JOB_CENTER_ADMIN_PASSWORD", "pass word", "JOB_CENTER_ADMIN_PASSWORD"},
-		{"JOB_CENTER_ADMIN_PASSWORD", "password\n", "空白字符"},
-		{"JOB_CENTER_EXECUTOR_TOKEN", "short", "JOB_CENTER_EXECUTOR_TOKEN"},
-		{"JOB_CENTER_ADDRESS", "localhost:8080", "JOB_CENTER_ADDRESS"},
-		{"JOB_CENTER_ADDRESS", ":99999", "JOB_CENTER_ADDRESS"},
-		{"JOB_CENTER_ADDRESS", "8080", "JOB_CENTER_ADDRESS"},
-		{"JOB_CENTER_LOG_LEVEL", "verbose", "JOB_CENTER_LOG_LEVEL"},
-		{"JOB_CENTER_LOG_FORMAT", "xml", "JOB_CENTER_LOG_FORMAT"},
-	}
-	for _, c := range cases {
-		m := validEnv()
-		m[c.key] = c.val
-		_, err := FromEnv(from(m))
-		if err == nil || !strings.Contains(err.Error(), c.want) {
-			t.Errorf("%s=%q: err = %v, 应点名 %s", c.key, c.val, err, c.want)
-		}
-	}
-}
-
-func TestFromEnvRequired(t *testing.T) {
-	for _, key := range []string{"JOB_CENTER_ADMIN_USER", "JOB_CENTER_ADMIN_PASSWORD", "JOB_CENTER_EXECUTOR_TOKEN"} {
-		m := validEnv()
-		delete(m, key)
-		if _, err := FromEnv(from(m)); err == nil || !strings.Contains(err.Error(), key) {
-			t.Errorf("缺 %s 时应拒绝启动: %v", key, err)
-		}
-	}
-	m := validEnv()
-	m["JOB_CENTER_DB_DRIVER"] = "postgres"
-	if _, err := FromEnv(from(m)); err == nil || !strings.Contains(err.Error(), "JOB_CENTER_DB_DSN") {
-		t.Errorf("用 postgres 而没给连接串时应拒绝启动: %v", err)
+	if _, err := Parse([]byte(filled)); err != nil {
+		t.Fatalf("样例补上密码和令牌后应能通过校验: %v", err)
 	}
 }

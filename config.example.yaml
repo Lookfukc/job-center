@@ -1,0 +1,49 @@
+# job-center 的配置文件。复制成 config.yaml，放在 job-center 所在的目录（启动时用 -c 另指路径也行）。
+# 每一项的含义见 README 的「配置」。改了要重启进程才生效。
+# 值里有 : # { } [ ] " ' 这些符号时，整个值用双引号包起来。
+
+# ---------- 必填 ----------
+
+# 监听地址。控制台页面、管理接口、执行器接入接口都在这一个端口上。
+# 只给本机用时写 "127.0.0.1:8080"。在容器里保持 :8080，要换端口改宿主机上的端口映射。
+address: ":8080"
+
+# 数据库：用哪一种由开头的类型名决定，没有默认值。三种写法：
+#   sqlite:///data/job-center.db                          单文件，不用另装数据库。也可以写相对路径：sqlite://data/job-center.db
+#   mysql://root:password@db-host:3306/job_center?charset=utf8mb4
+#   postgres://job_center:secret@db-host:5432/job_center?sslmode=disable
+# 表结构在启动时自动建好、自动升级。换成另一种数据库时，旧数据不会自动迁过去。
+database: "sqlite:///data/job-center.db"
+
+# 首个管理员。只在数据库里一个管理员都没有时用它创建；之后在页面上改密码，不用回来改这里。
+# 用户名和密码都只要求不为空、不含空白字符。
+admin_user: "admin"
+admin_password: ""
+
+# 执行器接入令牌，至少 16 位。各个业务程序（执行器）要设成同一个值，两边互相都认它。
+# 生成一个：openssl rand -hex 24
+executor_token: ""
+
+# ---------- 可选：不写就用默认值 ----------
+
+# 时间表按哪个时区算，写时区名。可不写：不写就用服务器自己的系统时区。
+# 容器镜像里系统时区是 UTC，想按北京时间跑就把它写上。
+# timezone: "Asia/Shanghai"
+
+# 执行器上报了而库里没有的任务，是否自动建档。见 README 的「自动建档」。
+auto_create: false
+
+# 执行记录和日志保留多少天，过期的自动清理。1–3650
+retention_days: 30
+
+# 中心放在 Nginx 等反向代理后面时打开：日志和登录记录里的来源地址按 X-Forwarded-For 取
+trust_proxy: false
+
+# 登录态的有效期，至少 1 分钟；「保持登录」的有效期，不短于前一项，最长 365d。时长写成 30m、2h、7d 这样
+access_token_ttl: "2h"
+refresh_token_ttl: "7d"
+
+# 日志：级别 debug / info / warn / error；格式 text / json
+log:
+  level: info
+  format: text

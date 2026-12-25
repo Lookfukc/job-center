@@ -273,16 +273,15 @@ func startCenter(t *testing.T) *center {
 	}
 
 	addr := freeAddr(t)
-	c := &center{base: "http://" + addr, cmd: exec.Command(bin)}
-	c.cmd.Env = append(os.Environ(),
-		"JOB_CENTER_ADDRESS="+addr,
-		"JOB_CENTER_DATA_DIR="+filepath.Join(tmp, "data"),
-		"JOB_CENTER_ADMIN_USER="+adminUser,
-		"JOB_CENTER_ADMIN_PASSWORD="+adminPassword,
-		"JOB_CENTER_EXECUTOR_TOKEN="+executorToken,
-		"JOB_CENTER_AUTO_CREATE=true",
-		"JOB_CENTER_LOG_LEVEL=debug",
-	)
+	// 中心的配置只来自配置文件：给它写一份临时的
+	configFile := filepath.Join(tmp, "config.yaml")
+	conf := fmt.Sprintf(
+		"address: %q\ndatabase: %q\nadmin_user: %q\nadmin_password: %q\nexecutor_token: %q\nauto_create: true\nlog:\n  level: debug\n",
+		addr, "sqlite://"+filepath.ToSlash(filepath.Join(tmp, "data", "job-center.db")), adminUser, adminPassword, executorToken)
+	if err := os.WriteFile(configFile, []byte(conf), 0o600); err != nil {
+		t.Fatalf("写调度中心的配置文件: %v", err)
+	}
+	c := &center{base: "http://" + addr, cmd: exec.Command(bin, "-c", configFile)}
 	c.cmd.Stdout = &centerWriter{c: c}
 	c.cmd.Stderr = &centerWriter{c: c}
 	if err := c.cmd.Start(); err != nil {

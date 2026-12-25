@@ -301,15 +301,20 @@ class JobCenterE2eTest {
         dataDir.deleteOnExit();
         String addr = "127.0.0.1:" + freePort();
         centerBase = "http://" + addr;
-        ProcessBuilder pb = new ProcessBuilder(bin.toString())
+        // 中心的配置只来自配置文件：给它写一份临时的
+        Path configFile = dataDir.toPath().resolve("config.yaml");
+        Files.write(configFile, String.join("\n",
+                "address: \"" + addr + "\"",
+                "database: \"sqlite://" + dataDir.getAbsolutePath().replace('\\', '/') + "/job-center.db\"",
+                "admin_user: \"" + ADMIN + "\"",
+                "admin_password: \"" + PASSWORD + "\"",
+                "executor_token: \"" + TOKEN + "\"",
+                "auto_create: true",
+                "log:",
+                "  level: debug",
+                "").getBytes(StandardCharsets.UTF_8));
+        ProcessBuilder pb = new ProcessBuilder(bin.toString(), "-c", configFile.toString())
                 .redirectErrorStream(true);
-        pb.environment().put("JOB_CENTER_ADDRESS", addr);
-        pb.environment().put("JOB_CENTER_DATA_DIR", dataDir.getAbsolutePath());
-        pb.environment().put("JOB_CENTER_ADMIN_PASSWORD", PASSWORD);
-        pb.environment().put("JOB_CENTER_ADMIN_USER", ADMIN);
-        pb.environment().put("JOB_CENTER_EXECUTOR_TOKEN", TOKEN);
-        pb.environment().put("JOB_CENTER_AUTO_CREATE", "true");
-        pb.environment().put("JOB_CENTER_LOG_LEVEL", "debug");
         centerProcess = pb.start();
 
         Thread drain = new Thread(() -> {

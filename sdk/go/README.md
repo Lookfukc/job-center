@@ -95,7 +95,7 @@ go func() { _ = jobcenter.Attach(ctx) }()
 | --- | --- | --- |
 | `Center` | `JOB_CENTER_SERVER` | 调度中心地址，如 `http://job-center:8080`。**必填** |
 | `App` | `JOB_CENTER_APP` | 应用名。同一个程序的几个实例用同一个名字。**必填** |
-| `Token` | `JOB_CENTER_EXECUTOR_TOKEN` | 执行器接入令牌，和中心配置里的同名变量是同一个值，至少 16 位。**必填** |
+| `Token` | `JOB_CENTER_EXECUTOR_TOKEN` | 执行器接入令牌，和中心配置文件里的 `executor_token` 是同一个值，至少 16 位。**必填** |
 | `Address` | `JOB_CENTER_EXECUTOR_ADDRESS` | 监听地址，默认 `:9700` |
 | `Advertise` | `JOB_CENTER_EXECUTOR_ADVERTISE` | 中心回调本程序用的 host:port，默认按 `Address` 推断（见下面） |
 | `Name` | `JOB_CENTER_INSTANCE_NAME` | 实例名，只用来显示。默认主机名 |

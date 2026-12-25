@@ -62,7 +62,7 @@ VCS_REF ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo unknown)
 docker:
 	docker build --build-arg VERSION=$(VERSION) --build-arg VCS_REF=$(VCS_REF) -t job-center:$(VERSION) .
 
-# 用 docker-compose.yml 起一套。配置照 .env.example 填一份 .env 放在仓库根目录。
+# 用 docker-compose.yml 起一套。照 config.example.yaml 写一份 config.yaml 放在仓库根目录。
 up:
 	docker compose up -d --build
 

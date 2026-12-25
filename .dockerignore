@@ -9,7 +9,7 @@ bin
 Makefile
 docker-compose.yml
 docs
-.env
+config.yaml
 web/node_modules
 web/dist
 internal/console/dist

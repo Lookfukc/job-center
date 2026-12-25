@@ -66,10 +66,10 @@ func New(db *gorm.DB, accessTTL, refreshTTL time.Duration) *Service {
 func (s *Service) Bootstrap(ctx context.Context, username, password string) (bool, error) {
 	username = strings.ToLower(strings.TrimSpace(username))
 	if err := model.CheckAdminUser(username); err != nil {
-		return false, errors.New("JOB_CENTER_ADMIN_USER 不合法：" + err.Error())
+		return false, errors.New("admin_user 不合法：" + err.Error())
 	}
 	if err := model.CheckPassword(password); err != nil {
-		return false, errors.New("JOB_CENTER_ADMIN_PASSWORD 不合法：" + err.Error())
+		return false, errors.New("admin_password 不合法：" + err.Error())
 	}
 	var n int64
 	if err := s.db.WithContext(ctx).Model(&model.Admin{}).Count(&n).Error; err != nil {

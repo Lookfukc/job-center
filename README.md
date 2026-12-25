@@ -6,7 +6,7 @@
 
 定时任务调度中心。到点把任务派给业务程序去跑，每一次执行都有记录、有日志。
 
-- **一个可执行文件**：控制台、管理接口、执行器接口在同一个端口，数据默认存在 SQLite。要用 MySQL 或 PostgreSQL，改一个环境变量。
+- **一个可执行文件**：控制台、管理接口、执行器接口在同一个端口，配置写在一份 YAML 文件里。数据可以放 SQLite、MySQL 或 PostgreSQL，换一种只要改配置文件里的一行。
 - **任务写在代码里**：时间表、超时、阻塞策略、路由策略、重试次数随程序启动报给中心；页面上可以改，也可以撤掉改动，回到代码里的声明。
 - **两套 SDK**：Go SDK 只依赖标准库；Spring Boot Starter 从 JDK 8、Spring Boot 2.1 起可用。
 - **每一次执行都有据可查**：先登记再下发，日志边跑边推到中心，失败了按设置重试，超时了自动终止。
@@ -44,45 +44,42 @@
 ```sh
 git clone https://github.com/Lookfukc/job-center.git
 cd job-center
-cp .env.example .env
+cp config.example.yaml config.yaml
 ```
 
-编辑 `.env`，至少填上两项：`JOB_CENTER_ADMIN_PASSWORD`（管理员密码）和 `JOB_CENTER_EXECUTOR_TOKEN`（执行器接入令牌，至少 16 位）。
+编辑 `config.yaml`，至少填上两项：`admin_password`（管理员密码）和 `executor_token`（执行器接入令牌，至少 16 位）。
 
 ```sh
 docker compose up -d --build
 ```
 
-打开 <http://127.0.0.1:8080>，用 `.env` 里的管理员账号登录。
+打开 <http://127.0.0.1:8080>，用 `config.yaml` 里的管理员账号登录。
 
 ### 直接用镜像
+
+先照 [config.example.yaml](config.example.yaml) 写一份 `config.yaml`，至少填上 `admin_password` 和 `executor_token`，再把它挂进容器：
 
 ```sh
 docker run -d --name job-center \
   -p 8080:8080 \
-  -e JOB_CENTER_ADMIN_USER=admin \
-  -e JOB_CENTER_ADMIN_PASSWORD='换成你的密码' \
-  -e JOB_CENTER_EXECUTOR_TOKEN='换成至少 16 位的随机字符串' \
-  -e TZ=Asia/Shanghai \
+  -v ./config.yaml:/etc/job-center/config.yaml:ro \
   -v job-center-data:/data \
   --restart unless-stopped \
-  ghcr.io/lookfukc/job-center:0.1.0
+  ghcr.io/lookfukc/job-center:0.2.0
 ```
 
-镜像标签：`0.1.0` 这样的具体版本、`0.1` 这样的次版本、`latest`。支持 `linux/amd64` 和 `linux/arm64`。
+镜像里不带配置文件：管理员密码、令牌不打进镜像。镜像标签：`0.2.0` 这样的具体版本、`0.2` 这样的次版本、`latest`。支持 `linux/amd64` 和 `linux/arm64`。
 
 ### 下载可执行文件
 
-在 [Releases](https://github.com/Lookfukc/job-center/releases) 里下载对应平台的压缩包（`job-center_<版本>_<系统>_<架构>.tar.gz`，Windows 是 `.zip`），解压后：
+在 [Releases](https://github.com/Lookfukc/job-center/releases) 里下载对应平台的压缩包（`job-center_<版本>_<系统>_<架构>.tar.gz`，Windows 是 `.zip`），里面是可执行文件和配置样例。解压后：
 
 ```sh
-JOB_CENTER_ADMIN_USER=admin \
-JOB_CENTER_ADMIN_PASSWORD='换成你的密码' \
-JOB_CENTER_EXECUTOR_TOKEN='换成至少 16 位的随机字符串' \
+cp config.example.yaml config.yaml   # 改好 admin_password、executor_token，把 database 改成 sqlite://data/job-center.db
 ./job-center
 ```
 
-默认监听 8080 端口，数据放在当前目录的 `data/` 下。
+默认监听 8080 端口，不带参数读当前目录的 `config.yaml`。
 
 ### 从源码构建
 
@@ -92,42 +89,70 @@ JOB_CENTER_EXECUTOR_TOKEN='换成至少 16 位的随机字符串' \
 git clone https://github.com/Lookfukc/job-center.git
 cd job-center
 make all      # 构建控制台页面，再编译出 bin/job-center
+cp config.example.yaml config.yaml   # 同上
 ./bin/job-center
 ```
 
 ## 配置
 
-全部用环境变量配置。
-
-| 变量 | 默认 | 说明 |
-| --- | --- | --- |
-| `JOB_CENTER_ADMIN_USER` | **必填** | 管理员用户名。数据库里还没有管理员时，用它创建第一个 |
-| `JOB_CENTER_ADMIN_PASSWORD` | **必填** | 管理员密码。不能为空，不能含空白字符 |
-| `JOB_CENTER_EXECUTOR_TOKEN` | **必填** | 执行器接入令牌，至少 16 位。每个执行器的 SDK 里配同一个值 |
-| `JOB_CENTER_ADDRESS` | `:8080` | 监听地址。控制台、管理接口、执行器接口都在这个端口上 |
-| `JOB_CENTER_DATA_DIR` | `./data` | 数据目录。用 SQLite 时数据库文件放在这里 |
-| `JOB_CENTER_DB_DRIVER` | `sqlite` | `sqlite`、`mysql` 或 `postgres` |
-| `JOB_CENTER_DB_DSN` | 空 | 用 `mysql`、`postgres` 时的连接串 |
-| `JOB_CENTER_AUTO_CREATE` | `false` | 执行器上报了而库里没有的任务，是否自动建档。见[自动建档](#自动建档) |
-| `JOB_CENTER_RETENTION_DAYS` | `30` | 执行记录保留多少天，过期的自动清理。1–3650 |
-| `JOB_CENTER_TRUST_PROXY` | `false` | 放在 Nginx 等反向代理后面时设成 `true`，日志里记的是访客的真实地址 |
-| `JOB_CENTER_ACCESS_TOKEN_TTL` | `2h` | 登录态的有效期，至少 1 分钟 |
-| `JOB_CENTER_REFRESH_TOKEN_TTL` | `168h` | 「保持登录」的有效期，不短于上一项，最长 365 天 |
-| `JOB_CENTER_LOG_LEVEL` | `info` | `debug`、`info`、`warn`、`error` |
-| `JOB_CENTER_LOG_FORMAT` | `text` | `text` 或 `json` |
-| `TZ` | — | 进程的时区，时间表按它计算。不设时用 UTC |
-
-用 MySQL 或 PostgreSQL：
+配置写在一份 YAML 文件里，不读环境变量。启动时用 `-c` 指定文件，不带参数就读当前目录的 `config.yaml`：
 
 ```sh
--e JOB_CENTER_DB_DRIVER=mysql \
--e 'JOB_CENTER_DB_DSN=user:password@tcp(db-host:3306)/job_center?charset=utf8mb4&parseTime=True&loc=Local'
-
--e JOB_CENTER_DB_DRIVER=postgres \
--e 'JOB_CENTER_DB_DSN=host=db-host user=job_center password=secret dbname=job_center port=5432 sslmode=disable'
+cp config.example.yaml config.yaml   # 照着改
+./job-center -c config.yaml
 ```
 
-表结构在启动时自动建好、自动升级，不需要手工执行脚本。
+[config.example.yaml](config.example.yaml) 带了每一项的注释。全部的项：
+
+| 项 | 默认 | 说明 |
+| --- | --- | --- |
+| `admin_user` | **必填** | 管理员用户名。数据库里还没有管理员时，用它创建第一个 |
+| `admin_password` | **必填** | 管理员密码。不能为空，不能含空白字符 |
+| `executor_token` | **必填** | 执行器接入令牌，至少 16 位。每个执行器的 SDK 里配同一个值 |
+| `database` | **必填** | 数据库地址，没有默认值。见[数据库](#数据库) |
+| `address` | `:8080` | 监听地址。控制台、管理接口、执行器接口都在这个端口上 |
+| `timezone` | 服务器的系统时区 | 可不写。时间表按它计算，写时区名，如 `Asia/Shanghai`。容器镜像里系统时区是 UTC，不写就按 UTC 算 |
+| `auto_create` | `false` | 执行器上报了而库里没有的任务，是否自动建档。见[自动建档](#自动建档) |
+| `retention_days` | `30` | 执行记录和日志保留多少天，过期的自动清理。1–3650 |
+| `trust_proxy` | `false` | 放在 Nginx 等反向代理后面时设成 `true`，日志里记的是访客的真实地址 |
+| `access_token_ttl` | `2h` | 登录态的有效期，至少 1 分钟 |
+| `refresh_token_ttl` | `7d` | 「保持登录」的有效期，不短于上一项，最长 `365d` |
+| `log.level` | `info` | `debug`、`info`、`warn`、`error` |
+| `log.format` | `text` | `text` 或 `json` |
+
+时长写成 `30m`、`2h`、`7d` 这样。项名写错、同一项写了两遍、值的类型不对，启动时会直接报出来并带上行号，不会悄悄用默认值。改了配置要重启进程才生效。
+
+### 数据库
+
+`database` 开头的类型名决定用哪一种，换一种只要改这一行：
+
+```yaml
+# SQLite：单文件，不用另装数据库。路径可以写绝对的，也可以写相对的（相对于启动时所在的目录）
+database: "sqlite:///data/job-center.db"
+
+# MySQL：mysql://用户:密码@主机:3306/库名
+database: "mysql://root:password@db-host:3306/job_center?charset=utf8mb4"
+
+# PostgreSQL：postgres://用户:密码@主机:5432/库名
+database: "postgres://job_center:secret@db-host:5432/job_center?sslmode=disable"
+```
+
+- 用 MySQL、PostgreSQL 时先建好库（`CREATE DATABASE job_center`），账号对它有建表、改表的权限。表结构在启动时自动建好、自动升级，不需要手工执行脚本。
+- 从 JDBC 地址搬过来时，JDBC 里常见的 `useUnicode`、`characterEncoding`、`serverTimezone`、`useSSL`、`allowPublicKeyRetrieval` 在这边都不用写：字符集写 `?charset=utf8mb4`；Go 的 MySQL 驱动默认不走 TLS，MySQL 8 的默认认证方式也直接支持；时间在表里按毫秒数存，和时区无关。
+- MySQL 的密码里有 `@` `:` `/` 可以直接写。PostgreSQL 的地址是标准的 URL，密码里有 `@` `:` `/` `#` 这类符号时要转义，比如 `@` 写成 `%40`。
+- 换数据库不会迁数据：原来在 SQLite 里的任务和执行记录，不会自动出现在新的 MySQL 里。
+
+**从 0.1.0 升级**：0.1.0 的 `JOB_CENTER_*` 环境变量全部不再认，都改到配置文件里：
+
+| 0.1.0 的写法 | 现在的写法 |
+| --- | --- |
+| `JOB_CENTER_ADMIN_USER`、`JOB_CENTER_ADMIN_PASSWORD`、`JOB_CENTER_EXECUTOR_TOKEN` | `admin_user`、`admin_password`、`executor_token` |
+| `JOB_CENTER_DB_DRIVER=sqlite` 加 `JOB_CENTER_DATA_DIR` | `database: "sqlite:///数据目录/job-center.db"`。0.1.0 的文件在数据目录下叫 `job-center.db`，路径对上就接着用原来的数据 |
+| `JOB_CENTER_DB_DRIVER=mysql` 加 `JOB_CENTER_DB_DSN` | `database: "mysql://用户:密码@主机:3306/库名"` |
+| `JOB_CENTER_DB_DRIVER=postgres` 加 `JOB_CENTER_DB_DSN` | `database: "postgres://用户:密码@主机:5432/库名"` |
+| `JOB_CENTER_ADDRESS`、`JOB_CENTER_AUTO_CREATE`、`JOB_CENTER_RETENTION_DAYS`、`JOB_CENTER_TRUST_PROXY`、`JOB_CENTER_ACCESS_TOKEN_TTL`、`JOB_CENTER_REFRESH_TOKEN_TTL` | 去掉前缀、换成小写：`address`、`auto_create`、`retention_days`、`trust_proxy`、`access_token_ttl`、`refresh_token_ttl` |
+| `JOB_CENTER_LOG_LEVEL`、`JOB_CENTER_LOG_FORMAT` | `log.level`、`log.format` |
+| `TZ` | `timezone` |
 
 ## 接入业务程序
 
@@ -171,7 +196,7 @@ func init() {
 ```sh
 JOB_CENTER_SERVER=http://127.0.0.1:8080 \
 JOB_CENTER_APP=my-app \
-JOB_CENTER_EXECUTOR_TOKEN='<和中心一致>' \
+JOB_CENTER_EXECUTOR_TOKEN='<和中心配置文件里的 executor_token 一样>' \
 ./my-app
 ```
 
@@ -228,17 +253,17 @@ public class ReportJobs {
 
 ### 自动建档
 
-`JOB_CENTER_AUTO_CREATE` 默认是 `false`：执行器上报的任务清单只用来在页面上显示「上报了但还没建档」，要在页面上登记之后才会运行。设成 `true`，上报的任务自动建档并按代码里的声明运行，页面上仍然可以改。
+配置里的 `auto_create` 默认是 `false`：执行器上报的任务清单只用来在页面上显示「上报了但还没建档」，要在页面上登记之后才会运行。设成 `true`，上报的任务自动建档并按代码里的声明运行，页面上仍然可以改。
 
 ## 控制台
 
 | 页面 | 内容 |
 | --- | --- |
-| 概览 | 执行记录、成功、失败、执行中的数量；一天内的分布；需要关注的执行；最近执行；接下来要跑的任务 |
+| 概览 | 执行记录、成功、失败、执行中的数量；最近执行按小时的分布图；最近执行的时间线，点一下进入执行详情 |
 | 任务 | 按应用、名称、状态筛选；新建、编辑、启停、回退页面上的修改、删除、立即执行 |
 | 执行记录 | 按应用、任务、状态、触发方式筛选 |
-| 执行详情 | 实时日志，按级别过滤、复制、下载；出错时的排查指引；同一任务的最近执行 |
-| 执行器 | 应用清单、在线实例、上报的任务，没建档的可以直接创建 |
+| 执行详情 | 实时日志，按级别过滤、复制、下载；错误和结果；这次执行的详细信息 |
+| 执行器 | 应用清单、实例、上报的任务，没建档的可以直接创建；离线的实例可以移除，也可以一键清理 |
 
 页面跟随系统切换浅色和深色主题。登录后可以在右上角修改密码。
 
@@ -277,13 +302,13 @@ public class ReportJobs {
 
 几个中心实例可以共用一个 MySQL 或 PostgreSQL 数据库，对外放在同一个负载均衡后面。实例之间靠数据库里的锁选出一个负责调度，其它的只提供页面和接口。负责调度的实例停掉后，其它的会在 30 秒内接手。
 
-SQLite 适合单实例：数据库是数据目录里的一个文件，没法在多台机器之间共享。
+SQLite 适合单实例：数据库是磁盘上的一个文件，没法在多台机器之间共享。
 
 ## 部署
 
 ### 时区
 
-时间表按中心进程的时区计算。容器里设 `TZ` 环境变量，例如 `TZ=Asia/Shanghai`。
+时间表按配置文件里 `timezone` 指定的时区计算，例如 `Asia/Shanghai`。`timezone` 可不写，不写就用服务器自己的系统时区。容器镜像里系统时区是 UTC，不写就按 UTC 算。
 
 ### 网络位置
 
@@ -294,7 +319,7 @@ SQLite 适合单实例：数据库是数据目录里的一个文件，没法在�
 
 ### 反向代理
 
-控制台和管理接口可以放在 Nginx 等反向代理后面，由代理提供 HTTPS。这时把 `JOB_CENTER_TRUST_PROXY` 设成 `true`。执行器和中心之间一般走内网地址，不经过代理。
+控制台和管理接口可以放在 Nginx 等反向代理后面，由代理提供 HTTPS。这时把配置文件里的 `trust_proxy` 设成 `true`。执行器和中心之间一般走内网地址，不经过代理。
 
 ```nginx
 location / {

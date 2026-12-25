@@ -7,17 +7,20 @@ package main
 import (
 	"context"
 	"crypto/rand"
+	"flag"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"syscall"
 	"time"
-	// 把时区数据库编进二进制：镜像里没有 /usr/share/zoneinfo，TZ 环境变量照样生效。
+	// 把时区数据库编进二进制：镜像里没有 /usr/share/zoneinfo，配置文件里的 timezone 照样认得。
 	// 时间表按中心所在的时区计算，所以时区设得对不对，决定任务是不是在预期的时刻跑。
 	_ "time/tzdata"
 
@@ -35,35 +38,75 @@ import (
 	"github.com/Lookfukc/job-center/internal/store"
 )
 
-var version = "0.1.0"
+var version = "0.2.0"
+
+// usage 是命令行的用法，-h 和参数写错时打印。
+const usage = `用法：
+  job-center [-c 配置文件]                        启动
+  job-center healthcheck [监听地址] [-c 配置文件]   探一下健康检查接口：通返回 0，不通返回 1
+  job-center version                             打印版本
+
+  -c  配置文件的路径。不带的话读启动目录下的 config.yaml（照 config.example.yaml 写一份）
+`
 
 func main() {
-	if len(os.Args) > 1 {
-		switch os.Args[1] {
+	args := os.Args[1:]
+	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
+		switch args[0] {
 		case "healthcheck":
-			addr := ""
-			if len(os.Args) > 2 {
-				addr = os.Args[2]
-			}
-			os.Exit(healthcheck(addr))
+			os.Exit(healthcheckCommand(args[1:]))
 		case "version":
 			fmt.Println("job-center", version)
 			return
-		default:
-			fmt.Fprintln(os.Stderr, "用法: job-center [healthcheck [监听地址] | version]")
-			os.Exit(2)
+		case "help":
+			fmt.Print(usage)
+			return
 		}
+		fmt.Fprint(os.Stderr, usage)
+		os.Exit(2)
 	}
-	os.Exit(run())
+	os.Exit(run(args))
+}
+
+// flags 解析命令行上的 -c，返回配置文件的路径和 -c 之外那个不带横线的参数（没有就是空串）。
+func flags(args []string) (path, arg string, err error) {
+	fs := flag.NewFlagSet("job-center", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	fs.StringVar(&path, "c", config.DefaultFile, "配置文件")
+	if err := fs.Parse(args); err != nil {
+		return "", "", err
+	}
+	if fs.NArg() > 1 {
+		return "", "", fmt.Errorf("参数不认识: %s", strings.Join(fs.Args()[1:], " "))
+	}
+	return path, fs.Arg(0), nil
+}
+
+// 参数写错时打印用法，返回退出码 2；带了 -h 只打印用法，返回 0。
+func badFlags(err error) int {
+	fmt.Fprintln(os.Stderr, "job-center:", err)
+	fmt.Fprint(os.Stderr, usage)
+	if err == flag.ErrHelp {
+		return 0
+	}
+	return 2
 }
 
 // run 是启动到退出的全过程，返回进程退出码。
-func run() int {
-	cfg, err := config.Load()
+func run(args []string) int {
+	path, extra, err := flags(args)
+	if err != nil {
+		return badFlags(err)
+	}
+	if extra != "" {
+		return badFlags(fmt.Errorf("参数不认识: %s", extra))
+	}
+	cfg, err := config.Load(path)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "job-center:", err)
 		return 1
 	}
+	applyTimezone(cfg)
 	log := logging.New(cfg.LogLevel, cfg.LogFormat)
 	slog.SetDefault(log)
 	gin.SetMode(gin.ReleaseMode)
@@ -104,7 +147,7 @@ func run() int {
 	a := api.New(cfg, log, version, db, authSvc, jobsSvc, runsSvc)
 	a.Leader = sched.Leading
 
-	logStartup(log, cfg)
+	logStartup(log, cfg, path)
 	if created {
 		log.Info("管理员已创建", "user", cfg.AdminUser)
 	}
@@ -123,14 +166,29 @@ func run() int {
 	return code
 }
 
+// applyTimezone 让配置里的时区成为进程的时区，时间表和日志里的时间都按它算。配置已经校验过，这里不会出错。
+func applyTimezone(cfg *config.Config) {
+	if loc, err := cfg.Location(); err == nil && loc != nil {
+		*time.Local = *loc
+	}
+}
+
 // logStartup 打印启动信息：版本、运行环境、访问地址。
-func logStartup(log *slog.Logger, cfg *config.Config) {
+func logStartup(log *slog.Logger, cfg *config.Config, path string) {
+	database, _ := cfg.DB() // 配置已经校验过，解析不会出错
+	if abs, err := filepath.Abs(path); err == nil {
+		path = abs
+	}
 	log.Info("job-center 启动",
 		"version", version,
 		"go", runtime.Version()+" "+runtime.GOOS+"/"+runtime.GOARCH,
-		"db", cfg.DBDriver,
+		"config", path,
+		"db", database.Driver,
 		"autoCreate", cfg.AutoCreate,
 	)
+	if database.Driver == config.DriverSQLite {
+		log.Info("数据库文件", "path", database.DSN)
+	}
 	log.Info("控制台： http://" + displayAddr(cfg.Address))
 	// 容器里的网卡地址在宿主机外面访问不到，端口映射由编排工具决定，所以不打印这一行
 	if host, _, err := net.SplitHostPort(cfg.Address); err == nil && (host == "" || host == "0.0.0.0" || host == "::") && !inDocker() {
@@ -285,14 +343,28 @@ func nicIPv4() string {
 	return ""
 }
 
-// probeAddr 把监听地址换成 healthcheck 可以访问的地址。
+// healthcheckCommand 处理 healthcheck 子命令：不带监听地址时，用配置文件里写的那个。
+// 配置读不了也算不健康：不退回去探默认端口，那会探到别的进程上。
+func healthcheckCommand(args []string) int {
+	path, addr, err := flags(args)
+	if err != nil {
+		return badFlags(err)
+	}
+	if addr == "" {
+		cfg, err := config.Load(path)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "job-center:", err)
+			return 1
+		}
+		addr = cfg.Address
+	}
+	return healthcheck(addr)
+}
+
+// probeAddr 把监听地址换成 healthcheck 可以访问的地址；没给地址按默认端口算。
 func probeAddr(addr string) string {
 	if addr == "" {
-		if v, ok := os.LookupEnv("JOB_CENTER_ADDRESS"); ok && strings.TrimSpace(v) != "" {
-			addr = strings.TrimSpace(v)
-		} else {
-			addr = ":8080"
-		}
+		addr = ":8080"
 	}
 	return displayAddr(addr)
 }

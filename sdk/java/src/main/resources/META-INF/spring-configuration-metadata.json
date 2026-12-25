@@ -27,7 +27,7 @@
     {
       "name": "job-center.token",
       "type": "java.lang.String",
-      "description": "执行器接入令牌，和中心配置里的 JOB_CENTER_EXECUTOR_TOKEN 是同一个值，至少 16 位。"
+      "description": "执行器接入令牌，和中心配置文件里的 executor_token 是同一个值，至少 16 位。"
     },
     {
       "name": "job-center.port",

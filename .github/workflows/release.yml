@@ -74,6 +74,7 @@ jobs:
         run: |
           version="${REF_NAME#v}"
           mkdir -p dist
+          cp config.example.yaml dist/
           targets="linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64"
           for target in $targets; do
             goos="${target%/*}"
@@ -85,9 +86,9 @@ jobs:
             CGO_ENABLED=0 GOOS=$goos GOARCH=$goarch go build -trimpath \
               -ldflags "-s -w -X main.version=${version}" -o "dist/${name}${ext}" .
             if [ "$goos" = windows ]; then
-              (cd dist && zip -q "${name}.zip" "${name}${ext}" && rm "${name}${ext}")
+              (cd dist && zip -q "${name}.zip" "${name}${ext}" config.example.yaml && rm "${name}${ext}")
             else
-              tar czf "dist/${name}.tar.gz" -C dist "${name}${ext}" && rm "dist/${name}${ext}"
+              tar czf "dist/${name}.tar.gz" -C dist "${name}${ext}" config.example.yaml && rm "dist/${name}${ext}"
             fi
             echo "::endgroup::"
           done

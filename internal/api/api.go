@@ -94,6 +94,8 @@ func (a *API) Router() *gin.Engine {
 
 	authed.GET("/apps", a.listApps)
 	authed.GET("/instances", a.listInstances)
+	authed.DELETE("/instances", a.removeInstance)
+	authed.POST("/instances/cleanup", a.cleanupInstances)
 	authed.GET("/reported", a.listReported)
 
 	authed.GET("/jobs", a.listJobs)

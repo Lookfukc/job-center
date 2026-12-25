@@ -6,6 +6,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -47,7 +48,7 @@ func newEmptyEnv(t *testing.T) *testEnv {
 	bcryptCost = 4 // 测试里调低强度，不然每次算哈希都要等
 	t.Cleanup(func() { bcryptCost = old })
 
-	cfg := &config.Config{DBDriver: config.DriverSQLite, DataDir: t.TempDir()}
+	cfg := &config.Config{Database: config.SQLiteURL(filepath.Join(t.TempDir(), "job-center.db"))}
 	db, err := store.Open(cfg, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	if err != nil {
 		t.Fatal(err)

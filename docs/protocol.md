@@ -24,7 +24,7 @@
 | 执行器接入令牌 | 请求头 `X-Job-Center-Token` | 中心（执行器接口）、执行器（SDK 的 HTTP 服务） | 中心 ↔ 执行器之间的每个请求 |
 | 管理员令牌 | 请求头 `Authorization: Bearer <access_token>` | 中心（管理接口） | 控制台和脚本 |
 
-执行器接入令牌在中心用 `JOB_CENTER_EXECUTOR_TOKEN` 设置，至少 16 位；SDK 和 Starter 那边配同一个值。
+执行器接入令牌在中心的配置文件里设（`executor_token`），至少 16 位；SDK 和 Starter 那边配同一个值。
 
 **响应体**是统一的 JSON：
 
@@ -208,12 +208,12 @@
 | `retryIntervalSec` | int | 0–3600 | 每次重试前等几秒 |
 
 **定时表达式**的写法和 Spring 的 `@Scheduled`、xxl-job 是同一路：5 段（分 时 日 月 周）或 6 段（秒 分 时 日 月 周），
-也认 `@every 30s`、`@hourly`、`@daily`。按中心所在时区算（容器里设 `TZ` 环境变量）；
+也认 `@every 30s`、`@hourly`、`@daily`。按中心配置文件里 `timezone` 指定的时区算；
 要给单个任务指定时区，在前面加 `CRON_TZ=Asia/Shanghai `。
 
 例子：`*/1 * * * *` 每分钟；`0 3 * * *` 每天 3 点；`*/10 * * * * *` 每 10 秒；`0 0 9 * * 1-5` 工作日 9 点。
 
-**自动建档**：中心开了 `JOB_CENTER_AUTO_CREATE`（默认关）时，心跳清单里有而库里没有的任务自动建档，
+**自动建档**：中心开了自动建档（配置文件里 `auto_create: true`，默认关）时，心跳清单里有而库里没有的任务自动建档，
 按代码声明运行，页面上可以改设置。没开时，清单只用来显示「上报了但没建档」，要在页面上登记之后才会运行。
 
 ## 5. 一次执行是怎么走的
@@ -274,6 +274,8 @@
 | `GET /system/info` | — | `version`、`goVersion`、`startedAt`、`serverTime`、`dbDriver`、`autoCreate`、`retentionDays`、`leader` |
 | `GET /apps` | — | 数组，每项 `{ app, instances, jobs, reported, registered, latestBeat }`：在线实例数、库里的任务数、在线实例上报的任务数、其中已建档的数、最近一次心跳 |
 | `GET /instances` | `app`、`live=true` | 数组，最近有心跳的在前，最多 1000 个。每项 `{ app, address, name, version, jobs, live, registered, lastBeat }` |
+| `DELETE /instances` | `app`、`address`（都必填） | 移除一个**离线**的实例：删掉它的登记和它上报的任务清单，任务档案和执行记录不动。实例还在线时回 409（它下一次心跳又会回来，要先停掉执行器），没有这个实例回 404。执行器之后还报心跳，会重新登记上来 |
+| `POST /instances/cleanup` | 请求体 `{ "app" }`（可省） | 移除全部离线的实例，给了 `app` 只移除这个应用的。执行器换地址重启、容器重建之后，旧地址的实例会一直留在列表里，用它一次清掉。`data` 是 `{ "removed": 移除了几个 }` |
 | `GET /reported` | `app`（必填） | 应用在线实例上报的任务清单（合起来去重）。每项是任务设置加 `registered`（已建档时另有 `jobId`）和 `from`（哪些实例上报了它）。应用不在线时是空数组。 |
 
 ### 6.3 任务

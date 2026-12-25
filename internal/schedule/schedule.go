@@ -1,7 +1,7 @@
 // Package schedule 解析任务的定时表达式，算出下一次触发的时刻。
 //
 // 表达式的写法和 Spring 的 @Scheduled、xxl-job 是同一路：5 段（分 时 日 月 周）或 6 段（秒 分 时 日 月 周），
-// 也认 @every 30s、@hourly、@daily 这类写法。按中心所在时区算（容器里设 TZ 环境变量）；
+// 也认 @every 30s、@hourly、@daily 这类写法。按中心配置文件里 timezone 指定的时区算；
 // 要给单个任务指定时区，在表达式前面加「CRON_TZ=Asia/Shanghai 」。
 package schedule
 

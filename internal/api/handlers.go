@@ -4,6 +4,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"github.com/Lookfukc/job-center/internal/auth"
+	"github.com/Lookfukc/job-center/internal/config"
 	"github.com/Lookfukc/job-center/internal/model"
 	"github.com/Lookfukc/job-center/internal/respond"
 )
@@ -136,7 +137,7 @@ func (a *API) systemInfo(c *gin.Context) {
 		GoVersion:     a.goVersion,
 		StartedAt:     model.FromTime(a.started),
 		ServerTime:    model.Now(),
-		DBDriver:      a.cfg.DBDriver,
+		DBDriver:      config.DriverName(a.cfg.Database),
 		AutoCreate:    a.cfg.AutoCreate,
 		RetentionDays: a.cfg.RetentionDays,
 		Leader:        leader,

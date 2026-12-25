@@ -58,6 +58,41 @@ func (a *API) listReported(c *gin.Context) {
 	respond.OK(c, items)
 }
 
+// DELETE /api/v1/instances?app=&address=：移除一个离线的实例。在线的实例回 409：它下一次心跳又会回来，要先停掉执行器。
+func (a *API) removeInstance(c *gin.Context) {
+	app, address := strings.TrimSpace(c.Query("app")), strings.TrimSpace(c.Query("address"))
+	if app == "" || address == "" {
+		respond.Fail(c, nil, apperr.BadRequest("要指定 app 和 address"))
+		return
+	}
+	if err := a.jobs.RemoveInstance(c.Request.Context(), app, address); err != nil {
+		respond.Fail(c, a.log, err)
+		return
+	}
+	a.audit(c, "移除了执行器实例", "app", app, "address", address)
+	respond.OK(c, nil)
+}
+
+type cleanupRequest struct {
+	App string `json:"app"` // 给了只清这个应用的
+}
+
+// POST /api/v1/instances/cleanup：移除全部离线的实例，返回 { removed: 移除了几个 }。任务档案和执行记录不受影响。
+func (a *API) cleanupInstances(c *gin.Context) {
+	var req cleanupRequest
+	if !bindOptional(c, &req) {
+		return
+	}
+	app := strings.TrimSpace(req.App)
+	removed, err := a.jobs.CleanupInstances(c.Request.Context(), app)
+	if err != nil {
+		respond.Fail(c, a.log, err)
+		return
+	}
+	a.audit(c, "清理了离线的执行器实例", "app", app, "removed", removed)
+	respond.OK(c, gin.H{"removed": removed})
+}
+
 // GET /api/v1/jobs?app=&keyword=&enabled=&page=&pageSize=：任务列表。
 func (a *API) listJobs(c *gin.Context) {
 	page, size, ok := paging(c)

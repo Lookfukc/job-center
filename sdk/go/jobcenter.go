@@ -50,7 +50,7 @@ const TokenHeader = "X-Job-Center-Token"
 const (
 	EnvServer    = "JOB_CENTER_SERVER"             // 调度中心地址，必填
 	EnvApp       = "JOB_CENTER_APP"                // 应用名，必填
-	EnvToken     = "JOB_CENTER_EXECUTOR_TOKEN"     // 执行器接入令牌，必填，和中心的同名变量是同一个值
+	EnvToken     = "JOB_CENTER_EXECUTOR_TOKEN"     // 执行器接入令牌，必填，和中心配置文件里的 executor_token 是同一个值
 	EnvAddress   = "JOB_CENTER_EXECUTOR_ADDRESS"   // 监听地址，默认 :9700
 	EnvAdvertise = "JOB_CENTER_EXECUTOR_ADVERTISE" // 中心回调本执行器用的 host:port，默认按监听地址推断
 	EnvName      = "JOB_CENTER_INSTANCE_NAME"      // 实例名，默认主机名
@@ -70,7 +70,7 @@ var retryHeartbeat = 10 * time.Second
 type Config struct {
 	Center string // 调度中心的地址，如 http://job-center:8080
 	App    string // 应用名：字母、数字、点、下划线、连字符，1–63 位。同一个程序的几个实例用同一个名字
-	Token  string // 执行器接入令牌，和中心配置里的 JOB_CENTER_EXECUTOR_TOKEN 是同一个值
+	Token  string // 执行器接入令牌，和中心配置文件里的 executor_token 是同一个值
 
 	Address   string // 执行器监听的地址；空则用 DefaultAddress
 	Advertise string // 中心回调本执行器用的 host:port；空则按 Address 推断，见 New 的说明
@@ -118,7 +118,7 @@ func (c *Config) normalize() error {
 
 	c.Token = strings.TrimSpace(c.Token)
 	if c.Token == "" {
-		return errors.New("执行器接入令牌（Config.Token）不能为空，要和中心的 JOB_CENTER_EXECUTOR_TOKEN 是同一个值")
+		return errors.New("执行器接入令牌（Config.Token）不能为空，要和中心配置文件里的 executor_token 是同一个值")
 	}
 	if strings.ContainsFunc(c.Token, unicode.IsSpace) {
 		return errors.New("执行器接入令牌不能包含空白字符")

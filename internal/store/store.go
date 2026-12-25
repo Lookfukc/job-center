@@ -22,32 +22,26 @@ import (
 	"github.com/Lookfukc/job-center/internal/config"
 )
 
-// SQLiteFile 是没有给连接串时，SQLite 数据库文件在数据目录里的名字。
-const SQLiteFile = "job-center.db"
-
-// Open 按配置打开数据库，建好连接池。只连接和设连接池，不建表。
+// Open 按配置里的数据库地址打开数据库，建好连接池。只连接和设连接池，不建表。
 func Open(cfg *config.Config, log *slog.Logger) (*gorm.DB, error) {
+	database, err := cfg.DB()
+	if err != nil {
+		return nil, err
+	}
 	var dialector gorm.Dialector
-	switch cfg.DBDriver {
+	switch database.Driver {
 	case config.DriverSQLite:
-		dsn := cfg.DBDSN
-		if dsn == "" {
-			if err := os.MkdirAll(cfg.DataDir, 0o755); err != nil {
-				return nil, fmt.Errorf("创建数据目录 %s 失败: %w", cfg.DataDir, err)
-			}
-			file, err := filepath.Abs(filepath.Join(cfg.DataDir, SQLiteFile))
-			if err != nil {
-				return nil, err
-			}
-			dsn = SQLiteDSN(file)
+		// 数据库文件所在的目录没有就建出来
+		if err := os.MkdirAll(filepath.Dir(database.DSN), 0o755); err != nil {
+			return nil, fmt.Errorf("创建目录 %s 失败: %w", filepath.Dir(database.DSN), err)
 		}
-		dialector = sqlite.Open(dsn)
+		dialector = sqlite.Open(SQLiteDSN(database.DSN))
 	case config.DriverMySQL:
-		dialector = mysql.Open(cfg.DBDSN)
+		dialector = mysql.Open(database.DSN)
 	case config.DriverPostgres:
-		dialector = postgres.Open(cfg.DBDSN)
+		dialector = postgres.Open(database.DSN)
 	default:
-		return nil, fmt.Errorf("不支持的数据库 %q", cfg.DBDriver)
+		return nil, fmt.Errorf("不支持的数据库 %q", database.Driver)
 	}
 	db, err := gorm.Open(dialector, &gorm.Config{
 		Logger:         sqlLogger{log},
@@ -61,7 +55,7 @@ func Open(cfg *config.Config, log *slog.Logger) (*gorm.DB, error) {
 	if err != nil {
 		return nil, err
 	}
-	if cfg.DBDriver == config.DriverSQLite {
+	if database.Driver == config.DriverSQLite {
 		// SQLite 同一时刻只有一个连接能写：连接数不用多。写不进去时驱动会在锁上等（busy_timeout），不立刻报错。
 		pool.SetMaxOpenConns(4)
 		pool.SetMaxIdleConns(4)

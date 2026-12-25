@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -159,7 +160,7 @@ type env struct {
 
 func newEnv(t *testing.T, autoCreate bool) *env {
 	t.Helper()
-	cfg := &config.Config{DBDriver: config.DriverSQLite, DataDir: t.TempDir()}
+	cfg := &config.Config{Database: config.SQLiteURL(filepath.Join(t.TempDir(), "job-center.db"))}
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	db, err := store.Open(cfg, log)
 	if err != nil {
