@@ -1,38 +1,205 @@
+import { lazy, Suspense, useCallback, useMemo, type ReactNode } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import { Alert, Button, Empty, Spin, Table, Tag, Tooltip } from "antd";
-import { ReloadOutlined } from "@ant-design/icons";
-import type { ReactNode } from "react";
+import { Alert, Button, Empty, Spin } from "antd";
+import { CheckCircleOutlined, CloseCircleOutlined, HistoryOutlined, ReloadOutlined, SyncOutlined } from "@ant-design/icons";
 import dayjs from "dayjs";
+import type { ScatterSeriesOption } from "echarts/charts";
 import { appsApi, jobsApi, runsApi, systemApi } from "@/api";
-import { Dot, RunStatusTag, TriggerTag } from "@/components/StatusTag";
+import type { ChartOption, ChartTheme } from "@/components/Chart";
+import { RUN_STATUS_LABELS, RUN_STATUS_META, TRIGGER_LABEL } from "@/components/StatusTag";
 import { useFetch } from "@/hooks/useFetch";
-import { fmtAgo, fmtCount, fmtDuration, fmtShortTime, fmtUntil, runElapsed } from "@/utils/format";
-import { useClock } from "@/hooks/useClock";
-import type { JobView, RunView } from "@/types";
+import { fmtCount, fmtDuration, fmtTime, runElapsed } from "@/utils/format";
+import type { RunStatus, RunView } from "@/types";
+import "./charts.scss";
+
+// 图表库单独打包，进这个页面时才加载
+const Chart = lazy(() => import("@/components/Chart"));
 
 const REFRESH = 15_000;
 const HOURS = Array.from({ length: 24 }, (_, h) => h);
-const pad = (h: number) => String(h).padStart(2, "0");
+/** 时间线上最多画几个任务：最近有执行的排前面 */
+const MAX_ROWS = 8;
+const DAY = 24 * 60 * 60 * 1000;
 
 // 各状态一共有多少次。pageSize 给 1 是为了少取点东西，只要 total。
 const countRuns = (status?: string) => runsApi.list({ pageSize: 1, status });
 
-interface Hour {
-  ok: number;
-  warn: number;
-  fail: number;
+/** 分布图里从下往上摞的几段 */
+const STACK: { label: string; tone: keyof ChartTheme; statuses: RunStatus[] }[] = [
+  { label: "成功", tone: "ok", statuses: ["success"] },
+  { label: "进行中", tone: "info", statuses: ["queued", "running"] },
+  { label: "已终止", tone: "warn", statuses: ["killed"] },
+  { label: "已跳过", tone: "neutral", statuses: ["skipped"] },
+  { label: "失败", tone: "err", statuses: ["failed"] },
+  { label: "失联", tone: "lost", statuses: ["lost"] },
+];
+
+/** 时间线上图例的顺序 */
+const ORDER: RunStatus[] = ["success", "failed", "lost", "killed", "skipped", "running", "queued"];
+
+/** 时间线上的一个点：横坐标是开始的时刻（毫秒），纵坐标是第几行 */
+interface Point {
+  value: [number, number];
+  run: RunView;
 }
 
-function hourTotal(h: Hour) {
-  return h.ok + h.warn + h.fail;
+interface TooltipItem {
+  axisValue?: string;
+  seriesName: string;
+  value: number | { value: number };
+  marker: string;
 }
 
-interface Attention {
-  key: string;
-  to: string;
-  main: string;
-  sub: string;
-  right: ReactNode;
+const num = (v: TooltipItem["value"]) => (typeof v === "number" ? v : v.value);
+const esc = (s: string) => s.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c] ?? c);
+
+/** 每种状态在各个小时里有多少次 */
+function hourCounts(runs: RunView[]): number[][] {
+  const counts = STACK.map(() => HOURS.map(() => 0));
+  runs.forEach((r) => {
+    const at = dayjs(r.triggered);
+    if (!at.isValid()) return;
+    const g = STACK.findIndex((grp) => grp.statuses.includes(r.status));
+    if (g >= 0) counts[g][at.hour()] += 1;
+  });
+  return counts;
+}
+
+/** 按触发的小时分布：一根柱子是一个小时，按状态分段摞起来 */
+function hourChart(counts: number[][]): (t: ChartTheme) => ChartOption {
+  return (t) => ({
+    animationDuration: 300,
+    grid: { left: 8, right: 12, top: 36, bottom: 4, containLabel: true },
+    legend: { top: 0, right: 0, icon: "circle", itemWidth: 8, itemHeight: 8, itemGap: 16, textStyle: { color: t.sub, fontSize: 12 } },
+    tooltip: {
+      trigger: "axis",
+      axisPointer: { type: "shadow", shadowStyle: { color: t.sub, opacity: 0.08 } },
+      backgroundColor: t.card,
+      borderColor: t.line,
+      padding: [8, 12],
+      textStyle: { color: t.text, fontSize: 12 },
+      formatter: (params) => {
+        const list = (Array.isArray(params) ? params : [params]) as unknown as TooltipItem[];
+        const rows = list.filter((p) => num(p.value) > 0);
+        const head = `${list[0]?.axisValue ?? ""} 点`;
+        if (rows.length === 0) return `${head}没有执行`;
+        const total = rows.reduce((s, p) => s + num(p.value), 0);
+        return [`${head} · 共 ${total} 次`, ...rows.map((p) => `${p.marker}${p.seriesName} ${num(p.value)}`)].join("<br/>");
+      },
+    },
+    xAxis: {
+      type: "category",
+      data: HOURS.map((h) => String(h).padStart(2, "0")),
+      axisLine: { lineStyle: { color: t.line } },
+      axisTick: { show: false },
+      axisLabel: { color: t.sub, fontSize: 12, interval: 2 },
+    },
+    yAxis: {
+      type: "value",
+      minInterval: 1,
+      axisLabel: { color: t.sub, fontSize: 12 },
+      splitLine: { lineStyle: { color: t.line, type: "dashed" } },
+    },
+    series: STACK.map((grp, gi) => ({
+      type: "bar",
+      name: grp.label,
+      stack: "runs",
+      barMaxWidth: 28,
+      itemStyle: { color: t[grp.tone] },
+      // 只有摞在最上面的那一段圆角
+      data: counts[gi].map((n, h) =>
+        n === 0 || counts.slice(gi + 1).some((c) => c[h] > 0) ? n : { value: n, itemStyle: { borderRadius: [3, 3, 0, 0] } },
+      ),
+    })),
+  });
+}
+
+/** 点的大小跟着耗时走：一眨眼的 7 像素，跑得越久越大，最大 14 */
+function dotSize(run?: RunView): number {
+  const ms = run?.started && run.finished ? dayjs(run.finished).diff(dayjs(run.started)) : 0;
+  return Math.min(14, 7 + Math.sqrt(Math.max(0, ms) / 1000) / 1.6);
+}
+
+/** 最近这批执行的时间线：每个任务一行，一个点是一次执行 */
+function timeline(runs: RunView[]) {
+  // 最近有执行的任务排在前面
+  const rows: { key: string; name: string }[] = [];
+  const index = new Map<string, number>();
+  runs.forEach((r) => {
+    const key = `${r.app}/${r.jobName}`;
+    if (index.has(key) || rows.length >= MAX_ROWS) return;
+    index.set(key, rows.length);
+    rows.push({ key, name: r.jobName });
+  });
+  // 同名的任务出现在几个应用里时，行首写「应用 / 任务」才分得清
+  const names = new Set<string>();
+  const dup = new Set<string>();
+  rows.forEach((row) => (names.has(row.name) ? dup.add(row.name) : names.add(row.name)));
+  const labels = rows.map((row) => (dup.has(row.name) ? row.key : row.name));
+
+  const points: Record<RunStatus, Point[]> = { queued: [], running: [], success: [], failed: [], killed: [], lost: [], skipped: [] };
+  let hidden = 0;
+  runs.forEach((r) => {
+    const row = index.get(`${r.app}/${r.jobName}`);
+    if (row === undefined) {
+      hidden += 1;
+      return;
+    }
+    points[r.status].push({ value: [dayjs(r.started ?? r.triggered).valueOf(), row], run: r });
+  });
+
+  // 跨度不到两天只写时刻，再长就带上日期
+  const times = runs.map((r) => dayjs(r.started ?? r.triggered).valueOf()).filter(Number.isFinite);
+  const span = times.length > 1 ? Math.max(...times) - Math.min(...times) : 0;
+  const clock = (v: number) => dayjs(v).format(span > 2 * DAY ? "MM-DD HH:mm" : "HH:mm");
+
+  const build = (t: ChartTheme): ChartOption => ({
+    animationDuration: 300,
+    grid: { left: 8, right: 20, top: 36, bottom: 4, containLabel: true },
+    legend: { top: 0, right: 0, icon: "circle", itemWidth: 8, itemHeight: 8, itemGap: 14, textStyle: { color: t.sub, fontSize: 12 } },
+    tooltip: {
+      trigger: "item",
+      backgroundColor: t.card,
+      borderColor: t.line,
+      padding: [8, 12],
+      textStyle: { color: t.text, fontSize: 12 },
+      formatter: (p) => {
+        const run = (p as unknown as { data?: Point }).data?.run;
+        if (!run) return "";
+        const meta = RUN_STATUS_META[run.status];
+        return [
+          `${esc(run.app)} / <b>${esc(run.jobName)}</b> <span style="color:${t[meta.tone]}">●</span> ${meta.label}`,
+          `<span style="color:${t.sub}">${TRIGGER_LABEL[run.trigger]}${run.attempt > 0 ? `，第 ${run.attempt + 1} 次` : ""} · ${fmtTime(run.started ?? run.triggered)} · ${runElapsed(run)}</span>`,
+          `<span style="color:${t.sub}">点击看详情</span>`,
+        ].join("<br/>");
+      },
+    },
+    xAxis: {
+      type: "time",
+      axisLine: { lineStyle: { color: t.line } },
+      axisTick: { show: false },
+      splitLine: { show: false },
+      axisLabel: { color: t.sub, fontSize: 12, hideOverlap: true, formatter: (v: number) => clock(v) },
+    },
+    yAxis: {
+      type: "category",
+      data: labels,
+      inverse: true,
+      axisLine: { show: false },
+      axisTick: { show: false },
+      splitLine: { lineStyle: { color: t.line, type: "dashed" } },
+      axisLabel: { color: t.text, fontSize: 12, fontFamily: "Menlo, Consolas, monospace", width: 240, overflow: "truncate" },
+    },
+    series: ORDER.filter((s) => points[s].length > 0).map((s) => ({
+      type: "scatter",
+      name: RUN_STATUS_LABELS[s],
+      data: points[s] as unknown as ScatterSeriesOption["data"],
+      symbolSize: (_: number[], p: unknown) => dotSize((p as { data?: Point }).data?.run),
+      itemStyle: { color: t[RUN_STATUS_META[s].tone], opacity: 0.9, borderColor: t.card, borderWidth: 1.5 },
+      emphasis: { scale: 1.6 },
+    })),
+  });
+  return { build, rows: rows.length, hidden };
 }
 
 function Overview() {
@@ -43,130 +210,52 @@ function Overview() {
     [],
     { interval: REFRESH },
   );
-  const dist = useFetch(() => runsApi.list({ pageSize: 200 }), [], { interval: REFRESH });
-  const recent = useFetch(() => runsApi.list({ pageSize: 10 }), [], { interval: REFRESH });
+  // 两张图画的是同一批：最近 200 次执行
+  const sample = useFetch(() => runsApi.list({ pageSize: 200 }), [], { interval: REFRESH });
   const jobs = useFetch(() => jobsApi.list({ pageSize: 200 }), [], { interval: REFRESH });
   const instances = useFetch(() => appsApi.instances(), [], { interval: REFRESH });
   const info = useFetch(() => systemApi.info(), [], { interval: 60_000 });
-  // 每 5 秒重画一次：相对时间（「3 分钟后」这些）要跟着走
-  useClock(5_000);
 
   const refreshAll = () => {
     counts.refresh();
-    dist.refresh();
-    recent.refresh();
+    sample.refresh();
     jobs.refresh();
     instances.refresh();
     info.refresh();
   };
 
-  const error = counts.error || dist.error || recent.error || jobs.error || instances.error;
+  const error = counts.error || sample.error || jobs.error || instances.error;
   const [total, success, failed, running, queued] = counts.data ?? [];
-  const jobList = jobs.data?.items ?? [];
+  // 两张图拿它当依赖，取不到时也给同一个空数组，别每次都换新的
+  const runs = useMemo(() => sample.data?.items ?? [], [sample.data]);
   const instanceList = instances.data ?? [];
 
-  const sample = dist.data?.items ?? [];
+  // 数据变了才重算图的配置；配色由 Chart 在画的时候按当前主题取
+  const hours = useMemo(() => hourChart(hourCounts(runs)), [runs]);
+  const runsChart = useMemo(() => timeline(runs), [runs]);
+  const openRun = useCallback(
+    (data: unknown) => {
+      const id = (data as { run?: RunView } | undefined)?.run?.id;
+      if (id) navigate(`/runs/${id}`);
+    },
+    [navigate],
+  );
 
-  // 需要关注的：最近失败过的任务、代码里已经没有的任务、掉线的实例
-  const attention: Attention[] = [];
-  // 最近这批执行里失败过的任务：失败了几次、最近一次失败在什么时候
-  const failures = new Map<string, { job?: JobView; count: number; last: string }>();
-  sample.forEach((r) => {
-    if (r.status !== "failed" && r.status !== "lost") return;
-    const at = r.triggered ?? "";
-    const f = failures.get(r.jobId);
-    if (!f) {
-      failures.set(r.jobId, { job: jobList.find((j) => j.id === r.jobId), count: 1, last: at });
-      return;
+  // 图外面那一格：取的时候转圈，一条都没有就直说
+  const frame = (chart: ReactNode) => {
+    if (runs.length > 0) return chart;
+    if (sample.loading) {
+      return (
+        <div className="state-box">
+          <Spin />
+          <p>正在取执行记录</p>
+        </div>
+      );
     }
-    f.count += 1;
-    if (at > f.last) f.last = at;
-  });
-  Array.from(failures.values())
-    .filter((f) => f.job)
-    .sort((a, b) => b.last.localeCompare(a.last))
-    .forEach((f) => {
-      const job = f.job as JobView;
-      const still = job.lastStatus === "failed" || job.lastStatus === "lost";
-      attention.push({
-        key: `fail-${job.id}`,
-        to: `/runs?jobId=${job.id}&status=failed`,
-        main: job.title,
-        sub: `${job.app} / ${job.name} · 最近这 ${sample.length} 次里失败 ${f.count} 次，最近一次 ${fmtAgo(f.last)}`,
-        right: still ? (
-          <Tag bordered={false} color="error" className="status-tag">
-            还在失败
-          </Tag>
-        ) : (
-          <Tag bordered={false} className="status-tag">
-            后来成功了
-          </Tag>
-        ),
-      });
-    });
-  jobList
-    .filter((j) => j.missing)
-    .forEach((j) =>
-      attention.push({
-        key: `missing-${j.id}`,
-        to: `/jobs?app=${encodeURIComponent(j.app)}&keyword=${encodeURIComponent(j.name)}`,
-        main: j.title,
-        sub: `${j.app} / ${j.name} · 在线的执行器都不再上报这个任务`,
-        right: (
-          <Tag bordered={false} color="warning" className="status-tag">
-            代码里没有
-          </Tag>
-        ),
-      }),
-    );
-  instanceList
-    .filter((i) => !i.live)
-    .forEach((i) =>
-      attention.push({
-        key: `inst-${i.app}-${i.address}`,
-        to: `/executors?app=${encodeURIComponent(i.app)}`,
-        main: i.name,
-        sub: `${i.app} · ${i.address} · 最后心跳 ${fmtAgo(i.lastBeat)}`,
-        right: (
-          <Dot on={false} tone="warn">
-            离线
-          </Dot>
-        ),
-      }),
-    );
-  const disabledCount = jobList.filter((j) => !j.enabled).length;
-  if (disabledCount > 0) {
-    attention.push({
-      key: "disabled",
-      to: "/jobs?enabled=false",
-      main: `有 ${disabledCount} 个任务停着`,
-      sub: "到点不会触发",
-      right: <span className="faint">查看</span>,
-    });
-  }
-
-  // 接下来要跑的：按下一次触发时间排
-  const upcoming = jobList
-    .filter((j) => j.enabled && j.nextTrigger)
-    .sort((a, b) => (a.nextTrigger as string).localeCompare(b.nextTrigger as string))
-    .slice(0, 8);
-
-  // 这些执行按小时分布
-  const hours: Hour[] = HOURS.map(() => ({ ok: 0, warn: 0, fail: 0 }));
-  sample.forEach((r) => {
-    const d = dayjs(r.triggered);
-    if (!d.isValid()) return;
-    const h = hours[d.hour()];
-    if (r.status === "success") h.ok += 1;
-    else if (r.status === "failed" || r.status === "lost") h.fail += 1;
-    else h.warn += 1;
-  });
-  const max = Math.max(1, ...hours.map(hourTotal));
-  const pct = (n: number) => `${(n / max) * 100}%`;
+    return <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="还没有执行记录" />;
+  };
 
   const sys = info.data;
-  const uptime = sys?.startedAt ? fmtDuration(Math.max(0, dayjs(sys.serverTime || undefined).diff(dayjs(sys.startedAt)))) : null;
-
   return (
     <div className="page">
       <div className="page-head">
@@ -189,12 +278,18 @@ function Overview() {
       <Spin spinning={counts.loading}>
         <div className="kpi-grid">
           <Link to="/runs" className="kpi is-link">
-            <div className="kpi-label">执行记录</div>
+            <div className="kpi-label">
+              <HistoryOutlined />
+              执行记录
+            </div>
             <div className="kpi-value">{fmtCount(total?.total)}</div>
             <div className="kpi-foot">保留期内的全部执行</div>
           </Link>
           <Link to="/runs?status=success" className="kpi is-link">
-            <div className="kpi-label">成功</div>
+            <div className="kpi-label">
+              <CheckCircleOutlined />
+              成功
+            </div>
             <div className="kpi-value">
               {fmtCount(success?.total)}
               {total?.total ? <small>成功率 {Math.round(((success?.total ?? 0) / total.total) * 100)}%</small> : null}
@@ -202,174 +297,70 @@ function Overview() {
             <div className="kpi-foot">按执行次数算，重试的每次各算一次</div>
           </Link>
           <Link to="/runs?status=failed" className="kpi is-link">
-            <div className="kpi-label">失败</div>
+            <div className="kpi-label">
+              <CloseCircleOutlined />
+              失败
+            </div>
             <div className="kpi-value">{fmtCount(failed?.total)}</div>
-            <div className="kpi-foot">看「需要关注」里是哪几个任务</div>
+            <div className="kpi-foot">点进去看是哪几次</div>
           </Link>
           <Link to="/runs?status=running" className="kpi is-link">
-            <div className="kpi-label">执行中</div>
+            <div className="kpi-label">
+              <SyncOutlined />
+              执行中
+            </div>
             <div className="kpi-value">
               {fmtCount(running?.total)}
               {(queued?.total ?? 0) > 0 && <small>另有 {queued?.total} 次待执行</small>}
             </div>
             <div className="kpi-foot">
-              在线实例 {instanceList.filter((i) => i.live).length} / {instanceList.length} · 任务 {jobList.length}
+              在线实例 {instanceList.filter((i) => i.live).length} / {instanceList.length} · 任务 {jobs.data?.total ?? 0}
             </div>
           </Link>
         </div>
       </Spin>
 
-      <div className="grid-2">
-        <section className="panel">
-          <div className="panel-head">
-            <div>
-              <span className="panel-title">最近 {sample.length} 次执行</span>
-              <span className="panel-sub">按触发的小时分布</span>
-            </div>
-            <div className="panel-extra day-legend">
-              <span>
-                <i className="ok" />
-                成功
-              </span>
-              <span>
-                <i className="warn" />
-                进行中 / 已终止
-              </span>
-              <span>
-                <i className="fail" />
-                失败 / 失联
-              </span>
-            </div>
+      <section className="panel gap-top">
+        <div className="panel-head">
+          <div>
+            <span className="panel-title">最近 {runs.length} 次执行</span>
+            <span className="panel-sub">按触发的小时分布</span>
           </div>
-          <div className="panel-body">
-            {sample.length === 0 ? (
-              <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="还没有执行记录" />
-            ) : (
-              <>
-                <div className="day-bars">
-                  {hours.map((h, hour) => (
-                    <Tooltip
-                      key={hour}
-                      title={
-                        hourTotal(h) === 0
-                          ? `${pad(hour)} 点 · 没有执行`
-                          : `${pad(hour)} 点 · 成功 ${h.ok} · 失败 ${h.fail}${h.warn ? ` · 其它 ${h.warn}` : ""}`
-                      }
-                    >
-                      <div className="day-col">
-                        {h.fail > 0 && <i className="fail" style={{ height: pct(h.fail) }} />}
-                        {h.warn > 0 && <i className="warn" style={{ height: pct(h.warn) }} />}
-                        {h.ok > 0 && <i className="ok" style={{ height: pct(h.ok) }} />}
-                      </div>
-                    </Tooltip>
-                  ))}
-                </div>
-                <div className="day-hours">
-                  {HOURS.map((h) => (
-                    <span key={h}>{h % 6 === 0 ? pad(h) : ""}</span>
-                  ))}
-                </div>
-              </>
-            )}
-          </div>
-        </section>
-
-        <section className="panel">
-          <div className="panel-head">
-            <div>
-              <span className="panel-title">需要关注</span>
-              <span className="panel-sub">{attention.length ? `${attention.length} 项` : "一切正常"}</span>
-            </div>
-          </div>
-          {attention.length === 0 ? (
-            <div className="panel-body muted">没有失败的任务，没有掉线的实例。</div>
-          ) : (
-            <div className="rows">
-              {attention.map((a) => (
-                <Link key={a.key} to={a.to}>
-                  <div className="rows-main">
-                    <b>{a.main}</b>
-                    <span>{a.sub}</span>
-                  </div>
-                  {a.right}
-                </Link>
-              ))}
-            </div>
+        </div>
+        <div className="panel-body">
+          {frame(
+            runs.length > 0 ? (
+              <Suspense fallback={<Spin />}>
+                <Chart build={hours} height={240} />
+              </Suspense>
+            ) : null,
           )}
-        </section>
-      </div>
+        </div>
+      </section>
 
-      <div className="grid-2 gap-top">
-        <section className="panel">
-          <div className="panel-head">
-            <div>
-              <span className="panel-title">最近执行</span>
-              <span className="panel-sub">最新 10 次</span>
-            </div>
-            <div className="panel-extra">
-              <Link to="/runs">全部</Link>
-            </div>
+      <section className="panel gap-top">
+        <div className="panel-head">
+          <div>
+            <span className="panel-title">最近执行</span>
+            <span className="panel-sub">
+              每个点是一次执行，点开看详情
+              {runsChart.hidden > 0 ? ` · 任务多，只画了最近活跃的 ${runsChart.rows} 个` : ""}
+            </span>
           </div>
-          <Table<RunView>
-            className="table-noborder"
-            rowKey="id"
-            size="small"
-            pagination={false}
-            dataSource={recent.data?.items ?? []}
-            loading={recent.loading}
-            locale={{ emptyText: "还没有执行记录" }}
-            onRow={(r) => ({ onClick: () => navigate(`/runs/${r.id}`), style: { cursor: "pointer" } })}
-            columns={[
-              { title: "时间", dataIndex: "triggered", width: 110, render: (v: string) => <span className="num nowrap">{fmtShortTime(v)}</span> },
-              { title: "应用", dataIndex: "app", width: 90, render: (v: string) => <span className="nowrap">{v}</span> },
-              { title: "任务", dataIndex: "jobName", width: 120, ellipsis: true, render: (v: string) => <span className="mono">{v}</span> },
-              { title: "触发", dataIndex: "trigger", width: 96, render: (v: RunView["trigger"]) => <TriggerTag trigger={v} /> },
-              { title: "状态", dataIndex: "status", width: 88, render: (v: RunView["status"]) => <RunStatusTag status={v} /> },
-              { title: "耗时", key: "elapsed", width: 96, align: "right", render: (_: unknown, r) => <span className="num">{runElapsed(r)}</span> },
-            ]}
-          />
-        </section>
-
-        <section className="panel">
-          <div className="panel-head">
-            <div>
-              <span className="panel-title">接下来要跑</span>
-              <span className="panel-sub">最近触发的 8 个</span>
-            </div>
-            <div className="panel-extra">
-              <Link to="/jobs">全部任务</Link>
-            </div>
+          <div className="panel-extra">
+            <Link to="/runs">全部</Link>
           </div>
-          {upcoming.length === 0 ? (
-            <div className="panel-body muted">没有排定时间的任务。</div>
-          ) : (
-            <div className="rows">
-              {upcoming.map((j) => (
-                <Link key={j.id} to={`/runs?jobId=${j.id}`}>
-                  <div className="rows-main">
-                    <b>{j.title}</b>
-                    <span>
-                      {j.app} / {j.name} · <span className="mono">{j.cron}</span>
-                    </span>
-                  </div>
-                  <div className="up-next">
-                    <b>{fmtUntil(j.nextTrigger)}</b>
-                    <span>{fmtShortTime(j.nextTrigger)}</span>
-                  </div>
-                </Link>
-              ))}
-            </div>
+        </div>
+        <div className="panel-body">
+          {frame(
+            runs.length > 0 ? (
+              <Suspense fallback={<Spin />}>
+                <Chart build={runsChart.build} height={Math.max(150, 44 + runsChart.rows * 36)} onClick={openRun} />
+              </Suspense>
+            ) : null,
           )}
-        </section>
-      </div>
-
-      {sys && (
-        <p className="sys-line faint">
-          中心 v{sys.version} · {sys.goVersion}
-          {uptime && <> · 已运行 {uptime}</>} · 数据库 {sys.dbDriver} · 自动建档{sys.autoCreate ? "开" : "关"}
-          {sys.leader ? "" : " · 这一台不是主节点"}
-        </p>
-      )}
+        </div>
+      </section>
     </div>
   );
 }

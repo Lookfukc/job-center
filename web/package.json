@@ -1,7 +1,7 @@
 {
   "name": "job-center-web",
   "private": true,
-  "version": "0.1.0",
+  "version": "0.2.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -13,6 +13,7 @@
     "antd": "^6.4.2",
     "axios": "^1.16.1",
     "dayjs": "^1.11.20",
+    "echarts": "^6.1.0",
     "normalize.css": "^8.0.1",
     "react": "^19.2.6",
     "react-dom": "^19.2.6",

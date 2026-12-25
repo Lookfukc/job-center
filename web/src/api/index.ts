@@ -33,6 +33,10 @@ export const appsApi = {
   list: () => get<AppView[]>("/apps"),
   instances: (params?: { app?: string; live?: boolean }) => get<InstanceView[]>("/instances", params),
   reported: (app: string) => get<ReportedJob[]>("/reported", { app }),
+  // 移除一个离线的实例。实例还在线时中心会拒绝：它下一次心跳又会回来。
+  removeInstance: (app: string, address: string) => del<null>("/instances", { params: { app, address } }),
+  // 移除全部离线的实例；给了 app 只移除这个应用的
+  cleanupInstances: (app?: string) => post<{ removed: number }>("/instances/cleanup", app ? { app } : {}),
 };
 
 export const jobsApi = {

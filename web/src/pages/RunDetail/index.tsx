@@ -1,15 +1,15 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useParams } from "react-router-dom";
-import { Alert, App, Button, Empty, Segmented, Spin, Switch, Tag } from "antd";
-import { CopyOutlined, DownloadOutlined, PauseCircleOutlined, ReloadOutlined } from "@ant-design/icons";
+import { Alert, App, Button, Segmented, Spin, Switch, Tooltip } from "antd";
+import { ArrowLeftOutlined, CopyOutlined, DownloadOutlined, FileUnknownOutlined, PauseCircleOutlined, ReloadOutlined } from "@ant-design/icons";
 import { runsApi } from "@/api";
 import { errorMessage } from "@/api/request";
 import { KillModal } from "@/components/KillModal";
-import { Dot, RunStatusTag, TriggerTag } from "@/components/StatusTag";
+import { RunStatusTag, TRIGGER_LABEL, TriggerTag } from "@/components/StatusTag";
 import { useFetch } from "@/hooks/useFetch";
-import { fmtDuration, fmtShortTime, fmtTime, fmtTimeout, runElapsed } from "@/utils/format";
-import { runStatusLabel } from "@/components/StatusTag";
+import { fmtShortTime, fmtTime, fmtTimeout, runElapsed } from "@/utils/format";
 import type { LogLine } from "@/types";
+import "./detail.scss";
 
 const ACTIVE = new Set(["queued", "running"]);
 // 一次最多取多少行；页面上最多画多少行（再多的可以下载）
@@ -31,8 +31,6 @@ export default function RunDetail() {
   });
   const r = run.data;
   const active = !!r && ACTIVE.has(r.status);
-
-  const siblings = useFetch(() => (r ? runsApi.list({ jobId: r.jobId, pageSize: 10 }) : Promise.resolve(null)), [r?.jobId], { interval: 15_000 });
 
   // ---- 日志：按行号往下取。cursor 是下一批的起点：-1 还没取，大于 0 是没取完，0 是取完了 ----
   const [lines, setLines] = useState<LogLine[]>([]);
@@ -148,74 +146,83 @@ export default function RunDetail() {
   if (run.error && !r) {
     return (
       <div className="page">
-        <Alert type="error" showIcon message={errorMessage(run.error, "这条执行没取到")} description="可能已经被清理掉了（执行记录只保留一段时间）。" />
+        <div className="page-head">
+          <div>
+            <Link className="crumb" to="/runs">
+              <ArrowLeftOutlined /> 执行记录
+            </Link>
+            <h1 className="page-title">执行详情</h1>
+          </div>
+        </div>
+        <section className="panel">
+          <div className="panel-body state-box">
+            <span className="state-icon">
+              <FileUnknownOutlined />
+            </span>
+            <h3>没取到这条执行记录</h3>
+            <p>
+              {errorMessage(run.error, "这条执行没取到")}
+              {runId && (
+                <>
+                  <br />
+                  执行 ID：<span className="mono">{runId}</span>
+                </>
+              )}
+              <br />
+              链接没错的话，多半是这条记录已经被清理掉了（执行记录只保留一段时间）。
+            </p>
+            <div className="state-actions">
+              <Link to="/runs">
+                <Button type="primary">回到执行记录</Button>
+              </Link>
+              <Button onClick={() => run.refresh()}>再试一次</Button>
+            </div>
+          </div>
+        </section>
       </div>
     );
   }
   if (!r) {
     return (
       <div className="page">
-        <Spin />
+        <div className="page-head">
+          <div>
+            <Link className="crumb" to="/runs">
+              <ArrowLeftOutlined /> 执行记录
+            </Link>
+            <h1 className="page-title">执行详情</h1>
+          </div>
+        </div>
+        <section className="panel">
+          <div className="panel-body state-box">
+            <Spin />
+            <p>正在取这条执行记录</p>
+          </div>
+        </section>
       </div>
     );
   }
 
-  const desc: [string, React.ReactNode][] = [
-    [
-      "任务",
-      <Link to={`/runs?jobId=${r.jobId}`}>
-        {r.jobName} <span className="mono muted">{r.app}</span>
-      </Link>,
-    ],
-    [
-      "触发",
-      <>
-        <TriggerTag trigger={r.trigger} />
-        {r.operator && <span className="muted"> 由 {r.operator} 手动执行</span>}
-      </>,
-    ],
-    [
-      "尝试",
-      r.attempt > 0 ? (
-        <>
-          第 {r.attempt + 1} 次
-          {r.retryOf && (
-            <>
-              ，重试自 <Link to={`/runs/${r.retryOf}`}>{r.retryOf.slice(0, 8)}</Link>
-            </>
-          )}
-        </>
-      ) : (
-        "第 1 次"
-      ),
-    ],
-    ["参数", r.param ? <span className="code break">{r.param}</span> : <span className="faint">没有</span>],
-    ["实例", r.address ? <span className="mono">{r.address}</span> : <span className="faint">还没分到实例</span>],
-    ["限时", fmtTimeout(r.timeoutSec)],
-    ["触发时间", <span className="num">{fmtTime(r.triggered)}</span>],
-    ["开始", <span className="num">{fmtTime(r.started)}</span>],
-    ["结束", <span className="num">{fmtTime(r.finished)}</span>],
-    ["耗时", active ? `${runElapsed(r)}（还在跑）` : runElapsed(r)],
-    ["执行 ID", <span className="mono">{r.id}</span>],
-    ["日志", `${r.logLines} 行`],
-  ];
+  const jobRuns = `/runs?jobId=${r.jobId}`;
+  const elapsed = runElapsed(r);
 
   return (
     <div className="page">
       <div className="page-head">
         <div>
-          <h2 className="page-title run-title">
-            <span className="mono">{r.id.slice(0, 12)}</span>
+          <Link className="crumb" to={jobRuns}>
+            <ArrowLeftOutlined /> 这个任务的执行记录
+          </Link>
+          <h1 className="page-title run-title">
+            <span className="run-name">{r.jobName}</span>
+            <span className="job-cell-app">{r.app}</span>
             <RunStatusTag status={r.status} />
-            {active && (
-              <span className="faint run-live">
-                <Dot on tone="info">{r.status === "queued" ? "排队中" : "正在跑"}</Dot>
-              </span>
-            )}
-          </h2>
-          <div className="page-sub">
-            {r.app} / {r.jobName} · {fmtTime(r.triggered)} 触发{r.finished ? `，${runElapsed(r)}跑完` : ""}
-          </div>
+          </h1>
+          <p className="page-sub">
+            {TRIGGER_LABEL[r.trigger]}
+            {r.operator ? `（${r.operator}）` : ""} · {fmtTime(r.triggered)} 触发
+            {r.finished ? ` · ${elapsed}跑完` : r.status === "queued" ? " · 排队中" : active ? " · 正在跑" : ""}
+          </p>
         </div>
         <div className="page-actions">
           {active && (
@@ -223,37 +230,60 @@ export default function RunDetail() {
               终止
             </Button>
           )}
-          <Button icon={<CopyOutlined />} onClick={() => copy(r.id, "执行 ID")}>
-            复制 ID
-          </Button>
           <Button icon={<ReloadOutlined />} onClick={() => run.refresh()}>
             刷新
           </Button>
         </div>
       </div>
 
-      {run.error && <Alert type="error" showIcon style={{ marginBottom: 12 }} message={errorMessage(run.error, "刷新失败")} />}
+      {run.error && <Alert className="notice" type="error" showIcon message={errorMessage(run.error, "刷新失败")} />}
 
-      <div className="grid-2">
+      {/* 最要紧的几件事排成一横条 */}
+      <div className="fact-strip">
+        <div>
+          <div className="fact-label">状态</div>
+          <div className="fact-value">
+            <RunStatusTag status={r.status} />
+          </div>
+        </div>
+        <div>
+          <div className="fact-label">触发方式</div>
+          <div className="fact-value">
+            <TriggerTag trigger={r.trigger} short={false} />
+          </div>
+        </div>
+        <div>
+          <div className="fact-label">开始</div>
+          <div className="fact-value num">{r.started ? fmtTime(r.started) : r.status === "queued" ? "排队中" : "—"}</div>
+        </div>
+        <div>
+          <div className="fact-label">耗时</div>
+          <div className="fact-value num">
+            {elapsed}
+            {active && r.status === "running" && <span className="faint"> · 还在跑</span>}
+          </div>
+        </div>
+        <div>
+          <div className="fact-label">结束</div>
+          <div className="fact-value num">{r.finished ? fmtTime(r.finished) : "—"}</div>
+        </div>
+      </div>
+
+      <div className="grid-2 grid-detail">
         <div className="col-stack">
-          <section className="panel">
-            <div className="panel-head">
-              <h3 className="panel-title">这次执行</h3>
-              <div className="panel-extra">
-                状态：<span className="strong">{runStatusLabel(r.status)}</span>
+          {r.error && (
+            <section className="panel">
+              <div className="panel-head">
+                <h3 className="panel-title">错误</h3>
+                <div className="panel-extra">
+                  <a onClick={() => copy(r.error ?? "", "错误")}>复制</a>
+                </div>
               </div>
-            </div>
-            <div className="panel-body">
-              <dl className="desc">
-                {desc.map(([k, v]) => (
-                  <div key={k}>
-                    <dt>{k}</dt>
-                    <dd>{v}</dd>
-                  </div>
-                ))}
-              </dl>
-            </div>
-          </section>
+              <div className="panel-body">
+                <pre className="issue">{r.error}</pre>
+              </div>
+            </section>
+          )}
 
           {r.result && (
             <section className="panel">
@@ -269,23 +299,9 @@ export default function RunDetail() {
             </section>
           )}
 
-          {r.error && (
-            <section className="panel">
-              <div className="panel-head">
-                <h3 className="panel-title">错误</h3>
-                <div className="panel-extra">
-                  <a onClick={() => copy(r.error ?? "", "错误")}>复制</a>
-                </div>
-              </div>
-              <div className="panel-body">
-                <pre className="code-block is-error">{r.error}</pre>
-              </div>
-            </section>
-          )}
-
           <section className="panel">
             <div className="panel-head">
-              <h3 className="panel-title">日志</h3>
+              <h3 className="panel-title">日志<span className="panel-sub">{lines.length} 行</span></h3>
               <div className="panel-extra log-toolbar">
                 <Segmented
                   size="small"
@@ -315,94 +331,131 @@ export default function RunDetail() {
               </div>
             </div>
             <div className="panel-body panel-body-flush">
-              {logError && <Alert type="error" showIcon message={logError} style={{ margin: 12 }} action={<Button size="small" onClick={() => load(cursor || 0)}>重试</Button>} />}
+              {logError && (
+                <Alert
+                  className="notice"
+                  type="error"
+                  showIcon
+                  message={logError}
+                  action={
+                    <Button size="small" onClick={() => load(cursor || 0)}>
+                      重试
+                    </Button>
+                  }
+                />
+              )}
               {lines.length === 0 && !logError && !logLoading && (
                 <div className="log-empty">
                   {active ? "还没有日志。任务写了日志，这里会跟着出来。" : "这次执行没有日志。"}
                   {r.logLines > 0 ? " 中心记着它有日志，可能已经被清理了。" : ""}
                 </div>
               )}
-              {hiddenBefore > 0 && (
-                <div className="log-notice">
-                  前面的 {hiddenBefore} 行没有画出来，要看完整的请下载。
+              {hiddenBefore > 0 && <div className="log-notice">前面的 {hiddenBefore} 行没有画出来，要看完整的请下载。</div>}
+              {lines.length > 0 && (
+                <div
+                  className={`log-view ${wrap ? "is-wrap" : ""}`}
+                  ref={logBox}
+                  onScroll={(e) => {
+                    const el = e.currentTarget;
+                    if (follow && el.scrollHeight - el.scrollTop - el.clientHeight > 40) setFollow(false);
+                    else if (!follow && active && el.scrollHeight - el.scrollTop - el.clientHeight <= 2) setFollow(true);
+                  }}
+                >
+                  {rendered.map((l) => (
+                    <div key={l.seq} className="log-line">
+                      <span className="log-time">{l.at ? fmtTime(l.at) : ""}</span>
+                      <span className={`log-level level-${l.level}`}>{l.level.toUpperCase()}</span>
+                      <span className="log-msg">{l.message}</span>
+                    </div>
+                  ))}
+                  {logLoading && (
+                    <div className="log-notice">
+                      <Spin size="small" /> 取日志中
+                    </div>
+                  )}
                 </div>
               )}
-              <div
-                className={`log-view ${wrap ? "is-wrap" : ""}`}
-                ref={logBox}
-                onScroll={(e) => {
-                  const el = e.currentTarget;
-                  if (follow && el.scrollHeight - el.scrollTop - el.clientHeight > 40) setFollow(false);
-                  else if (!follow && active && el.scrollHeight - el.scrollTop - el.clientHeight <= 2) setFollow(true);
-                }}
-              >
-                {rendered.map((l) => (
-                  <div key={l.seq} className="log-line">
-                    <span className="log-time">{l.at ? fmtTime(l.at) : ""}</span>
-                    <span className={`log-level level-${l.level}`}>{l.level.toUpperCase()}</span>
-                    <span className="log-msg">{l.message}</span>
-                  </div>
-                ))}
-                {logLoading && (
-                  <div className="log-notice">
-                    <Spin size="small" /> 取日志中
-                  </div>
-                )}
-              </div>
+              {lines.length === 0 && logLoading && (
+                <div className="log-empty">
+                  <Spin size="small" /> 取日志中
+                </div>
+              )}
             </div>
           </section>
+
         </div>
 
         <aside className="col-stack">
           <section className="panel">
             <div className="panel-head">
-              <h3 className="panel-title">同一任务的最近执行</h3>
-              <div className="panel-extra">
-                <Link to={`/runs?jobId=${r.jobId}`}>全部</Link>
-              </div>
+              <h3 className="panel-title">详细信息</h3>
             </div>
             <div className="panel-body">
-              <div className="rows">
-                {(siblings.data?.items ?? [])
-                  .filter((s) => s.id !== r.id)
-                  .slice(0, 8)
-                  .map((s) => (
-                    <Link key={s.id} to={`/runs/${s.id}`} className={`sibling ${s.id === r.retryOf ? "is-retry-of" : ""}`}>
-                      <div className="rows-main">
-                        <b>
-                          <span className="mono">{s.id.slice(0, 8)}</span>
-                          <RunStatusTag status={s.status} />
-                          {s.attempt > 0 && <span className="faint"> 第 {s.attempt + 1} 次</span>}
-                        </b>
-                        <span>
-                          {fmtShortTime(s.started ?? s.triggered)} · {runElapsed(s)}
-                        </span>
-                      </div>
-                    </Link>
-                  ))}
-                {(siblings.data?.items ?? []).filter((s) => s.id !== r.id).length === 0 && <div className="log-empty">没有别的执行记录</div>}
-              </div>
+              <dl className="facts">
+                <div>
+                  <dt>任务</dt>
+                  <dd>
+                    <Link to={jobRuns}>{r.jobName}</Link>
+                  </dd>
+                </div>
+                <div>
+                  <dt>应用</dt>
+                  <dd>
+                    <Link to={`/executors?app=${encodeURIComponent(r.app)}`}>{r.app}</Link>
+                  </dd>
+                </div>
+                <div>
+                  <dt>尝试</dt>
+                  <dd>
+                    {r.attempt > 0 ? (
+                      <>
+                        第 {r.attempt + 1} 次
+                        {r.retryOf && (
+                          <>
+                            ，重试自 <Link to={`/runs/${r.retryOf}`}>{r.retryOf.slice(0, 8)}</Link>
+                          </>
+                        )}
+                      </>
+                    ) : (
+                      "第 1 次"
+                    )}
+                  </dd>
+                </div>
+                <div>
+                  <dt>实例</dt>
+                  <dd>{r.address ? <span className="mono">{r.address}</span> : <span className="faint">还没分到实例</span>}</dd>
+                </div>
+                <div>
+                  <dt>限时</dt>
+                  <dd>{fmtTimeout(r.timeoutSec)}</dd>
+                </div>
+                <div>
+                  <dt>参数</dt>
+                  <dd>{r.param ? <span className="code">{r.param}</span> : <span className="faint">没有</span>}</dd>
+                </div>
+                <div>
+                  <dt>执行 ID</dt>
+                  <dd className="cell-inline">
+                    <span className="mono">{r.id}</span>
+                    <Tooltip title="复制">
+                      <Button
+                        type="text"
+                        size="small"
+                        className="pad-none"
+                        aria-label="复制执行 ID"
+                        icon={<CopyOutlined className="faint" />}
+                        onClick={() => copy(r.id, "执行 ID")}
+                      />
+                    </Tooltip>
+                  </dd>
+                </div>
+                <div>
+                  <dt>触发时间</dt>
+                  <dd className="num">{fmtTime(r.triggered)}</dd>
+                </div>
+              </dl>
             </div>
           </section>
-          {r.error && (
-            <section className="panel">
-              <div className="panel-head">
-                <h3 className="panel-title">碰到错误可以看</h3>
-              </div>
-              <div className="panel-body hint-list">
-                <div>
-                  <Tag bordered={false}>{runStatusLabel(r.status)}</Tag>
-                  {r.status === "lost" ? "中心联系不上执行器，或者执行器到点没有回话。先看执行器还在不在线。" : r.status === "killed" ? "这次执行是被终止的。" : "任务自己抛了错。错误里第一行「at」前面的那句通常是原因；下面是从哪一行抛出来的。"}
-                </div>
-                <div>
-                  <Link to={`/executors?app=${encodeURIComponent(r.app)}`}>看 {r.app} 的执行器</Link>
-                </div>
-                <div>
-                  <Link to={`/jobs?app=${encodeURIComponent(r.app)}&keyword=${encodeURIComponent(r.jobName)}`}>看任务的设置</Link>
-                </div>
-              </div>
-            </section>
-          )}
         </aside>
       </div>
 

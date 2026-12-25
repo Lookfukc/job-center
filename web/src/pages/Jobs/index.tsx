@@ -1,10 +1,10 @@
 import { useEffect, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
-import { Alert, App, Button, Dropdown, Empty, Input, Segmented, Select, Switch, Table, Tag, Tooltip, type TableColumnsType } from "antd";
+import { Alert, App, Button, Dropdown, Empty, Input, Segmented, Select, Switch, Table, Tooltip, type TableColumnsType } from "antd";
 import { MoreOutlined, PlusOutlined, ReloadOutlined } from "@ant-design/icons";
 import { appsApi, jobsApi } from "@/api";
 import { errorMessage } from "@/api/request";
-import { RunStatusTag } from "@/components/StatusTag";
+import { Chip, RunStatusTag } from "@/components/StatusTag";
 import { useClock } from "@/hooks/useClock";
 import { useFetch } from "@/hooks/useFetch";
 import { fmtAgo, fmtTimeout, fmtUntil } from "@/utils/format";
@@ -13,6 +13,8 @@ import { CreateJobModal, JobDrawer, RunJobModal } from "./forms";
 
 const BLOCK_LABEL = Object.fromEntries(BLOCK_STRATEGIES.map((b) => [b.value, b.label]));
 const ROUTE_LABEL = Object.fromEntries(ROUTE_STRATEGIES.map((r) => [r.value, r.label]));
+// 各列宽度加起来的数：窗口比它窄时表格自己横向滚动，不去挤各列
+const TABLE_WIDTH = 1000;
 
 export default function Jobs() {
   const navigate = useNavigate();
@@ -119,91 +121,93 @@ export default function Jobs() {
 
   const runDisabled = (job: JobView) => (!job.enabled ? "任务停用了，先启用" : job.missing ? "代码里已经没有这个任务" : "");
 
+  // 到点以后会怎么样，写在定时表达式下面
+  const scheduleNote = (job: JobView) =>
+    !job.enabled ? "已停用，到点不跑" : job.missing ? "代码里没有它，到点也不会跑" : job.nextTrigger ? fmtUntil(job.nextTrigger) : "";
+
   const columns: TableColumnsType<JobView> = [
     {
       title: "任务",
       dataIndex: "name",
-      width: 300,
+      width: 290,
       render: (_, job) => (
-        <div className="stack-sm">
-          <div className="ellipsis">
-            <span className="strong">{job.title || job.name}</span>
+        <div className="cell-2">
+          <div className="cell-main">
+            <span className="cell-title" title={job.title || job.name}>
+              {job.title || job.name}
+            </span>
+            {job.missing && <Chip tone="warn">代码里没有</Chip>}
+            {!job.fromCode && <Chip>页面创建</Chip>}
+            {job.changed.length > 0 && <Chip tone="info">改过 {job.changed.length} 项</Chip>}
           </div>
-          <div className="mono small muted">
+          <span className="cell-sub" title={`${job.app} / ${job.name}`}>
             {job.app} / {job.name}
-          </div>
-          {(job.missing || !job.fromCode || job.changed.length > 0) && (
-            <div className="tag-row">
-              {job.missing && (
-                <Tag bordered={false} color="warning">
-                  代码里没有
-                </Tag>
-              )}
-              {!job.fromCode && <Tag bordered={false}>页面创建</Tag>}
-              {job.changed.length > 0 && (
-                <Tag bordered={false} color="processing">
-                  改过 {job.changed.length} 项
-                </Tag>
-              )}
-            </div>
-          )}
+          </span>
         </div>
       ),
     },
     {
       title: "定时",
       dataIndex: "cron",
-      width: 230,
+      width: 172,
       render: (_, job) => (
-        <div className="stack-sm">
-          {job.cron ? <div className="mono small">{job.cron}</div> : <div className="small faint">只能手动执行</div>}
-          <div className="small faint">
-            {!job.enabled ? "已停用" : job.missing ? "到点也不会跑" : job.nextTrigger ? fmtUntil(job.nextTrigger) : ""}
-          </div>
+        <div className="cell-2">
+          {job.cron ? (
+            <span className="mono ellipsis" title={job.cron}>
+              {job.cron}
+            </span>
+          ) : (
+            <span className="faint">只能手动执行</span>
+          )}
+          <span className="cell-sub">{scheduleNote(job)}</span>
         </div>
       ),
     },
     {
       title: "执行设置",
-      dataIndex: "blockStrategy",
-      width: 250,
+      key: "settings",
+      width: 176,
       render: (_, job) => (
-        <div className="stack-sm">
-          <div className="small">
+        <div className="cell-2">
+          <span className="cell-sub" style={{ color: "var(--tl-text-1)" }}>
             {BLOCK_LABEL[job.blockStrategy] ?? job.blockStrategy} · {ROUTE_LABEL[job.routeStrategy] ?? job.routeStrategy}
-          </div>
-          <div className="small faint">限时 {fmtTimeout(job.timeoutSec)}</div>
-          {job.retryCount > 0 && <div className="small faint">失败后重试 {job.retryCount} 次</div>}
+          </span>
+          <span className="cell-sub">
+            限时 {fmtTimeout(job.timeoutSec)}
+            {job.retryCount > 0 ? ` · 失败后重试 ${job.retryCount} 次` : ""}
+          </span>
         </div>
       ),
     },
     {
       title: "最近一次",
       dataIndex: "lastTrigger",
-      width: 160,
+      width: 156,
       render: (_, job) =>
         job.lastStatus ? (
-          <div className="stack-sm">
+          <span className="cell-inline">
             <RunStatusTag status={job.lastStatus} />
-            <div className="small faint">{job.lastTrigger ? fmtAgo(job.lastTrigger) : ""}</div>
-          </div>
+            <span className="cell-note">{job.lastTrigger ? fmtAgo(job.lastTrigger) : ""}</span>
+          </span>
         ) : (
           <span className="faint">还没执行过</span>
         ),
     },
     {
-      title: "状态",
+      title: "启用",
       dataIndex: "enabled",
-      width: 90,
+      width: 60,
+      align: "center",
       render: (_, job) => <Switch size="small" checked={job.enabled} loading={toggling === job.id} onChange={(v) => toggle(job, v)} />,
     },
     {
       title: "操作",
       key: "actions",
-      width: 170,
+      width: 136,
+      fixed: "right",
       render: (_, job) => (
         <div className="actions" onClick={(e) => e.stopPropagation()}>
-          <Tooltip title={runDisabled(job) || ""}>
+          <Tooltip title={runDisabled(job) || undefined}>
             <Button type="link" size="small" className="pad-none" disabled={!!runDisabled(job)} onClick={() => setRunning(job)}>
               执行
             </Button>
@@ -242,8 +246,8 @@ export default function Jobs() {
     <div className="page">
       <div className="page-head">
         <div>
-          <h2 className="page-title">任务</h2>
-          <div className="page-sub">设置在页面上改，代码里的设置是底稿</div>
+          <h1 className="page-title">任务</h1>
+          <p className="page-sub">设置在页面上改，代码里的设置是底稿</p>
         </div>
         <div className="page-actions">
           <Button icon={<ReloadOutlined />} onClick={() => list.refresh()} />
@@ -253,41 +257,11 @@ export default function Jobs() {
         </div>
       </div>
 
-      <div className="toolbar">
-        <Select
-          allowClear
-          variant="outlined"
-          placeholder="全部应用"
-          style={{ width: 190 }}
-          value={app || undefined}
-          onChange={(v) => update({ app: v ?? null, page: null })}
-          options={(apps.data ?? []).map((a) => ({ value: a.app, label: a.app }))}
-        />
-        <Input.Search
-          allowClear
-          placeholder="搜名称、标题、应用"
-          style={{ width: 260 }}
-          value={keywordInput}
-          onChange={(e) => setKeywordInput(e.target.value)}
-        />
-        <Segmented
-          value={enabledFilter}
-          onChange={(v) => update({ enabled: v as string, page: null })}
-          options={[
-            { label: "全部", value: "all" },
-            { label: "启用", value: "on" },
-            { label: "停用", value: "off" },
-          ]}
-        />
-        <span className="toolbar-spacer" />
-        <span className="toolbar-count">共 {total} 个任务</span>
-      </div>
-
       {list.error && (
         <Alert
+          className="notice"
           type="error"
           showIcon
-          style={{ marginBottom: 12 }}
           message={errorMessage(list.error, "任务列表没取到")}
           action={
             <Button size="small" onClick={() => list.refresh()}>
@@ -297,10 +271,36 @@ export default function Jobs() {
         />
       )}
 
-      <div className="table-card">
+      <div className="list-card">
+        <div className="toolbar">
+          <Select
+            allowClear
+            variant="outlined"
+            placeholder="全部应用"
+            style={{ width: 168 }}
+            value={app || undefined}
+            onChange={(v) => update({ app: v ?? null, page: null })}
+            options={(apps.data ?? []).map((a) => ({ value: a.app, label: a.app }))}
+          />
+          <Input.Search allowClear placeholder="搜名称、标题、应用" style={{ width: 220 }} value={keywordInput} onChange={(e) => setKeywordInput(e.target.value)} />
+          <Segmented
+            value={enabledFilter}
+            onChange={(v) => update({ enabled: v as string, page: null })}
+            options={[
+              { label: "全部", value: "all" },
+              { label: "启用", value: "on" },
+              { label: "停用", value: "off" },
+            ]}
+          />
+          <span className="toolbar-spacer" />
+          <span className="toolbar-count">共 {total} 个任务</span>
+        </div>
+
         <Table<JobView>
           rowKey="id"
           size="middle"
+          tableLayout="fixed"
+          scroll={{ x: TABLE_WIDTH }}
           columns={columns}
           dataSource={rows}
           loading={list.loading}
@@ -310,14 +310,11 @@ export default function Jobs() {
             total,
             showSizeChanger: true,
             pageSizeOptions: [10, 20, 50],
-            showTotal: (n) => `共 ${n} 个`,
             onChange: (p, ps) => update({ page: p === 1 ? null : p, pageSize: ps === 10 ? null : ps }),
           }}
           onRow={(job) => ({ className: "row-link", onClick: () => navigate(`/runs?jobId=${job.id}`) })}
           locale={{
-            emptyText: (
-              <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={app || keyword ? "没有符合条件的任务" : "还没有任务"} />
-            ),
+            emptyText: <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={app || keyword ? "没有符合条件的任务" : "还没有任务"} />,
           }}
         />
       </div>

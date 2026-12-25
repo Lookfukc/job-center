@@ -1,0 +1,15 @@
+// 执行详情页专用。左栏是正文（错误、结果、日志），右栏窄一点放详细信息。
+.grid-2.grid-detail {
+  grid-template-columns: minmax(0, 1fr) 320px;
+}
+
+// 右栏只有 320 宽，详细信息排成一列
+.grid-detail .facts {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+@media (width <= 1100px) {
+  .grid-2.grid-detail {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

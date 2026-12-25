@@ -1,0 +1,5 @@
+// 概览页的图。图本身画在 canvas 里（ECharts），这里只管它外面那一层。
+.chart {
+  width: 100%;
+  min-width: 0;
+}

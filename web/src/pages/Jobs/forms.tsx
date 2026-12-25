@@ -7,9 +7,9 @@ import { JobSettingsFields, SETTINGS_DEFAULTS, SETTINGS_KEYS, normalize, setting
 import { useFetch } from "@/hooks/useFetch";
 import type { JobCreatePayload, JobOverrides, JobView } from "@/types";
 
-// 任务页用到的三个弹层：编辑抽屉、新建弹窗、立即执行弹窗。
+// 任务页用到的三个弹层：编辑抽屉、新建抽屉、立即执行弹窗
 
-/** 和中心一样的任务名规则：字母、数字、点、下划线、连字符，1–63 位。 */
+/** 和中心一样的任务名规则：字母、数字、点、下划线、连字符，1–63 位 */
 const NAME_PATTERN = /^[A-Za-z0-9._-]{1,63}$/;
 
 export const NAME_RULES = [
@@ -17,7 +17,7 @@ export const NAME_RULES = [
   { pattern: NAME_PATTERN, message: "只能用字母、数字、点、下划线和连字符，最多 63 位" },
 ];
 
-/** 表单里的值变成要提交的设置：空文本不带，数字按原样。 */
+/** 表单里的值变成要提交的设置：空文本不带，数字按原样 */
 function toDecl(v: SettingsValues): JobOverrides {
   return {
     title: v.title || undefined,
@@ -58,28 +58,43 @@ export function CreateJobModal({ open, defaults, onClose, onCreated }: CreatePro
     setSaving(true);
     try {
       const job = await jobsApi.create(payload);
-      message.success("任务建好了");
+      message.success("任务已创建");
       onCreated(job);
       onClose();
     } catch (e) {
-      message.error(errorMessage(e, "没建起来"));
+      message.error(errorMessage(e, "任务创建失败"));
     } finally {
       setSaving(false);
     }
   };
 
   return (
-    <Modal title="新建任务" open={open} onCancel={onClose} width={640} okText="建任务" cancelText="取消" confirmLoading={saving} onOk={submit} destroyOnHidden>
+    <Drawer
+      title="新建任务"
+      open={open}
+      onClose={onClose}
+      width={560}
+      destroyOnHidden
+      footer={
+        <div className="drawer-foot">
+          <Button onClick={onClose}>取消</Button>
+          <Button type="primary" loading={saving} onClick={submit}>
+            新建任务
+          </Button>
+        </div>
+      }
+    >
       <Form form={form} layout="vertical" className="form-stack">
-        <Form.Item name="app" label="应用" rules={[{ required: true, message: "填应用名" }]} extra={<span className="faint">执行器配置里的应用名。</span>}>
-          <AutoComplete options={appOptions} placeholder="billing" filterOption={(input, o) => (o?.value ?? "").includes(input)} />
-        </Form.Item>
-        <Form.Item name="name" label="任务名" rules={NAME_RULES} extra={<span className="faint">代码里的名字。执行器上报了同名任务，就会自动对上。</span>}>
-          <Input className="mono-input" placeholder="nightly-settle" />
-        </Form.Item>
-        <JobSettingsFields />
+        <JobSettingsFields>
+          <Form.Item name="app" label="应用" rules={[{ required: true, message: "填应用名" }]}>
+            <AutoComplete options={appOptions} placeholder="billing" filterOption={(input, o) => (o?.value ?? "").includes(input)} />
+          </Form.Item>
+          <Form.Item name="name" label="任务名" rules={NAME_RULES}>
+            <Input className="mono-input" placeholder="nightly-settle" />
+          </Form.Item>
+        </JobSettingsFields>
       </Form>
-    </Modal>
+    </Drawer>
   );
 }
 
@@ -89,7 +104,7 @@ interface EditProps {
   onSaved: (job: JobView) => void;
 }
 
-// 编辑抽屉：只提交改过的项；点过「恢复代码里的值」的项送 null。
+// 编辑抽屉：只提交改过的项；点过「恢复代码里的值」的项送 null
 export function JobDrawer({ job, onClose, onSaved }: EditProps) {
   const [form] = Form.useForm<SettingsValues>();
   const [reverted, setReverted] = useState<string[]>([]);
@@ -221,7 +236,7 @@ export function RunJobModal({ job, onClose }: RunProps) {
       }
       open={!!job}
       onCancel={onClose}
-      okText={run ? "看执行详情" : "执行"}
+      okText={run ? "执行详情" : "执行"}
       cancelText={run ? "关掉" : "取消"}
       confirmLoading={running}
       onOk={async () => {
@@ -237,12 +252,11 @@ export function RunJobModal({ job, onClose }: RunProps) {
       {run ? (
         <div>
           已触发，执行记录 <a onClick={() => navigate(`/runs/${run.id}`)}>{run.id.slice(0, 8)}</a>
-          。可以留在这个页面，也可以直接去看它跑。
         </div>
       ) : (
         <div className="form-stack">
           <div className="faint">
-            这次执行用的是任务现在的设置。{job && !job.enabled ? "这个任务是停用的，要先启用。" : ""}
+            这次执行用的是任务现在的设置：{job && !job.enabled ? "这个任务是停用的，要先启用" : ""}
           </div>
           <div>
             <div className="field-label" style={{ marginBottom: 6 }}>

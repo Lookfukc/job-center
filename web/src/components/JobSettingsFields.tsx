@@ -59,12 +59,17 @@ export function normalize(values: SettingsValues): SettingsValues {
   return { ...values, title: values.title.trim(), description: values.description.trim(), cron: values.cron.trim(), param: values.param.trim() };
 }
 
+// 一组设置上面的小标题
+function Group({ children }: { children: React.ReactNode }) {
+  return <div className="form-section">{children}</div>;
+}
+
 function ChoiceList({ options, value, onChange }: { options: { value: string; label: string; hint: string }[]; value?: string; onChange?: (v: string) => void }) {
   return (
     <Radio.Group className="choice-list" value={value} onChange={(e) => onChange?.(e.target.value)}>
       {options.map((o) => (
         <Radio key={o.value} value={o.value}>
-          <span>{o.label}</span>
+          <span style={{marginLeft:10}}>{o.label}</span>
           <span className="choice-hint">{o.hint}</span>
         </Radio>
       ))}
@@ -97,6 +102,7 @@ export function JobSettingsFields({ overridden = [], reverted = [], onRevert, ch
 
   return (
     <>
+      <Group>基本信息</Group>
       {children}
       <Form.Item name="title" label="名称" rules={[{ max: 127, message: "名称最多 127 个字" }]} {...field("title")}>
         <Input {...off("title")} maxLength={127} placeholder="给这个任务起个名字，比如：每天凌晨对账" />
@@ -104,35 +110,32 @@ export function JobSettingsFields({ overridden = [], reverted = [], onRevert, ch
       <Form.Item name="description" label="说明" rules={[{ max: 2000, message: "说明最多 2000 个字" }]} {...field("description")}>
         <Input.TextArea {...off("description")} rows={2} maxLength={2000} placeholder="这个任务做什么、要注意什么" />
       </Form.Item>
+      <Group>时间设置</Group>
       <Form.Item
         name="cron"
-        label="定时"
+        label="定时执行时间"
         rules={[{ max: 127, message: "定时表达式最多 127 个字符" }]}
-        extra={
-          <>
-            <span className="faint">写 cron 表达式，或者 @every 10s 这种；不填就只能手动执行。</span> {revertLink("cron")}
-          </>
-        }
       >
         <Input {...off("cron")} className="mono-input" placeholder="0 0 2 * * *" />
       </Form.Item>
-      <Form.Item name="param" label="参数" extra={<span className="faint">执行时原样交给任务；也可以留空，执行的时候再给。</span>}>
-        <Input.TextArea rows={2} maxLength={2000} className="mono-input" {...off("param")} />
+      <Form.Item name="param" label="参数">
+        <Input.TextArea rows={2} maxLength={2000} placeholder={"执行时原样交给任务；也可以留空，执行的时候再给"} className="mono-input" {...off("param")} />
       </Form.Item>
       <Row gutter={16}>
         <Col span={12}>
-          <Form.Item name="timeoutSec" label="限时" rules={[{ type: "number", min: 0, max: 86400, message: "0 到 86400 之间" }]} extra={<span className="faint">0 表示不限时 {revertLink("timeoutSec")}</span>}>
-            <InputNumber min={0} max={86400} precision={0} addonAfter="秒" className="num-full" {...off("timeoutSec")} />
+          <Form.Item name="timeoutSec" label="限时" rules={[{ type: "number", min: 0, max: 86400, message: "0 到 86400 之间" }]}>
+            <InputNumber min={0} max={86400} precision={0} addonAfter="秒" placeholder={"0 表示不限时"} className="num-full" {...off("timeoutSec")} />
           </Form.Item>
         </Col>
       </Row>
-      <Form.Item name="blockStrategy" label="上一次还没跑完，又到点了" {...field("blockStrategy")}>
+      <Group>机制设置</Group>
+      <Form.Item name="blockStrategy" label="任务重叠处理策略" {...field("blockStrategy")}>
         <ChoiceList options={BLOCK_STRATEGIES.map((b) => ({ value: b.value, label: b.label, hint: b.hint }))} />
       </Form.Item>
-      <Form.Item name="routeStrategy" label="这个应用有多个实例时，发给谁" {...field("routeStrategy")}>
+      <Form.Item name="routeStrategy" label="应用有多个实例时，任务发给哪个实例" {...field("routeStrategy")}>
         <ChoiceList options={ROUTE_STRATEGIES.map((b) => ({ value: b.value, label: b.label, hint: b.hint }))} />
       </Form.Item>
-      <Form.Item label="失败以后" style={{ marginBottom: 0 }} extra={revertLink("retryCount") ?? revertLink("retryIntervalSec")}>
+      <Form.Item label="失败重试" style={{ marginBottom: 0 }} extra={revertLink("retryCount") ?? revertLink("retryIntervalSec")}>
         <Row gutter={16}>
           <Col span={12}>
             <Form.Item name="retryCount" rules={[{ type: "number", min: 0, max: 10, message: "0 到 10 之间" }]} noStyle>
@@ -145,7 +148,6 @@ export function JobSettingsFields({ overridden = [], reverted = [], onRevert, ch
             </Form.Item>
           </Col>
         </Row>
-        <span className="faint">再试，每次隔多久。不重试就都填 0。</span>
       </Form.Item>
     </>
   );
