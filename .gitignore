@@ -5,6 +5,7 @@
 /web/node_modules/
 /web/dist/
 /config.yaml
+/.env
 /internal/console/dist/*
 !/internal/console/dist/.gitkeep
 /sdk/java/target/

@@ -28,7 +28,7 @@
 ```yaml
 job-center:
   server: http://job-center:8080   # 调度中心地址
-  token: 一串至少 16 位的字符        # 和中心配置文件里的 executor_token 是同一个值
+  token: 一串至少 16 位的字符        # 和中心的 executor_token 是同一个值
 ```
 
 `server` 不写，执行器不启动，只在启动日志里警告一次。本地开发、跑单元测试可以这样关掉。

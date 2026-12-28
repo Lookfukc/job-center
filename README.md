@@ -6,7 +6,7 @@
 
 定时任务调度中心。到点把任务派给业务程序去跑，每一次执行都有记录、有日志。
 
-- **一个可执行文件**：控制台、管理接口、执行器接口在同一个端口，配置写在一份 YAML 文件里。数据可以放 SQLite、MySQL 或 PostgreSQL，换一种只要改配置文件里的一行。
+- **一个可执行文件**：控制台、管理接口、执行器接口在同一个端口，配置写在一个 YAML 文件里或者用环境变量给。数据可以放 SQLite、MySQL 或 PostgreSQL，换一种只要改一行。
 - **任务写在代码里**：时间表、超时、阻塞策略、路由策略、重试次数随程序启动报给中心；页面上可以改，也可以撤掉改动，回到代码里的声明。
 - **两套 SDK**：Go SDK 只依赖标准库；Spring Boot Starter 从 JDK 8、Spring Boot 2.1 起可用。
 - **每一次执行都有据可查**：先登记再下发，日志边跑边推到中心，失败了按设置重试，超时了自动终止。
@@ -44,42 +44,46 @@
 ```sh
 git clone https://github.com/Lookfukc/job-center.git
 cd job-center
-cp config.example.yaml config.yaml
+cp .env.example .env
 ```
 
-编辑 `config.yaml`，至少填上两项：`admin_password`（管理员密码）和 `executor_token`（执行器接入令牌，至少 16 位）。
+编辑 `.env`，至少填上两项：`JOB_CENTER_ADMIN_PASSWORD`（管理员密码）和 `JOB_CENTER_EXECUTOR_TOKEN`（执行器接入令牌，至少 16 位）。
 
 ```sh
 docker compose up -d --build
 ```
 
-打开 <http://127.0.0.1:8080>，用 `config.yaml` 里的管理员账号登录。
+打开 <http://127.0.0.1:8080>，用 `.env` 里的管理员账号登录。
+
+想用配置文件：把 `docker-compose.yml` 里的 `environment` 整段删掉，照 [config.example.yaml](config.example.yaml) 写一份 `config.yaml` 放在同一目录，再打开 `volumes` 里写着「配置文件」的那一行。
 
 ### 直接用镜像
 
-先照 [config.example.yaml](config.example.yaml) 写一份 `config.yaml`，至少填上 `admin_password` 和 `executor_token`，再把它挂进容器：
+配置用环境变量传进去，至少给管理员账号、密码和执行器接入令牌三项：
 
 ```sh
 docker run -d --name job-center \
   -p 8080:8080 \
-  -v ./config.yaml:/etc/job-center/config.yaml:ro \
+  -e JOB_CENTER_ADMIN_USER=admin \
+  -e JOB_CENTER_ADMIN_PASSWORD='<管理员密码>' \
+  -e JOB_CENTER_EXECUTOR_TOKEN='<至少 16 位的令牌>' \
   -v job-center-data:/data \
   --restart unless-stopped \
-  ghcr.io/lookfukc/job-center:0.2.0
+  ghcr.io/lookfukc/job-center:0.2.1
 ```
 
-镜像里不带配置文件：管理员密码、令牌不打进镜像。镜像标签：`0.2.0` 这样的具体版本、`0.2` 这样的次版本、`latest`。支持 `linux/amd64` 和 `linux/arm64`。
+数据库不写就是 SQLite，文件在 `/data` 卷里。要用配置文件，把它挂到 `/etc/job-center/config.yaml`；两样都给时环境变量优先。镜像里不带配置：管理员密码、令牌不打进镜像。镜像标签：`0.2.1` 这样的具体版本、`0.2` 这样的次版本、`latest`。支持 `linux/amd64` 和 `linux/arm64`。
 
 ### 下载可执行文件
 
 在 [Releases](https://github.com/Lookfukc/job-center/releases) 里下载对应平台的压缩包（`job-center_<版本>_<系统>_<架构>.tar.gz`，Windows 是 `.zip`），里面是可执行文件和配置样例。解压后：
 
 ```sh
-cp config.example.yaml config.yaml   # 改好 admin_password、executor_token，把 database 改成 sqlite://data/job-center.db
+cp config.example.yaml config.yaml   # 改好 admin_password、executor_token
 ./job-center
 ```
 
-默认监听 8080 端口，不带参数读当前目录的 `config.yaml`。
+默认监听 8080 端口，不带参数读当前目录的 `config.yaml`。不用配置文件的话，把那两项用环境变量 `JOB_CENTER_ADMIN_PASSWORD`、`JOB_CENTER_EXECUTOR_TOKEN` 传进去也行。
 
 ### 从源码构建
 
@@ -95,12 +99,16 @@ cp config.example.yaml config.yaml   # 同上
 
 ## 配置
 
-配置写在一份 YAML 文件里，不读环境变量。启动时用 `-c` 指定文件，不带参数就读当前目录的 `config.yaml`：
+配置写在一份 YAML 文件里，或者用环境变量给；两样都给时环境变量优先。两种写法：
 
 ```sh
-cp config.example.yaml config.yaml   # 照着改
+cp config.example.yaml config.yaml   # 写配置文件：照着改
 ./job-center -c config.yaml
+
+./job-center                         # 或者只用环境变量（管理员账号、密码、令牌三项必填）
 ```
+
+不带 `-c` 时先找当前目录的 `config.yaml`，再找 `/etc/job-center/config.yaml`（容器镜像里约定的位置），都没有就只用环境变量。环境变量名是项名换成大写再加 `JOB_CENTER_` 前缀：`admin_password` 对应 `JOB_CENTER_ADMIN_PASSWORD`，`log.level`、`log.format` 对应 `JOB_CENTER_LOG_LEVEL`、`JOB_CENTER_LOG_FORMAT`。Docker 部署一般用环境变量，完整的变量清单见 [.env.example](.env.example)。
 
 [config.example.yaml](config.example.yaml) 带了每一项的注释。全部的项：
 
@@ -109,7 +117,7 @@ cp config.example.yaml config.yaml   # 照着改
 | `admin_user` | **必填** | 管理员用户名。数据库里还没有管理员时，用它创建第一个 |
 | `admin_password` | **必填** | 管理员密码。不能为空，不能含空白字符 |
 | `executor_token` | **必填** | 执行器接入令牌，至少 16 位。每个执行器的 SDK 里配同一个值 |
-| `database` | **必填** | 数据库地址，没有默认值。见[数据库](#数据库) |
+| `database` | `sqlite://data/job-center.db` | 数据库地址。不写就是启动目录下 `data/job-center.db` 这个 SQLite 文件，容器里是 `/data` 卷。见[数据库](#数据库) |
 | `address` | `:8080` | 监听地址。控制台、管理接口、执行器接口都在这个端口上 |
 | `timezone` | 服务器的系统时区 | 可不写。时间表按它计算，写时区名，如 `Asia/Shanghai`。容器镜像里系统时区是 UTC，不写就按 UTC 算 |
 | `auto_create` | `false` | 执行器上报了而库里没有的任务，是否自动建档。见[自动建档](#自动建档) |
@@ -120,11 +128,11 @@ cp config.example.yaml config.yaml   # 照着改
 | `log.level` | `info` | `debug`、`info`、`warn`、`error` |
 | `log.format` | `text` | `text` 或 `json` |
 
-时长写成 `30m`、`2h`、`7d` 这样。项名写错、同一项写了两遍、值的类型不对，启动时会直接报出来并带上行号，不会悄悄用默认值。改了配置要重启进程才生效。
+时长写成 `30m`、`2h`、`7d` 这样。项名写错、同一项写了两遍、值的类型不对，启动时会直接报出来并带上行号，不会悄悄用默认值；环境变量的值写错了，报错里会点名是哪个变量。改了配置要重启进程才生效。
 
 ### 数据库
 
-`database` 开头的类型名决定用哪一种，换一种只要改这一行：
+`database` 开头的类型名决定用哪一种，换一种只要改这一行（整项不写就是第一行）：
 
 ```yaml
 # SQLite：单文件，不用另装数据库。路径可以写绝对的，也可以写相对的（相对于启动时所在的目录）
@@ -142,17 +150,18 @@ database: "postgres://job_center:secret@db-host:5432/job_center?sslmode=disable"
 - MySQL 的密码里有 `@` `:` `/` 可以直接写。PostgreSQL 的地址是标准的 URL，密码里有 `@` `:` `/` `#` 这类符号时要转义，比如 `@` 写成 `%40`。
 - 换数据库不会迁数据：原来在 SQLite 里的任务和执行记录，不会自动出现在新的 MySQL 里。
 
-**从 0.1.0 升级**：0.1.0 的 `JOB_CENTER_*` 环境变量全部不再认，都改到配置文件里：
+**从 0.1.0 升级**：`JOB_CENTER_*` 环境变量照旧认，原来怎么部署现在还怎么部署，不用写配置文件。只有数据库从两个变量合成了一个地址：
 
 | 0.1.0 的写法 | 现在的写法 |
 | --- | --- |
-| `JOB_CENTER_ADMIN_USER`、`JOB_CENTER_ADMIN_PASSWORD`、`JOB_CENTER_EXECUTOR_TOKEN` | `admin_user`、`admin_password`、`executor_token` |
-| `JOB_CENTER_DB_DRIVER=sqlite` 加 `JOB_CENTER_DATA_DIR` | `database: "sqlite:///数据目录/job-center.db"`。0.1.0 的文件在数据目录下叫 `job-center.db`，路径对上就接着用原来的数据 |
-| `JOB_CENTER_DB_DRIVER=mysql` 加 `JOB_CENTER_DB_DSN` | `database: "mysql://用户:密码@主机:3306/库名"` |
-| `JOB_CENTER_DB_DRIVER=postgres` 加 `JOB_CENTER_DB_DSN` | `database: "postgres://用户:密码@主机:5432/库名"` |
-| `JOB_CENTER_ADDRESS`、`JOB_CENTER_AUTO_CREATE`、`JOB_CENTER_RETENTION_DAYS`、`JOB_CENTER_TRUST_PROXY`、`JOB_CENTER_ACCESS_TOKEN_TTL`、`JOB_CENTER_REFRESH_TOKEN_TTL` | 去掉前缀、换成小写：`address`、`auto_create`、`retention_days`、`trust_proxy`、`access_token_ttl`、`refresh_token_ttl` |
-| `JOB_CENTER_LOG_LEVEL`、`JOB_CENTER_LOG_FORMAT` | `log.level`、`log.format` |
-| `TZ` | `timezone` |
+| `JOB_CENTER_DB_DRIVER=sqlite` 加 `JOB_CENTER_DATA_DIR`（或者都不写） | 都不用写：数据库文件还是数据目录下的 `job-center.db`，接着用原来的数据。0.1.0 用的是别的目录时，写 `JOB_CENTER_DATABASE=sqlite:///那个目录/job-center.db` |
+| `JOB_CENTER_DB_DRIVER=mysql` 加 `JOB_CENTER_DB_DSN='用户:密码@tcp(主机:3306)/库名'` | `JOB_CENTER_DATABASE='mysql://用户:密码@主机:3306/库名'` |
+| `JOB_CENTER_DB_DRIVER=postgres` 加 `JOB_CENTER_DB_DSN='postgres://…'` | `JOB_CENTER_DATABASE` 填原来那个地址 |
+| `TZ=Asia/Shanghai` | 照旧管用；也可以写 `JOB_CENTER_TIMEZONE=Asia/Shanghai` |
+
+想改用配置文件的：把变量名的 `JOB_CENTER_` 前缀去掉换成小写就是项名，`JOB_CENTER_LOG_LEVEL` 是 `log.level`。
+
+**从 0.2.0 升级**：只把镜像换成 0.2.1，配置文件照旧能用，不用改任何东西。想改用环境变量部署的，把挂进去的配置文件拿掉，改用 `-e` 或者 `.env` 传管理员账号、密码和令牌。
 
 ## 接入业务程序
 
@@ -196,7 +205,7 @@ func init() {
 ```sh
 JOB_CENTER_SERVER=http://127.0.0.1:8080 \
 JOB_CENTER_APP=my-app \
-JOB_CENTER_EXECUTOR_TOKEN='<和中心配置文件里的 executor_token 一样>' \
+JOB_CENTER_EXECUTOR_TOKEN='<和中心的 JOB_CENTER_EXECUTOR_TOKEN 是同一个值>' \
 ./my-app
 ```
 
@@ -308,7 +317,7 @@ SQLite 适合单实例：数据库是磁盘上的一个文件，没法在多台�
 
 ### 时区
 
-时间表按配置文件里 `timezone` 指定的时区计算，例如 `Asia/Shanghai`。`timezone` 可不写，不写就用服务器自己的系统时区。容器镜像里系统时区是 UTC，不写就按 UTC 算。
+时间表按 `timezone`（配置文件里的项，或者环境变量 `JOB_CENTER_TIMEZONE`）指定的时区计算，例如 `Asia/Shanghai`。可不写，不写就用服务器自己的系统时区。容器镜像里系统时区是 UTC，不写就按 UTC 算。
 
 ### 网络位置
 
@@ -319,7 +328,7 @@ SQLite 适合单实例：数据库是磁盘上的一个文件，没法在多台�
 
 ### 反向代理
 
-控制台和管理接口可以放在 Nginx 等反向代理后面，由代理提供 HTTPS。这时把配置文件里的 `trust_proxy` 设成 `true`。执行器和中心之间一般走内网地址，不经过代理。
+控制台和管理接口可以放在 Nginx 等反向代理后面，由代理提供 HTTPS。这时把 `trust_proxy`（或 `JOB_CENTER_TRUST_PROXY`）设成 `true`。执行器和中心之间一般走内网地址，不经过代理。
 
 ```nginx
 location / {

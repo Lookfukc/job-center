@@ -20,7 +20,7 @@ import (
 	"strings"
 	"syscall"
 	"time"
-	// 把时区数据库编进二进制：镜像里没有 /usr/share/zoneinfo，配置文件里的 timezone 照样认得。
+	// 把时区数据库编进二进制：镜像里没有 /usr/share/zoneinfo，配置里的 timezone 照样认得。
 	// 时间表按中心所在的时区计算，所以时区设得对不对，决定任务是不是在预期的时刻跑。
 	_ "time/tzdata"
 
@@ -38,7 +38,7 @@ import (
 	"github.com/Lookfukc/job-center/internal/store"
 )
 
-var version = "0.2.0"
+var version = "0.2.1"
 
 // usage 是命令行的用法，-h 和参数写错时打印。
 const usage = `用法：
@@ -46,7 +46,8 @@ const usage = `用法：
   job-center healthcheck [监听地址] [-c 配置文件]   探一下健康检查接口：通返回 0，不通返回 1
   job-center version                             打印版本
 
-  -c  配置文件的路径。不带的话读启动目录下的 config.yaml（照 config.example.yaml 写一份）
+  -c  配置文件的路径。不带的话先找启动目录下的 config.yaml，再找 /etc/job-center/config.yaml；
+      都没有就只用环境变量。每一项都可以用环境变量给（JOB_CENTER_ADMIN_PASSWORD 这样），环境变量优先。
 `
 
 func main() {
@@ -68,11 +69,11 @@ func main() {
 	os.Exit(run(args))
 }
 
-// flags 解析命令行上的 -c，返回配置文件的路径和 -c 之外那个不带横线的参数（没有就是空串）。
+// flags 解析命令行上的 -c，返回配置文件的路径（不带 -c 就是空串，表示自己去找）和 -c 之外那个不带横线的参数（没有就是空串）。
 func flags(args []string) (path, arg string, err error) {
 	fs := flag.NewFlagSet("job-center", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
-	fs.StringVar(&path, "c", config.DefaultFile, "配置文件")
+	fs.StringVar(&path, "c", "", "配置文件")
 	if err := fs.Parse(args); err != nil {
 		return "", "", err
 	}
@@ -147,7 +148,7 @@ func run(args []string) int {
 	a := api.New(cfg, log, version, db, authSvc, jobsSvc, runsSvc)
 	a.Leader = sched.Leading
 
-	logStartup(log, cfg, path)
+	logStartup(log, cfg)
 	if created {
 		log.Info("管理员已创建", "user", cfg.AdminUser)
 	}
@@ -173,19 +174,26 @@ func applyTimezone(cfg *config.Config) {
 	}
 }
 
-// logStartup 打印启动信息：版本、运行环境、访问地址。
-func logStartup(log *slog.Logger, cfg *config.Config, path string) {
+// logStartup 打印启动信息：版本、配置来源、数据库、访问地址。
+func logStartup(log *slog.Logger, cfg *config.Config) {
 	database, _ := cfg.DB() // 配置已经校验过，解析不会出错
-	if abs, err := filepath.Abs(path); err == nil {
-		path = abs
+	source := "环境变量（没有配置文件）"
+	if cfg.File != "" {
+		source = cfg.File
+		if absPath, err := filepath.Abs(cfg.File); err == nil {
+			source = absPath
+		}
 	}
 	log.Info("job-center 启动",
 		"version", version,
 		"go", runtime.Version()+" "+runtime.GOOS+"/"+runtime.GOARCH,
-		"config", path,
+		"config", source,
 		"db", database.Driver,
 		"autoCreate", cfg.AutoCreate,
 	)
+	if cfg.Env != "" {
+		log.Info("这些项用的是环境变量里的值", "env", cfg.Env)
+	}
 	if database.Driver == config.DriverSQLite {
 		log.Info("数据库文件", "path", database.DSN)
 	}
@@ -343,7 +351,7 @@ func nicIPv4() string {
 	return ""
 }
 
-// healthcheckCommand 处理 healthcheck 子命令：不带监听地址时，用配置文件里写的那个。
+// healthcheckCommand 处理 healthcheck 子命令：不带监听地址时，用配置里的那个（配置文件或者环境变量，找法和启动时一样）。
 // 配置读不了也算不健康：不退回去探默认端口，那会探到别的进程上。
 func healthcheckCommand(args []string) int {
 	path, addr, err := flags(args)

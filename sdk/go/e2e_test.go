@@ -273,7 +273,7 @@ func startCenter(t *testing.T) *center {
 	}
 
 	addr := freeAddr(t)
-	// 中心的配置只来自配置文件：给它写一份临时的
+	// 给中心写一份临时的配置文件
 	configFile := filepath.Join(tmp, "config.yaml")
 	conf := fmt.Sprintf(
 		"address: %q\ndatabase: %q\nadmin_user: %q\nadmin_password: %q\nexecutor_token: %q\nauto_create: true\nlog:\n  level: debug\n",

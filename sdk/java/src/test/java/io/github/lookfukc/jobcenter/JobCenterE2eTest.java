@@ -301,7 +301,7 @@ class JobCenterE2eTest {
         dataDir.deleteOnExit();
         String addr = "127.0.0.1:" + freePort();
         centerBase = "http://" + addr;
-        // 中心的配置只来自配置文件：给它写一份临时的
+        // 给中心写一份临时的配置文件
         Path configFile = dataDir.toPath().resolve("config.yaml");
         Files.write(configFile, String.join("\n",
                 "address: \"" + addr + "\"",

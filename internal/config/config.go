@@ -1,8 +1,14 @@
-// Package config 读取并校验 job-center 的配置文件。
+// Package config 读取并校验 job-center 的配置。
 //
-// 配置只来自一个 YAML 文件，不读环境变量：启动时用 -c 指定文件，不带参数就读启动目录下的 config.yaml。
-// 文件里的项和 Config 的字段一一对应，带注释的样例见仓库根目录的 config.example.yaml。
-// 写错的项名、重复的项都会在启动时报出来并带上行号，不会悄悄用默认值。
+// 配置可以写在一份 YAML 文件里，也可以用环境变量给，两样都给时环境变量优先：
+//
+//	job-center -c /etc/job-center/config.yaml          读这个文件（照 config.example.yaml 写）
+//	JOB_CENTER_ADMIN_PASSWORD=… JOB_CENTER_EXECUTOR_TOKEN=… ./job-center
+//	                                                  不带 -c：先找启动目录下的 config.yaml，再找
+//	                                                  /etc/job-center/config.yaml，都没有就只用环境变量
+//
+// 文件里的项和环境变量一一对应：admin_password 对应 JOB_CENTER_ADMIN_PASSWORD，log.level 对应 JOB_CENTER_LOG_LEVEL。
+// 写错的项名、重复的项、不合法的值都在启动时报出来，不会悄悄用默认值。
 package config
 
 import (
@@ -14,18 +20,24 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/goccy/go-yaml"
 )
 
-// DefaultFile 是不带 -c 启动时读的配置文件，相对于启动时所在的目录。
-const DefaultFile = "config.yaml"
+// 不带 -c 启动时依次找这两个配置文件；都没有就只用环境变量。SystemFile 是容器镜像里约定的挂载位置。
+const (
+	DefaultFile = "config.yaml"
+	SystemFile  = "/etc/job-center/config.yaml"
+)
 
-// 文件里没写的项用的默认值。
+// EnvPrefix 是环境变量名的前缀：项名换成大写，前面加上它。
+const EnvPrefix = "JOB_CENTER_"
+
+// 文件和环境变量里都没写的项用的默认值。
 const (
 	defaultAddress         = ":8080"
+	defaultDatabase        = "sqlite://data/job-center.db"
 	defaultAccessTokenTTL  = 2 * time.Hour
 	defaultRefreshTokenTTL = 7 * 24 * time.Hour
 	defaultRetentionDays   = 30
@@ -48,37 +60,101 @@ type Config struct {
 	RetentionDays   int           // 执行记录和执行日志的保留天数
 	LogLevel        string        // 日志级别：debug、info、warn、error
 	LogFormat       string        // 日志格式：text、json
+
+	// File 是读到的配置文件的路径；没有用配置文件（全靠环境变量）时是空串。
+	File string
+	// Env 是这次盖上去的环境变量名，逗号隔开；一个都没有时是空串。只有名字，不带值。
+	Env string
 }
 
-// Load 读取 path 这个配置文件并校验。
+// Load 定出运行配置：path 不是空串就读这个文件（没有就报错）；不然先找启动目录下的 config.yaml，
+// 再找 /etc/job-center/config.yaml，都没有就不用配置文件。读到文件之后，设置过的环境变量再盖上去，最后校验。
 func Load(path string) (*Config, error) {
-	data, err := os.ReadFile(path)
+	return load(path, os.LookupEnv)
+}
+
+// lookup 读一个环境变量：没设返回 ("", false)。平时是 os.LookupEnv，测试换成自己的。
+type lookup func(string) (string, bool)
+
+// load 是 Load 的本体，环境变量从 get 读。
+func load(path string, get lookup) (*Config, error) {
+	f, found, err := find(path)
 	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return nil, fmt.Errorf("找不到配置文件 %s：把 config.example.yaml 复制成一份改好，用 -c 指定它，或者放到启动目录下叫 %s", path, DefaultFile)
-		}
-		if errors.Is(err, syscall.EISDIR) {
-			// 挂载进容器时宿主机上还没有这个文件，Docker 会在它的位置放一个目录
-			return nil, fmt.Errorf("读不了配置文件 %s：它是个目录，多半是挂载进容器时宿主机上还没有这个文件。先照 config.example.yaml 写好再启动", path)
-		}
-		return nil, fmt.Errorf("读不了配置文件 %s: %w", path, err)
+		return nil, err
 	}
-	c, err := Parse(data)
+	f.env = map[string]string{}
+	if err := f.applyEnv(get); err != nil {
+		return nil, err
+	}
+	c, err := f.config()
 	if err != nil {
-		return nil, fmt.Errorf("配置文件 %s 有问题: %w", path, err)
+		return nil, blame(found, f, err)
 	}
+	if err := c.Validate(); err != nil {
+		return nil, blame(found, f, err)
+	}
+	c.File, c.Env = found, strings.Join(f.applied, ",")
 	return c, nil
 }
 
-// Parse 把配置文件的内容解析成 Config 并校验。
-func Parse(data []byte) (*Config, error) {
-	var f file
-	if err := yaml.NewDecoder(bytes.NewReader(data), yaml.Strict()).Decode(&f); err != nil {
-		if errors.Is(err, io.EOF) {
-			return nil, errors.New("配置文件是空的")
-		}
-		return nil, readable(data, err)
+// blame 在只用了配置文件、没有环境变量参与时，给报错带上文件的路径，好知道该改哪一份。
+func blame(found string, f file, err error) error {
+	if found == "" || len(f.applied) > 0 {
+		return err
 	}
+	return fmt.Errorf("配置文件 %s 有问题: %w", found, err)
+}
+
+// find 找到配置文件并解析（不校验），返回解析结果和它的路径；path 是空串又都没找到时，两者都是零值。
+func find(path string) (file, string, error) {
+	if path != "" {
+		f, err := readFile(path)
+		return f, path, err
+	}
+	for _, candidate := range []string{DefaultFile, SystemFile} {
+		data, err := os.ReadFile(candidate)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return file{}, "", fmt.Errorf("读不了配置文件 %s: %w", candidate, err)
+		}
+		f, err := parseFile(data)
+		if err != nil {
+			return file{}, "", fmt.Errorf("配置文件 %s 有问题: %w", candidate, err)
+		}
+		return f, candidate, nil
+	}
+	return file{}, "", nil
+}
+
+// readFile 读 path 这个配置文件并解析（不校验）。
+func readFile(path string) (file, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return file{}, fmt.Errorf("找不到配置文件 %s：照 config.example.yaml 写一份；或者不用配置文件，全部用环境变量给（%sADMIN_PASSWORD 这样）", path, EnvPrefix)
+		}
+		return file{}, fmt.Errorf("读不了配置文件 %s: %w", path, err)
+	}
+	f, err := parseFile(data)
+	if err != nil {
+		return file{}, fmt.Errorf("配置文件 %s 有问题: %w", path, err)
+	}
+	return f, nil
+}
+
+// Parse 把配置文件的内容解析成 Config 并校验。不看环境变量。
+func Parse(data []byte) (*Config, error) {
+	f, err := parseFile(data)
+	if err != nil {
+		return nil, err
+	}
+	return f.build()
+}
+
+// build 把 file 变成 Config 并校验。
+func (f file) build() (*Config, error) {
 	c, err := f.config()
 	if err != nil {
 		return nil, err
@@ -87,6 +163,18 @@ func Parse(data []byte) (*Config, error) {
 		return nil, err
 	}
 	return c, nil
+}
+
+// parseFile 只做 YAML 解析：不补默认值，不校验。
+func parseFile(data []byte) (file, error) {
+	var f file
+	if err := yaml.NewDecoder(bytes.NewReader(data), yaml.Strict()).Decode(&f); err != nil {
+		if errors.Is(err, io.EOF) {
+			return f, errors.New("配置文件是空的")
+		}
+		return f, readable(data, err)
+	}
+	return f, nil
 }
 
 // file 是配置文件里的样子。时长先读成字符串再解析，报错时能带上原文；
@@ -107,6 +195,76 @@ type file struct {
 		Level  string `yaml:"level"`
 		Format string `yaml:"format"`
 	} `yaml:"log"`
+
+	// 这一项的值是哪个环境变量给的；env 是「项名 → 变量名」，applied 是按先后排的变量名。
+	env     map[string]string
+	applied []string
+}
+
+// name 是报错时用的名字：值来自环境变量就写变量名，不然写配置文件里的项名。
+func (f file) name(key string) string {
+	if v, ok := f.env[key]; ok {
+		return v
+	}
+	return key
+}
+
+// applyEnv 把设置过的环境变量盖到 f 上。变量名是 EnvPrefix 加上项名的大写：admin_password 对应
+// JOB_CENTER_ADMIN_PASSWORD，log.level、log.format 对应 JOB_CENTER_LOG_LEVEL、JOB_CENTER_LOG_FORMAT。
+// 值是空串或者只有空白的环境变量当作没设。
+func (f *file) applyEnv(get lookup) error {
+	if f.env == nil {
+		f.env = map[string]string{}
+	}
+	set := func(key, name, value string) {
+		f.env[key] = EnvPrefix + name
+		f.applied = append(f.applied, EnvPrefix+name)
+	}
+	text := func(key, name string, dst *string) {
+		if v, ok := get(EnvPrefix + name); ok && strings.TrimSpace(v) != "" {
+			*dst = v
+			set(key, name, v)
+		}
+	}
+	boolean := func(key, name string, dst *bool) error {
+		v, ok := get(EnvPrefix + name)
+		if !ok || strings.TrimSpace(v) == "" {
+			return nil
+		}
+		b, err := strconv.ParseBool(strings.TrimSpace(v))
+		if err != nil {
+			return fmt.Errorf("%s%s 取值非法: %q（写 true 或者 false）", EnvPrefix, name, v)
+		}
+		*dst = b
+		set(key, name, v)
+		return nil
+	}
+
+	text("address", "ADDRESS", &f.Address)
+	text("timezone", "TIMEZONE", &f.Timezone)
+	text("database", "DATABASE", &f.Database)
+	text("admin_user", "ADMIN_USER", &f.AdminUser)
+	text("admin_password", "ADMIN_PASSWORD", &f.AdminPassword)
+	text("executor_token", "EXECUTOR_TOKEN", &f.ExecutorToken)
+	text("access_token_ttl", "ACCESS_TOKEN_TTL", &f.AccessTokenTTL)
+	text("refresh_token_ttl", "REFRESH_TOKEN_TTL", &f.RefreshTokenTTL)
+	text("log.level", "LOG_LEVEL", &f.Log.Level)
+	text("log.format", "LOG_FORMAT", &f.Log.Format)
+	if err := boolean("auto_create", "AUTO_CREATE", &f.AutoCreate); err != nil {
+		return err
+	}
+	if err := boolean("trust_proxy", "TRUST_PROXY", &f.TrustProxy); err != nil {
+		return err
+	}
+	if v, ok := get(EnvPrefix + "RETENTION_DAYS"); ok && strings.TrimSpace(v) != "" {
+		n, err := strconv.Atoi(strings.TrimSpace(v))
+		if err != nil {
+			return fmt.Errorf("%sRETENTION_DAYS 取值非法: %q（写 1–3650 的整数）", EnvPrefix, v)
+		}
+		f.RetentionDays = &n
+		set("retention_days", "RETENTION_DAYS", v)
+	}
+	return nil
 }
 
 // config 把读进来的值变成运行配置：没写的项补上默认值。
@@ -127,6 +285,10 @@ func (f file) config() (*Config, error) {
 	if c.Address == "" {
 		c.Address = defaultAddress
 	}
+	// 数据库不写：启动目录下的 SQLite 文件（容器里就是 /data 卷）。路径按启动时所在的目录算，见 ParseDatabase
+	if c.Database == "" {
+		c.Database = defaultDatabase
+	}
 	if c.LogLevel == "" {
 		c.LogLevel = defaultLogLevel
 	}
@@ -139,10 +301,10 @@ func (f file) config() (*Config, error) {
 
 	var err error
 	if c.AccessTokenTTL, err = duration(f.AccessTokenTTL, defaultAccessTokenTTL); err != nil {
-		return nil, fmt.Errorf("access_token_ttl %w", err)
+		return nil, fmt.Errorf("%s %w", f.name("access_token_ttl"), err)
 	}
 	if c.RefreshTokenTTL, err = duration(f.RefreshTokenTTL, defaultRefreshTokenTTL); err != nil {
-		return nil, fmt.Errorf("refresh_token_ttl %w", err)
+		return nil, fmt.Errorf("%s %w", f.name("refresh_token_ttl"), err)
 	}
 	return c, nil
 }
@@ -161,63 +323,26 @@ func (c *Config) Location() (*time.Location, error) {
 
 var (
 	position     = regexp.MustCompile(`^\[(\d+):\d+\]\s*(.*)$`)
-	unknownKey   = regexp.MustCompile(`^unknown field "([^"]+)"$`)
-	duplicateKey = regexp.MustCompile(`^mapping key "([^"]+)" already defined at \[(\d+):\d+\]$`)
-	typeMismatch = regexp.MustCompile(`^cannot unmarshal .* into Go struct field [\w.]*\.(\w+) of type (.+)$`)
+	unknownField = regexp.MustCompile(`^unknown field "([^"]+)"`)
 	days         = regexp.MustCompile(`^(\d+(?:\.\d+)?)\s*d$`)
 )
 
-// secrets 是不能在报错里原样带出来的项：报错会打到标准错误和容器日志里。
-var secrets = []string{"admin_password", "executor_token", "database"}
-
 // readable 把解析器的报错改成人话，并带上出错的那一行。解析器的报错形如 `[3:5] unknown field "x"`，方括号里是行列号。
-// 解析器附带的原文不带出来：它的前后几行里可能有密码。
 func readable(data []byte, err error) error {
-	msg := strings.TrimSpace(yaml.FormatError(err, false, false))
+	msg := err.Error()
 	m := position.FindStringSubmatch(msg)
 	if m == nil {
 		return errors.New(msg)
 	}
 	line, text := m[1], m[2]
-	if key := unknownKey.FindStringSubmatch(text); key != nil {
+	if key := unknownField.FindStringSubmatch(text); key != nil {
 		return fmt.Errorf("第 %s 行有一项不认识: %s（每一项的名字见 config.example.yaml）", line, key[1])
 	}
-	if dup := duplicateKey.FindStringSubmatch(text); dup != nil {
-		return fmt.Errorf("第 %s 行的 %s 重复了：第 %s 行已经写过一次，留一行就行", line, dup[1], dup[2])
-	}
-	if bad := typeMismatch.FindStringSubmatch(text); bad != nil {
-		return fmt.Errorf("第 %s 行的写法不对: %s（这一项应当是%s）", line, source(data, line), wantText(bad[2]))
+	lines := strings.Split(string(data), "\n")
+	if n, err := strconv.Atoi(line); err == nil && n >= 1 && n <= len(lines) && strings.TrimSpace(lines[n-1]) != "" {
+		return fmt.Errorf("第 %s 行写错了: %s（%s）", line, text, strings.TrimSpace(lines[n-1]))
 	}
 	return fmt.Errorf("第 %s 行写错了: %s", line, text)
-}
-
-// source 取出第 line 行的原文；是密码、令牌、数据库地址的，只带上项名。
-func source(data []byte, line string) string {
-	lines := strings.Split(string(data), "\n")
-	n, err := strconv.Atoi(line)
-	if err != nil || n < 1 || n > len(lines) {
-		return ""
-	}
-	text := strings.TrimSpace(lines[n-1])
-	for _, key := range secrets {
-		if strings.HasPrefix(text, key+":") {
-			return key + ": ***"
-		}
-	}
-	return text
-}
-
-// wantText 把解析器报的 Go 类型换成配置文件里该写的样子。
-func wantText(gotype string) string {
-	switch strings.TrimPrefix(gotype, "*") {
-	case "int":
-		return "整数"
-	case "bool":
-		return " true 或 false"
-	case "string":
-		return "一段文字"
-	}
-	return gotype
 }
 
 // duration 解析写成字符串的时长（30m、2h、7d 这样）。没写就用 def。

@@ -1,5 +1,7 @@
 # job-center 的配置文件。复制成 config.yaml，放在 job-center 所在的目录（启动时用 -c 另指路径也行）。
 # 每一项的含义见 README 的「配置」。改了要重启进程才生效。
+# 每一项也都可以用环境变量给，环境变量优先：admin_password 对应 JOB_CENTER_ADMIN_PASSWORD，
+# log.level 对应 JOB_CENTER_LOG_LEVEL。只用环境变量、不要配置文件也行（Docker 里通常这么做）。
 # 值里有 : # { } [ ] " ' 这些符号时，整个值用双引号包起来。
 
 # ---------- 必填 ----------
@@ -8,10 +10,11 @@
 # 只给本机用时写 "127.0.0.1:8080"。在容器里保持 :8080，要换端口改宿主机上的端口映射。
 address: ":8080"
 
-# 数据库：用哪一种由开头的类型名决定，没有默认值。三种写法：
+# 数据库：用哪一种由开头的类型名决定。三种写法：
 #   sqlite:///data/job-center.db                          单文件，不用另装数据库。也可以写相对路径：sqlite://data/job-center.db
 #   mysql://root:password@db-host:3306/job_center?charset=utf8mb4
 #   postgres://job_center:secret@db-host:5432/job_center?sslmode=disable
+# 整项不写就是 sqlite://data/job-center.db：启动目录下 data 目录里的文件，容器里是 /data 卷。
 # 表结构在启动时自动建好、自动升级。换成另一种数据库时，旧数据不会自动迁过去。
 database: "sqlite:///data/job-center.db"
 
