@@ -88,7 +88,7 @@ docker run -d \
   ghcr.io/lookfukc/job-center:0.3.0
 ```
 
-要多给一项配置就多加一行 `-e`。比如换成 MySQL（要先建库，地址里的主机怎么写见[数据库](#数据库)）：
+要多给一项配置就多加一行 `-e`。不打算用默认的 SQLite 的话，可以通过 `JOB_CENTER_DATABASE` 配置 MySQL 或 PostgreSQL（要先建库，地址里的主机怎么写见[数据库](#数据库)），多加的就是这一行：
 
 ```sh
   -e JOB_CENTER_DATABASE='mysql://job_center:密码@host.docker.internal:3306/job_center?charset=utf8mb4' \
