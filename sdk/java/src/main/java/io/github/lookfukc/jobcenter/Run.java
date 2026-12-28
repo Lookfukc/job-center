@@ -222,7 +222,9 @@ final class Run {
             this.status = status;
             this.result = LogFormat.clip(result, MAX_RESULT_BYTES);
             this.error = LogFormat.clip(error, MAX_ERROR_BYTES);
-            finishedAt = LogFormat.now();
+            // 系统时钟偶尔会被校时往回拨。结束时间不早于开始时间，中心那边才算不出负的耗时。
+            long now = System.currentTimeMillis();
+            finishedAt = now < ctx.startedEpochMillis ? startedAt : LogFormat.now();
             finishedNanos = System.nanoTime();
             logsClosed = true;
             return true;
