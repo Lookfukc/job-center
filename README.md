@@ -77,7 +77,7 @@
 ### 用 docker run
 
 ```sh
-docker pull ghcr.io/lookfukc/job-center:0.3.0
+docker pull ghcr.io/lookfukc/job-center:0.3.1
 
 docker run -d \
   --name job-center \
@@ -85,7 +85,7 @@ docker run -d \
   -p 8080:8080 \
   -e JOB_CENTER_EXECUTOR_TOKEN='<至少 16 位的令牌>' \
   -v job-center-data:/data \
-  ghcr.io/lookfukc/job-center:0.3.0
+  ghcr.io/lookfukc/job-center:0.3.1
 ```
 
 要多给一项配置就多加一行 `-e`。不打算用默认的 SQLite 的话，可以通过 `JOB_CENTER_DATABASE` 配置 MySQL 或 PostgreSQL（要先建库，地址里的主机怎么写见[数据库](#数据库)），多加的就是这一行：
@@ -101,7 +101,7 @@ docker run -d \
 ```yaml
 services:
   job-center:
-    image: ghcr.io/lookfukc/job-center:0.3.0
+    image: ghcr.io/lookfukc/job-center:0.3.1
     container_name: job-center
     restart: unless-stopped
     ports:
@@ -184,7 +184,7 @@ docker volume rm job-center-data        # 连数据一起删，所有记录清�
 到 [Releases](https://github.com/Lookfukc/job-center/releases) 下载对应平台的压缩包，解开后只有一个可执行文件，里面已经带着控制台页面：
 
 ```sh
-tar xzf job-center_0.3.0_linux_amd64.tar.gz
+tar xzf job-center_0.3.1_linux_amd64.tar.gz
 JOB_CENTER_EXECUTOR_TOKEN='<至少 16 位的令牌>' ./job-center
 ```
 
@@ -206,8 +206,8 @@ JOB_CENTER_EXECUTOR_TOKEN='<至少 16 位的令牌>' ./job-center
 `ghcr.io` 访问不了时，在能访问的机器上拉取后搬过来：
 
 ```sh
-docker pull ghcr.io/lookfukc/job-center:0.3.0
-docker save ghcr.io/lookfukc/job-center:0.3.0 | gzip > job-center.tar.gz
+docker pull ghcr.io/lookfukc/job-center:0.3.1
+docker save ghcr.io/lookfukc/job-center:0.3.1 | gzip > job-center.tar.gz
 # 拷到服务器上之后
 docker load < job-center.tar.gz
 ```
@@ -361,7 +361,7 @@ Windows、macOS 上的 Docker Desktop 自带 `host.docker.internal` 这个名字
 ```yaml
 services:
   job-center:
-    image: ghcr.io/lookfukc/job-center:0.3.0
+    image: ghcr.io/lookfukc/job-center:0.3.1
     environment:
       JOB_CENTER_EXECUTOR_TOKEN: "<至少 16 位的令牌>"
       JOB_CENTER_DATABASE: "mysql://job_center:密码@mysql:3306/job_center?charset=utf8mb4"

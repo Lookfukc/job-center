@@ -39,7 +39,7 @@ import (
 	"github.com/Lookfukc/job-center/internal/store"
 )
 
-var version = "0.3.0"
+var version = "0.3.1"
 
 // usage 是命令行的用法，-h 和参数写错时打印。
 const usage = `用法：
