@@ -12,6 +12,7 @@ address: ":8080"
 # 数据库地址。不写是 sqlite://data/job-center.db（启动目录下的 SQLite 文件，容器里是 /data 卷）。换别的数据库：
 #   mysql://用户:密码@主机:3306/库名?charset=utf8mb4
 #   postgres://用户:密码@主机:5432/库名?sslmode=disable
+# 主机怎么写（数据库装在本机、在另一个容器里各写什么）、要先建库和账号，见 README 的「数据库」一节
 database: "sqlite:///data/job-center.db"
 
 # 管理员账号 admin / admin。库里一个管理员都没有时（第一次启动），用它创建第一个管理员。

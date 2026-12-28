@@ -57,7 +57,7 @@
 | 要给的 | 怎么给 |
 | --- | --- |
 | 端口 | 把容器的 `8080` 映射出来。控制台页面、管理接口、执行器接入接口都在这一个端口上，业务程序也要能访问到它 |
-| 数据目录 | 挂一个卷到 `/data`。任务档案、执行记录、日志、管理员账号都在里面，换版本、重建容器不会丢 |
+| 数据目录 | 挂一个卷到 `/data`。任务档案、执行记录、日志、管理员账号都在里面，换版本、重建容器不会丢。换成 MySQL、PostgreSQL 之后这些都在那个库里，这个卷里就没什么东西了 |
 | 配置项 | 用环境变量给（`docker run` 的 `-e`，或者 compose 的 `environment`）。**只有执行器接入令牌是必填的**，其余不写就用默认值 |
 
 机器上装好 Docker 就行。
@@ -88,10 +88,10 @@ docker run -d \
   ghcr.io/lookfukc/job-center:0.3.0
 ```
 
-要多给一项配置就多加一行 `-e`，比如换成 MySQL：
+要多给一项配置就多加一行 `-e`。比如换成 MySQL（要先建库，地址里的主机怎么写见[数据库](#数据库)）：
 
 ```sh
-  -e JOB_CENTER_DATABASE='mysql://用户:密码@主机:3306/job_center?charset=utf8mb4' \
+  -e JOB_CENTER_DATABASE='mysql://job_center:密码@host.docker.internal:3306/job_center?charset=utf8mb4' \
 ```
 
 ### 写进自己的 compose 文件
@@ -110,7 +110,8 @@ services:
       JOB_CENTER_EXECUTOR_TOKEN: "<至少 16 位的令牌>"
       # 下面两项可选，不写用默认值
       # JOB_CENTER_ADMIN_PASSWORD: "<自己的密码>"
-      # JOB_CENTER_DATABASE: "mysql://用户:密码@主机:3306/job_center?charset=utf8mb4"
+      # 用 MySQL、PostgreSQL 时写数据库地址。主机写数据库的服务名或容器名，见「数据库」一节
+      # JOB_CENTER_DATABASE: "mysql://job_center:密码@mysql:3306/job_center?charset=utf8mb4"
     volumes:
       - job-center-data:/data
 
@@ -302,7 +303,9 @@ docker load < job-center.tar.gz
 
 ### 数据库
 
-`database`（`JOB_CENTER_DATABASE`）的写法：
+不写 `database`（`JOB_CENTER_DATABASE`）就是 SQLite，文件在数据卷里，不用准备任何东西。要换成 MySQL 或 PostgreSQL，做两件事：先把地址写对，再建一个库和账号。
+
+#### 地址怎么写
 
 ```text
 sqlite:///data/job-center.db                                   SQLite，默认值。也可以写相对路径：sqlite://data/job-center.db
@@ -310,9 +313,134 @@ mysql://用户:密码@主机:3306/job_center?charset=utf8mb4          MySQL，�
 postgres://用户:密码@主机:5432/job_center?sslmode=disable        PostgreSQL
 ```
 
-- 用 MySQL、PostgreSQL 时要先建好库（比如 `job_center`），表由中心自己建、自己升级，账号要有建表权限。
-- 换数据库地址就是换了一个空的库，原来库里的数据不会跟过去。
+地址分四段：`类型://用户:密码@主机:端口/库名`，后面可以带参数。
+
 - 密码里有 `@`、`:`、`/` 这些字符不用转义，按字面写。
+- MySQL 建议带上 `charset=utf8mb4`。`parseTime`、`loc` 不用带，时间在库里存的是整数。
+- PostgreSQL 的 `sslmode=disable` 表示不加密连接。数据库要求加密连接时，换成 `sslmode=require`。
+- 换数据库地址就是换到一个空的库，原来库里的数据不会跟过去。
+
+#### 主机写什么
+
+中心跑在容器里，主机要是**容器里连得到**的地址。容器里的 `localhost`、`127.0.0.1` 指的是容器自己，连不到装着 Docker 的那台机器上的数据库。
+
+| 数据库在哪 | 主机写什么 |
+| --- | --- |
+| 装在运行 Docker 的那台机器上，没有放在容器里 | `host.docker.internal` |
+| 是一个容器，和中心在同一个 Docker 网络里 | 那个容器的名字。同一个 compose 文件里的服务默认就在同一个网络里，写服务名，比如 `mysql` |
+| 是一个容器，但不在中心的网络里 | 先把它接进中心的网络，再按上一行写 |
+| 在另一台机器上 | 那台机器的 IP 或域名 |
+| 想和中心放在同一个容器里 | 不行，镜像里只有中心这一个程序 |
+
+端口一律写数据库**容器里的**端口（MySQL `3306`，PostgreSQL `5432`），不是映射到机器上的那个。
+
+**装在本机上，没放在容器里**
+
+下面两行是两种数据库各自的写法，按用的那个写一行：
+
+```sh
+  -e JOB_CENTER_DATABASE='mysql://job_center:密码@host.docker.internal:3306/job_center?charset=utf8mb4' \
+  -e JOB_CENTER_DATABASE='postgres://job_center:密码@host.docker.internal:5432/job_center?sslmode=disable' \
+```
+
+Windows、macOS 上的 Docker Desktop 自带 `host.docker.internal` 这个名字。Linux 上没有，`docker run` 时要多加一行（Docker 20.10 及以上）：
+
+```sh
+  --add-host=host.docker.internal:host-gateway \
+```
+
+数据库那边也要允许从别的地址连进来，因为它看到的来源是 Docker 网段的地址，不是本机：
+
+- MySQL：账号允许的来源写 `%`（下面建账号的语句就是这样）。MySQL 只监听 `127.0.0.1` 时，把配置里的 `bind-address` 改成 `0.0.0.0` 再重启。
+- PostgreSQL：`listen_addresses` 设成 `*`，`pg_hba.conf` 里加一行 `host all all 0.0.0.0/0 scram-sha-256`。这表示哪个地址都能连，但要密码；只想让内网连，就把 `0.0.0.0/0` 换成内网网段。旧版本的 PostgreSQL 把 `scram-sha-256` 换成 `md5`。
+
+**是同一个 compose 文件里的一个服务**
+
+同一个 compose 文件里的服务互相用服务名访问。加上数据库那一段，中心的地址里主机写 `mysql`：
+
+```yaml
+services:
+  job-center:
+    image: ghcr.io/lookfukc/job-center:0.3.0
+    environment:
+      JOB_CENTER_EXECUTOR_TOKEN: "<至少 16 位的令牌>"
+      JOB_CENTER_DATABASE: "mysql://job_center:密码@mysql:3306/job_center?charset=utf8mb4"
+    # 端口、数据卷照上面「写进自己的 compose 文件」那一段写
+
+  mysql:
+    image: mysql:8.0
+    # 让 MySQL 自己建的那个库是 utf8mb4 的
+    command: --character-set-server=utf8mb4 --collation-server=utf8mb4_unicode_ci
+    environment:
+      MYSQL_DATABASE: job_center
+      MYSQL_USER: job_center
+      MYSQL_PASSWORD: "<密码>"
+      MYSQL_ROOT_PASSWORD: "<root 密码>"
+    volumes:
+      - mysql-data:/var/lib/mysql
+
+volumes:
+  mysql-data:
+```
+
+MySQL 的官方镜像会按这几个环境变量把库和账号建好，这一种情况不用再执行 SQL。用 PostgreSQL 的话，把 `mysql` 这一段换成下面这样，中心的地址相应写成 `postgres://job_center:密码@postgres:5432/job_center?sslmode=disable`：
+
+```yaml
+  postgres:
+    image: postgres:17
+    environment:
+      POSTGRES_DB: job_center
+      POSTGRES_USER: job_center
+      POSTGRES_PASSWORD: "<密码>"
+    volumes:
+      - postgres-data:/var/lib/postgres/data
+```
+
+**是一个已经存在的容器，但不在中心的网络里**
+
+先看数据库容器在哪个网络，启动中心时把中心放进同一个网络。中心已经在跑的话，带着新的数据库地址重建一次：
+
+```sh
+docker inspect <数据库容器> --format '{{range $k, $v := .NetworkSettings.Networks}}{{$k}}{{"\n"}}{{end}}'
+
+docker run ... --network <上面查到的网络> \
+  -e JOB_CENTER_DATABASE='mysql://用户:密码@<数据库容器名>:3306/job_center?charset=utf8mb4' \
+  ...
+```
+
+#### 先建库和账号
+
+表不用建：中心启动时自己建表，升级版本时自己改表结构，一共八张（`admins`、`sessions`、`instances`、`app_settings`、`jobs`、`job_runs`、`run_logs`、`locks`）。要做的只是建一个空库，再给一个能建表的账号。上面 compose 那一种，数据库镜像已经代劳了；别的情况在数据库里执行下面的 SQL。
+
+MySQL：
+
+```sql
+CREATE DATABASE job_center CHARACTER SET utf8mb4;
+CREATE USER 'job_center'@'%' IDENTIFIED BY '你的密码';
+GRANT ALL PRIVILEGES ON job_center.* TO 'job_center'@'%';
+```
+
+- `CHARACTER SET utf8mb4` 不能省。任务名称、日志里有中文和表情，别的字符集存不下。MySQL 5.7 的默认字符集是 latin1，不写它，建出来的库就是 latin1 的。
+- `'%'` 表示哪个地址都能用它连。中心在容器里，它连过去用的是容器的地址，写成 `localhost` 就连不上。
+- 最后一句给的权限正好是中心要用的全部：建表、改表、删表、读写。
+
+PostgreSQL：
+
+```sql
+CREATE USER job_center WITH PASSWORD '你的密码';
+CREATE DATABASE job_center OWNER job_center;
+```
+
+账号是这个库的 owner，建表、改表、读写的权限就都有了。库的编码要是 `UTF8`，PostgreSQL 的官方镜像和常见的安装包默认都是。
+
+#### 支持的版本
+
+| 数据库 | 版本 |
+| --- | --- |
+| MySQL | 5.7 及以上 |
+| PostgreSQL | 13 及以上 |
+
+MySQL 5.6 及以下不能用：有一张表的唯一索引在 utf8mb4 下超过了它们的长度上限，建表会失败。
 
 ## 接入业务程序
 
