@@ -6,7 +6,7 @@
 
   <groupId>io.github.lookfukc</groupId>
   <artifactId>job-center-spring-boot-starter</artifactId>
-  <version>0.1.0</version>
+  <version>0.2.0</version>
   <packaging>jar</packaging>
 
   <name>job-center-spring-boot-starter</name>
@@ -30,10 +30,10 @@
   </developers>
 
   <scm>
-    <url>https://github.com/Lookfukc/job-center/tree/sdk/java/v0.1.0/sdk/java</url>
+    <url>https://github.com/Lookfukc/job-center/tree/sdk/java/v0.2.0/sdk/java</url>
     <connection>scm:git:https://github.com/Lookfukc/job-center.git</connection>
     <developerConnection>scm:git:ssh://git@github.com/Lookfukc/job-center.git</developerConnection>
-    <tag>sdk/java/v0.1.0</tag>
+    <tag>sdk/java/v0.2.0</tag>
   </scm>
 
   <!-- 发布到 Maven Central。凭据取 settings.xml 里 id 为 central 的 server。 -->
