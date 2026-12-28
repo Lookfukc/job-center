@@ -15,7 +15,7 @@ import (
 // resetDefault 把默认执行器和先记下来的任务清空，让每个用例都从「还没建」开始。
 func resetDefault() {
 	defaultMu.Lock()
-	defaultExe, defaultErr, pending, pendingSet = nil, nil, nil, nil
+	defaultExe, defaultErr, defaultCfg, pending, pendingSet = nil, nil, nil, nil, nil
 	defaultMu.Unlock()
 }
 

@@ -61,7 +61,11 @@ func TestSDKAgainstCenter(t *testing.T) {
 		Name:    "inst-1",
 		Version: "e2e",
 		Address: "127.0.0.1:0", // 中心也在本机，不走网卡
-		Logger:  testLogger(t),
+		// 这个应用在中心那边的设置：随心跳报上去
+		AutoCreate:    true,
+		Timezone:      "Asia/Shanghai",
+		RetentionDays: 7,
+		Logger:        testLogger(t),
 	})
 	if err != nil {
 		t.Fatalf("新建执行器: %v", err)
@@ -115,7 +119,7 @@ func TestSDKAgainstCenter(t *testing.T) {
 		}
 	})
 
-	// 执行器报第一次心跳时任务清单跟着上去，中心开了自动建档。
+	// 执行器报第一次心跳时任务清单跟着上去，这个应用开了自动建档，中心就给它们建了档。
 	var jobs map[string]any
 	deadline := time.Now().Add(15 * time.Second)
 	for {
@@ -132,6 +136,22 @@ func TestSDKAgainstCenter(t *testing.T) {
 		t.Errorf("中心记下的定时表达式是 %v，想要 */5 * * * * *", cron)
 	}
 	jobParam, _ := obj(jobs["hello"])["param"].(string)
+
+	// 心跳带上去的应用设置，中心记在了这个应用名下。
+	var app map[string]any
+	for _, row := range list(a.call(t, http.MethodGet, "/api/v1/apps", nil)) {
+		if obj(row)["app"] == appName {
+			app = obj(row)
+		}
+	}
+	if app == nil {
+		t.Fatal("应用一览里没有这个应用")
+	}
+	for key, want := range map[string]any{"autoCreate": true, "timezone": "Asia/Shanghai", "retentionDays": float64(7)} {
+		if app[key] != want {
+			t.Errorf("应用的 %s 是 %v，想要 %v", key, app[key], want)
+		}
+	}
 
 	// 中心看到的执行器实例。
 	instances := list(a.call(t, http.MethodGet, "/api/v1/instances?app="+appName, nil))
@@ -273,10 +293,10 @@ func startCenter(t *testing.T) *center {
 	}
 
 	addr := freeAddr(t)
-	// 给中心写一份临时的配置文件
+	// 给中心写一份临时的配置文件：自动建档、时区这些是跟着应用走的，在下面执行器的配置里给
 	configFile := filepath.Join(tmp, "config.yaml")
 	conf := fmt.Sprintf(
-		"address: %q\ndatabase: %q\nadmin_user: %q\nadmin_password: %q\nexecutor_token: %q\nauto_create: true\nlog:\n  level: debug\n",
+		"address: %q\ndatabase: %q\nadmin_user: %q\nadmin_password: %q\nexecutor_token: %q\n",
 		addr, "sqlite://"+filepath.ToSlash(filepath.Join(tmp, "data", "job-center.db")), adminUser, adminPassword, executorToken)
 	if err := os.WriteFile(configFile, []byte(conf), 0o600); err != nil {
 		t.Fatalf("写调度中心的配置文件: %v", err)

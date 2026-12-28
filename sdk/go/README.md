@@ -41,7 +41,7 @@ func init() {
 }
 ```
 
-中心地址、应用名、令牌从环境变量读（见[配置](#配置)）。执行器在 `Run` 第一次运行时才建，在那之前登记的任务到时一并登记上。
+中心地址、应用名、令牌写在程序自己的配置文件里（`job-center` 这一段，YAML、TOML 都行），或者用环境变量给（见[配置](#配置)）。执行器在 `Run` 第一次运行时才建，在那之前登记的任务到时一并登记上。
 重名、设置不合法在 `MustRegister` 那一行就 panic，不用等到启动。
 
 包级函数一共这几个：
@@ -49,6 +49,7 @@ func init() {
 | 函数 | 说明 |
 | --- | --- |
 | `MustRegister(job)`、`Register(job)` | 登记任务。`Register` 返回 error，`MustRegister` 出错直接 panic |
+| `Configure(section)` | 用程序配置文件里 `job-center` 那一段配置默认执行器。放在 `main` 的开头，见[配置](#配置) |
 | `Run()` | 启动，一直跑到程序退出。自己听 Ctrl+C、SIGTERM |
 | `Start(ctx)` | 启动，ctx 结束它就退出。传程序的主上下文 |
 | `Attach(ctx)` | 启动但不监听端口，接口用 `HTTPHandler()` 挂到程序已有的 HTTP 服务上 |
@@ -89,6 +90,107 @@ go func() { _ = jobcenter.Attach(ctx) }()
 
 ## 配置
 
+三种给法，选一种就行（都给了的地方环境变量优先）：
+
+| 给法 | 适合 |
+| --- | --- |
+| 配置文件：程序自己的配置文件里写一段 `job-center`，`main` 里交给 `Configure` | 配置本来就在文件里的程序。YAML、TOML、JSON 都行 |
+| 环境变量：`JOB_CENTER_SERVER` 这些 | 容器里跑、CI 里跑、临时试一下 |
+| 代码：自己填 `jobcenter.Config`，交给 `New` | 测试里换掉中心地址，或者配置放在配置中心这类地方 |
+
+### 写在配置文件里
+
+程序用自己的配置库读文件，SDK 不读文件，也不带任何配置库的依赖。读进来之后，把 `job-center` 那一段（一个「键 → 值」的表，也就是 `map[string]any`）交给 `jobcenter.Configure`：
+
+```yaml
+# config.yaml
+job-center:
+  server: http://job-center:8080
+  app: orders
+  token: 执行器接入令牌
+```
+
+```go
+package main
+
+import (
+	"log"
+	"os"
+
+	"gopkg.in/yaml.v3"
+
+	jobcenter "github.com/Lookfukc/job-center/sdk/go"
+)
+
+func main() {
+	var file struct {
+		JobCenter map[string]any `yaml:"job-center"`
+	}
+	data, err := os.ReadFile("config.yaml")
+	if err != nil {
+		log.Fatal(err)
+	}
+	if err := yaml.Unmarshal(data, &file); err != nil {
+		log.Fatal(err)
+	}
+	if err := jobcenter.Configure(file.JobCenter); err != nil {
+		log.Fatal(err) // 缺项、有不认识的键、值的类型不对，都在这一行报出来
+	}
+
+	log.Fatal(jobcenter.Run())
+}
+```
+
+TOML 是同一个样子，只是解析库和 tag 不同：
+
+```toml
+# config.toml
+[job-center]
+server = "http://job-center:8080"
+app    = "orders"
+token  = "执行器接入令牌"
+```
+
+```go
+var file struct {
+	JobCenter map[string]any `toml:"job-center"`
+}
+toml.Unmarshal(data, &file) // github.com/BurntSushi/toml、github.com/pelletier/go-toml/v2 都可以
+
+jobcenter.Configure(file.JobCenter)
+```
+
+用 viper 的话，`jobcenter.Configure(viper.Sub("job-center").AllSettings())`。
+
+- `Configure` 放在 `main` 的开头，在 `Run`、`Start`、`Attach`、`HTTPHandler` 之前调用；默认执行器建好之后再调不起作用，会返回错误。
+- 登记任务不用等配置：`Register`、`MustRegister` 可以放在 `init` 里。
+- 键名里大小写、连字符、下划线随便写：`instance-name`、`instance_name`、`instanceName` 是同一项。
+- 用 `New` 自己建执行器的写法：`cfg, err := jobcenter.ConfigFromMap(file.JobCenter)`，再 `jobcenter.New(cfg)`。
+
+可用的键，和 [Spring Boot Starter](../java/README.md) 的配置项一致：
+
+| 键 | 说明 |
+| --- | --- |
+| `server` | 调度中心地址，如 `http://job-center:8080`。**必填** |
+| `app` | 应用名。同一个程序的几个实例用同一个名字。**必填** |
+| `token` | 执行器接入令牌，和中心的 `executor_token` 是同一个值，至少 16 位。**必填** |
+| `address` | 监听地址，默认 `:9700` |
+| `port`、`bind` | 监听地址的另一种写法：`port` 是端口（默认 9700，写 `0` 表示随便挑一个空闲的），`bind` 是只监听哪块网卡（默认全部）。和 `address` 只能写一种 |
+| `advertise` | 中心回调本程序用的 host:port，默认按监听地址推断（见下面） |
+| `instance-name` | 实例名，只用来显示。默认主机名 |
+| `version` | 程序版本，只用来显示 |
+| `shutdown-timeout` | 退出时最多等正在跑的任务多久。默认 10 秒；写成 `500ms`、`1m30s`、`2h`，只写数字按秒算 |
+| `enabled` | 默认 `true`。写 `false` 时执行器不启动：不连中心、不监听端口，登记的任务不生效；`Run`、`Start` 照样等到程序退出再返回。本地开发、测试不想连中心时用 |
+| `auto-create` | 执行器上报了、中心里还没有档案的任务自动建档。默认 `false`：在页面上逐个点「创建」 |
+| `timezone` | 这个程序的定时表达式按哪个时区算，如 `Asia/Shanghai`。默认 UTC |
+| `retention-days` | 中心给这个程序的执行记录和日志留多少天，默认 30，1–3650；写 `-1` 一直留着 |
+| `log-level` | 任务执行时的日志报哪些级别到中心：`debug`、`info`、`warn`、`error` 及更严重的。默认 `info`。也可以分一层写：`log: { level: debug }` |
+
+最后四项是这个程序在调度中心那边的设置，随心跳报给中心，在中心的「执行器」页上看得到。
+同一个程序的几个实例要写成一样的值：中心按最后收到的那次心跳算。
+
+### 用环境变量
+
 `ConfigFromEnv()` 读这些环境变量；也可以自己填 `Config`，两者一一对应：
 
 | `Config` | 环境变量 | 说明 |
@@ -102,6 +204,12 @@ go func() { _ = jobcenter.Attach(ctx) }()
 | `Version` | `JOB_CENTER_APP_VERSION` | 程序版本，只用来显示 |
 | `ShutdownTimeout` | — | 退出时最多等正在跑的任务多久。默认 10 秒 |
 | `Logger` | — | SDK 自己的日志器。默认 `slog.Default()` |
+| `AutoCreate` | `JOB_CENTER_AUTO_CREATE` | 执行器上报了、中心里还没有档案的任务自动建档。默认 `false` |
+| `Timezone` | `JOB_CENTER_TIMEZONE` | 这个程序的定时表达式按哪个时区算。默认 UTC |
+| `RetentionDays` | `JOB_CENTER_RETENTION_DAYS` | 中心给这个程序的执行记录和日志留多少天。默认 30；`-1` 一直留着 |
+| `LogLevel` | `JOB_CENTER_LOG_LEVEL` | 任务执行时的日志报哪些级别到中心。默认 `info` |
+
+后四项和配置文件里的 `auto-create`、`timezone`、`retention-days`、`log-level` 是同一批设置，含义见上面的表。
 
 ### 报给中心的地址
 
@@ -112,7 +220,7 @@ go func() { _ = jobcenter.Attach(ctx) }()
 - 端口写 `0`：监听之后换成实际的端口。
 
 容器里、或者机器上有好几块网卡时推断可能不对：表现是中心的「执行器」页面上实例在线，任务下发后却一直没结果。
-这时把 `JOB_CENTER_EXECUTOR_ADVERTISE` 明确写成中心看得见的地址（容器映射到宿主机的地址，或者 `host.docker.internal:端口`）。
+这时把 `advertise`（配置文件）或者 `JOB_CENTER_EXECUTOR_ADVERTISE`（环境变量）明确写成中心看得见的地址（容器映射到宿主机的地址，或者 `host.docker.internal:端口`）。
 
 ## 任务
 

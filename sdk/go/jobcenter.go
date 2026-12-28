@@ -35,8 +35,10 @@ import (
 	"net"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"time"
+	_ "time/tzdata" // 把时区数据库编进程序：镜像里没有 /usr/share/zoneinfo 时，配置里的 timezone 照样认得
 	"unicode"
 )
 
@@ -46,7 +48,7 @@ const DefaultAddress = ":9700"
 // TokenHeader 是执行器接入令牌所在的请求头，中心发给执行器、执行器发给中心都是它。
 const TokenHeader = "X-Job-Center-Token"
 
-// ConfigFromEnv 读的环境变量。
+// ConfigFromEnv 读的环境变量。前三项必填，其余不写用默认值。
 const (
 	EnvServer    = "JOB_CENTER_SERVER"             // 调度中心地址，必填
 	EnvApp       = "JOB_CENTER_APP"                // 应用名，必填
@@ -55,12 +57,20 @@ const (
 	EnvAdvertise = "JOB_CENTER_EXECUTOR_ADVERTISE" // 中心回调本执行器用的 host:port，默认按监听地址推断
 	EnvName      = "JOB_CENTER_INSTANCE_NAME"      // 实例名，默认主机名
 	EnvVersion   = "JOB_CENTER_APP_VERSION"        // 业务程序的版本，只用来显示
+
+	// 下面四项是这个应用在中心那边的设置，随每次心跳报上去。同一个应用的几个实例要写成一样的值：
+	// 中心按最后收到的那一次心跳算。
+	EnvAutoCreate    = "JOB_CENTER_AUTO_CREATE"    // 上报的任务自动建档，默认 false
+	EnvTimezone      = "JOB_CENTER_TIMEZONE"       // 这个应用的定时表达式按哪个时区算，默认 UTC
+	EnvRetentionDays = "JOB_CENTER_RETENTION_DAYS" // 中心给这个应用的执行记录留多少天，默认 30；-1 一直留着
+	EnvLogLevel      = "JOB_CENTER_LOG_LEVEL"      // 任务执行时的日志报哪些级别到中心：debug、info、warn、error，默认 info
 )
 
 // 默认值。
 const (
 	defaultHeartbeat    = 30 * time.Second // 中心没说多久报一次心跳时用
 	defaultShutdownWait = 10 * time.Second // 退出时最多等正在跑的任务多久
+	defaultRetention    = 30               // 没写时中心的执行记录留多少天
 )
 
 // retryHeartbeat 是报心跳失败后隔多久再试。测试会把它调短。
@@ -81,15 +91,39 @@ type Config struct {
 	//（原因写明是执行器关闭），中心会按任务的重试设置处理。默认 10 秒。
 	ShutdownTimeout time.Duration
 
+	// 下面四项是这个应用在调度中心那边的设置，随每次心跳报给中心，在中心的页面上也看得到、改得了。
+	// 同一个应用的几个实例要写成一样的值：中心按最后收到的那一次心跳算。
+
+	// AutoCreate：执行器上报了、而中心里还没有档案的任务，由中心自动建档。没开时要在页面上逐个点「创建」
+	AutoCreate bool
+	// Timezone：这个应用的定时表达式按哪个时区算（Asia/Shanghai 这样的时区名）。空表示 UTC
+	Timezone string
+	// RetentionDays：中心给这个应用的执行记录和日志留多少天，到期自动清掉。0 用默认的 30 天，-1 一直留着
+	RetentionDays int
+	// LogLevel：任务执行过程中的日志报哪些级别到中心：debug、info、warn、error 及更严重的。空表示 info
+	LogLevel string
+
+	// Disabled 关掉执行器，对应配置里的 enabled: false：不连中心、不监听端口，登记的任务不生效。
+	// New 对这样的配置返回错误；包级的 Run、Start、Attach 照样等到程序退出再返回。
+	Disabled bool
+
 	Logger *slog.Logger // SDK 自己的日志；空则用 slog.Default()
+
+	// 环境变量里的布尔、数字写错时先记下原文，New 的时候连变量名一起报出来
+	rawAutoCreate    string
+	rawRetentionDays string
+	rawLogLevel      string
+	minLevel         slog.Level // LogLevel 对应的 slog 级别，New 的时候算出来
 }
 
 // ConfigFromEnv 从环境变量读配置，没设的项留空（交给 New 填默认值）。
 //
 //	cfg := jobcenter.ConfigFromEnv()
 //	exe, err := jobcenter.New(cfg)
+//
+// 配置写在程序自己的配置文件里时，用 ConfigFromMap 从那一段里取；两样都给了的地方，环境变量优先。
 func ConfigFromEnv() Config {
-	return Config{
+	c := Config{
 		Center:    strings.TrimSpace(os.Getenv(EnvServer)),
 		App:       strings.TrimSpace(os.Getenv(EnvApp)),
 		Token:     strings.TrimSpace(os.Getenv(EnvToken)),
@@ -98,6 +132,46 @@ func ConfigFromEnv() Config {
 		Name:      strings.TrimSpace(os.Getenv(EnvName)),
 		Version:   strings.TrimSpace(os.Getenv(EnvVersion)),
 	}
+	if v, ok := envValue(EnvAutoCreate); ok {
+		if b, err := strconv.ParseBool(v); err == nil {
+			c.AutoCreate = b
+		} else {
+			c.rawAutoCreate = v
+		}
+	}
+	if v, ok := envValue(EnvTimezone); ok {
+		c.Timezone = v
+	}
+	if v, ok := envValue(EnvRetentionDays); ok {
+		if n, err := strconv.Atoi(v); err == nil {
+			c.RetentionDays = n
+		} else {
+			c.rawRetentionDays = v
+		}
+	}
+	if v, ok := envValue(EnvLogLevel); ok {
+		if validLogLevel(strings.ToLower(v)) {
+			c.LogLevel = v
+		} else {
+			c.rawLogLevel = v
+		}
+	}
+	return c
+}
+
+// envValue 读一个环境变量：没设、或者只有空白，都当作没设。
+func envValue(name string) (string, bool) {
+	v := strings.TrimSpace(os.Getenv(name))
+	return v, v != ""
+}
+
+// validLogLevel 说明 s 是不是认识的日志级别（要先用小写）。
+func validLogLevel(s string) bool {
+	switch s {
+	case "debug", "info", "warn", "error":
+		return true
+	}
+	return false
 }
 
 // normalize 填默认值并检查各项合不合法。
@@ -122,6 +196,43 @@ func (c *Config) normalize() error {
 	}
 	if strings.ContainsFunc(c.Token, unicode.IsSpace) {
 		return errors.New("执行器接入令牌不能包含空白字符")
+	}
+
+	// 环境变量里的布尔、数字写错了：连变量名一起报
+	if c.rawAutoCreate != "" {
+		return fmt.Errorf("%s 取值非法: %q（写 true 或者 false）", EnvAutoCreate, c.rawAutoCreate)
+	}
+	if c.rawRetentionDays != "" {
+		return fmt.Errorf("%s 取值非法: %q（写 1–3650 的天数，-1 表示一直留着）", EnvRetentionDays, c.rawRetentionDays)
+	}
+	if c.rawLogLevel != "" {
+		return fmt.Errorf("%s 取值非法: %q（可选 debug、info、warn、error）", EnvLogLevel, c.rawLogLevel)
+	}
+	c.Timezone = strings.TrimSpace(c.Timezone)
+	if c.Timezone != "" {
+		if _, err := time.LoadLocation(c.Timezone); err != nil {
+			return fmt.Errorf("时区 %q 不认识（写成 Asia/Shanghai 这样的时区名）", c.Timezone)
+		}
+	}
+	if c.RetentionDays == 0 {
+		c.RetentionDays = defaultRetention
+	}
+	if c.RetentionDays < -1 || c.RetentionDays > 3650 {
+		return fmt.Errorf("Config.RetentionDays 只能是 -1（一直留着）或者 1–3650，现在是 %d", c.RetentionDays)
+	}
+	switch c.LogLevel = strings.ToLower(strings.TrimSpace(c.LogLevel)); c.LogLevel {
+	case "":
+		c.LogLevel, c.minLevel = "info", slog.LevelInfo
+	case "debug":
+		c.minLevel = slog.LevelDebug
+	case "info":
+		c.minLevel = slog.LevelInfo
+	case "warn":
+		c.minLevel = slog.LevelWarn
+	case "error":
+		c.minLevel = slog.LevelError
+	default:
+		return fmt.Errorf("日志级别 %q 不认识（可选 debug、info、warn、error）", c.LogLevel)
 	}
 
 	c.Address = strings.TrimSpace(c.Address)

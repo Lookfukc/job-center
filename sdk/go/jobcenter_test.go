@@ -462,6 +462,10 @@ func TestNewRejectsBadConfig(t *testing.T) {
 		"监听地址没有端口": func(c *Config) { c.Address = "9700" },
 		"回调地址没有主机": func(c *Config) { c.Advertise = ":9700" },
 		"关闭等待是负数":  func(c *Config) { c.ShutdownTimeout = -time.Second },
+		"时区不认识":    func(c *Config) { c.Timezone = "Mars/Olympus" },
+		"保留天数太大":   func(c *Config) { c.RetentionDays = 3651 },
+		"保留天数是 -2": func(c *Config) { c.RetentionDays = -2 },
+		"日志级别不认识":  func(c *Config) { c.LogLevel = "loud" },
 	}
 	for name, tune := range cases {
 		cfg := good
@@ -472,10 +476,18 @@ func TestNewRejectsBadConfig(t *testing.T) {
 	}
 }
 
-func TestConfigFromEnv(t *testing.T) {
-	for _, name := range []string{EnvServer, EnvApp, EnvToken, EnvAddress, EnvAdvertise, EnvName, EnvVersion} {
-		t.Setenv(name, "")
+// newDefaults 建一个只写了必填三项的执行器，看 New 填上了什么。
+func newDefaults(t *testing.T) Config {
+	t.Helper()
+	e, err := New(Config{Center: "http://c:8080", App: "orders", Token: "secret-token"})
+	if err != nil {
+		t.Fatalf("New: %v", err)
 	}
+	return e.cfg
+}
+
+func TestConfigFromEnv(t *testing.T) {
+	quietEnv(t)
 	if cfg := ConfigFromEnv(); cfg != (Config{}) {
 		t.Errorf("环境变量都没设时应该是零值，得到 %+v", cfg)
 	}
@@ -489,6 +501,139 @@ func TestConfigFromEnv(t *testing.T) {
 	want := Config{Center: "http://job-center:8080", App: "orders", Token: "secret", Address: ":9701", Advertise: "10.0.0.5:9701", Name: "orders-1", Version: "v1.2.3"}
 	if cfg := ConfigFromEnv(); cfg != want {
 		t.Errorf("ConfigFromEnv() = %+v，应该是 %+v", cfg, want)
+	}
+}
+
+// 没写的应用设置由 New 填默认值：保留 30 天、日志从 info 报起、不自动建档、UTC。
+func TestDefaultsForAppSettings(t *testing.T) {
+	quietEnv(t)
+	cfg := newDefaults(t)
+	if cfg.AutoCreate || cfg.Timezone != "" || cfg.RetentionDays != defaultRetention || cfg.LogLevel != "info" || cfg.minLevel != slog.LevelInfo {
+		t.Errorf("应用设置的默认值不对: autoCreate=%v timezone=%q retentionDays=%d logLevel=%q min=%v",
+			cfg.AutoCreate, cfg.Timezone, cfg.RetentionDays, cfg.LogLevel, cfg.minLevel)
+	}
+	// 两个边界值都合法：-1 一直留着，3650 是上限；级别不分大小写、带空白也认
+	for name, want := range map[string]struct {
+		tune func(*Config)
+		days int
+		min  slog.Level
+	}{
+		"一直留着":  {func(c *Config) { c.RetentionDays = -1 }, -1, slog.LevelInfo},
+		"上限":    {func(c *Config) { c.RetentionDays = 3650 }, 3650, slog.LevelInfo},
+		"级别大写":  {func(c *Config) { c.LogLevel = " ERROR " }, defaultRetention, slog.LevelError},
+		"级别小写":  {func(c *Config) { c.LogLevel = "debug" }, defaultRetention, slog.LevelDebug},
+		"时区带空白": {func(c *Config) { c.Timezone = " Asia/Shanghai " }, defaultRetention, slog.LevelInfo},
+	} {
+		c := Config{Center: "http://c:8080", App: "orders", Token: "secret-token"}
+		want.tune(&c)
+		e, err := New(c)
+		if err != nil {
+			t.Errorf("%s: New: %v", name, err)
+			continue
+		}
+		if e.cfg.RetentionDays != want.days || e.cfg.minLevel != want.min {
+			t.Errorf("%s: retentionDays=%d min=%v，应该是 %d、%v", name, e.cfg.RetentionDays, e.cfg.minLevel, want.days, want.min)
+		}
+		if name == "时区带空白" && e.cfg.Timezone != "Asia/Shanghai" {
+			t.Errorf("时区首尾的空白应该去掉: %q", e.cfg.Timezone)
+		}
+	}
+}
+
+// 环境变量里的应用设置照样读得到；布尔、数字写错时 New 报错并点名是哪个变量。
+func TestConfigFromEnvAppSettings(t *testing.T) {
+	quietEnv(t)
+	t.Setenv(EnvServer, "http://c:8080")
+	t.Setenv(EnvApp, "orders")
+	t.Setenv(EnvToken, "secret-token")
+	t.Setenv(EnvAutoCreate, " true ")
+	t.Setenv(EnvTimezone, "Asia/Shanghai")
+	t.Setenv(EnvRetentionDays, "7")
+	t.Setenv(EnvLogLevel, "WARN")
+	e, err := New(ConfigFromEnv())
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	if !e.cfg.AutoCreate || e.cfg.Timezone != "Asia/Shanghai" || e.cfg.RetentionDays != 7 || e.cfg.LogLevel != "warn" || e.cfg.minLevel != slog.LevelWarn {
+		t.Errorf("环境变量里的应用设置没读到: autoCreate=%v timezone=%q retentionDays=%d logLevel=%q",
+			e.cfg.AutoCreate, e.cfg.Timezone, e.cfg.RetentionDays, e.cfg.LogLevel)
+	}
+
+	// 布尔、数字写错了：New 报错并点名是哪个变量（一次报一个）
+	for name, value := range map[string]string{EnvAutoCreate: "yes", EnvRetentionDays: "seven", EnvLogLevel: "loud"} {
+		for _, n := range []string{EnvAutoCreate, EnvRetentionDays, EnvLogLevel} {
+			t.Setenv(n, "")
+		}
+		t.Setenv(name, value)
+		_, err := New(ConfigFromEnv())
+		if err == nil || !strings.Contains(err.Error(), name) {
+			t.Errorf("%s=%q: 应报错并点名这个变量，得到 %v", name, value, err)
+		}
+	}
+	// 取值合法、只是超出范围的，照样在 New 里被拦下
+	for _, n := range []string{EnvAutoCreate, EnvRetentionDays, EnvLogLevel} {
+		t.Setenv(n, "")
+	}
+	t.Setenv(EnvRetentionDays, "3651")
+	if _, err := New(ConfigFromEnv()); err == nil || !strings.Contains(err.Error(), "RetentionDays") {
+		t.Errorf("保留天数超出范围应报错: %v", err)
+	}
+}
+
+// 心跳带上这个应用在中心那边的设置；写进了配置的都报上去，没写的报默认值。
+func TestHeartbeatCarriesAppSettings(t *testing.T) {
+	h := startWith(t, func(cfg *Config, _ *fakeCenter) {
+		cfg.AutoCreate, cfg.Timezone, cfg.RetentionDays, cfg.LogLevel = true, "Asia/Shanghai", 7, "warn"
+	})
+	want := appSettings{AutoCreate: true, Timezone: "Asia/Shanghai", RetentionDays: 7, LogLevel: "warn"}
+	if got := h.f.beat(0).Settings; got != want {
+		t.Errorf("心跳里的应用设置 %+v，应该是 %+v", got, want)
+	}
+
+	d := start(t)
+	if want := (appSettings{RetentionDays: defaultRetention, LogLevel: "info"}); d.f.beat(0).Settings != want {
+		t.Errorf("没写应用设置时心跳应报默认值 %+v，得到 %+v", want, d.f.beat(0).Settings)
+	}
+}
+
+// 比 log-level 低的日志不报给中心；With、WithGroup 派生出来的日志器也按同一个级别过滤。
+func TestLogLevelFiltersRunLogs(t *testing.T) {
+	job := Job{Name: "noisy", Run: func(ctx context.Context) (string, error) {
+		log := Logger(ctx)
+		log.Debug("调试")
+		log.Info("平常")
+		log.With("批次", 1).Debug("带属性的调试")
+		log.WithGroup("g").Warn("注意")
+		log.Error("出错")
+		return "做完了", nil
+	}}
+	run := func(t *testing.T, level string) []string {
+		t.Helper()
+		var h *harness
+		if level == "" {
+			h = start(t, job)
+		} else {
+			h = startWith(t, func(cfg *Config, _ *fakeCenter) { cfg.LogLevel = level }, job)
+		}
+		h.deliver("r1", "noisy", 0, "")
+		if rep := h.waitReport("r1"); rep.Status != runSuccess {
+			t.Fatalf("执行结果 %+v", rep)
+		}
+		return messages(h.f.lines("r1"))
+	}
+	for _, c := range []struct {
+		level string
+		want  []string
+	}{
+		{"debug", []string{"调试", "平常", "带属性的调试 批次=1", "注意", "出错"}},
+		{"info", []string{"平常", "注意", "出错"}},
+		{"warn", []string{"注意", "出错"}},
+		{"error", []string{"出错"}},
+		{"", []string{"平常", "注意", "出错"}}, // 不写就是 info
+	} {
+		if got := run(t, c.level); strings.Join(got, "\n") != strings.Join(c.want, "\n") {
+			t.Errorf("log-level=%q 时中心收到：\n%s\n应该是：\n%s", c.level, strings.Join(got, "\n"), strings.Join(c.want, "\n"))
+		}
 	}
 }
 
@@ -540,7 +685,7 @@ func TestSecondsRoundsUp(t *testing.T) {
 // ---------- 一次执行 ----------
 
 func TestRunSuccessPushesLogsAndReports(t *testing.T) {
-	h := start(t, Job{
+	h := startWith(t, func(cfg *Config, _ *fakeCenter) { cfg.LogLevel = "debug" }, Job{
 		Name: "hello", Title: "打招呼", Cron: "@every 1m",
 		Timeout: 5 * time.Minute, RetryCount: 2, RetryInterval: 1500 * time.Millisecond,
 		Run: func(ctx context.Context) (string, error) {
@@ -1115,7 +1260,7 @@ func TestTextHelpers(t *testing.T) {
 }
 
 func TestLogHandlerFormatsAttributes(t *testing.T) {
-	r := newRun(context.Background(), runRequest{RunID: "x", JobName: "j"})
+	r := newRun(context.Background(), runRequest{RunID: "x", JobName: "j"}, slog.LevelInfo)
 	logger := slog.New(&runLogHandler{r: r})
 	logger.Info("只有内容")
 	logger.

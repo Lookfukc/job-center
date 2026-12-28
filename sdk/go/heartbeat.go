@@ -17,11 +17,21 @@ const maxResponseBytes = 1 << 20 // 中心的应答最多读这么多
 
 // 线上的心跳。
 type heartbeatRequest struct {
-	App     string    `json:"app"`
-	Address string    `json:"address"`
-	Name    string    `json:"name,omitempty"`
-	Version string    `json:"version,omitempty"`
-	Jobs    []jobSpec `json:"jobs"`
+	App      string      `json:"app"`
+	Address  string      `json:"address"`
+	Name     string      `json:"name,omitempty"`
+	Version  string      `json:"version,omitempty"`
+	Jobs     []jobSpec   `json:"jobs"`
+	Settings appSettings `json:"settings"`
+}
+
+// appSettings 是这个应用在中心那边的设置，随心跳报上去：中心按最后收到的那一次算，
+// 所以同一个应用的几个实例要配成一样的。
+type appSettings struct {
+	AutoCreate    bool   `json:"autoCreate"`         // 上报的任务自动建档
+	Timezone      string `json:"timezone,omitempty"` // 定时表达式按哪个时区算；空是 UTC
+	RetentionDays int    `json:"retentionDays"`      // 执行记录和日志保留几天；-1 一直留着
+	LogLevel      string `json:"logLevel,omitempty"` // 这边的日志报到中心哪个级别起
 }
 
 type heartbeatResponse struct {
@@ -78,6 +88,12 @@ func (e *Executor) heartbeat(ctx context.Context) (time.Duration, error) {
 		Name:    e.cfg.Name,
 		Version: e.cfg.Version,
 		Jobs:    e.specs(),
+		Settings: appSettings{
+			AutoCreate:    e.cfg.AutoCreate,
+			Timezone:      e.cfg.Timezone,
+			RetentionDays: e.cfg.RetentionDays,
+			LogLevel:      e.cfg.LogLevel,
+		},
 	}
 	var out heartbeatResponse
 	if err := e.call(ctx, http.MethodPost, "/api/v1/executor/heartbeat", req, &out); err != nil {

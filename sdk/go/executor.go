@@ -54,7 +54,11 @@ var _ http.Handler = (*Executor)(nil)
 //   - 端口写 0（让系统挑一个空闲的）：监听之后换成实际的端口。
 //
 // 容器里、或者机器上有好几块网卡时，推断可能不对，用 Advertise 明确写一个。
+// 配置里 enabled: false（Config.Disabled）时返回错误：关掉的执行器不建出来，见包级的 Run。
 func New(cfg Config) (*Executor, error) {
+	if cfg.Disabled {
+		return nil, errDisabled
+	}
 	if err := cfg.normalize(); err != nil {
 		return nil, err
 	}
@@ -357,7 +361,7 @@ func (e *Executor) accept(req runRequest) error {
 	}
 	e.pruneLocked()
 	job := e.job(req.JobName)
-	r := newRun(e.lifetime, req)
+	r := newRun(e.lifetime, req, e.cfg.minLevel)
 	e.runs[req.RunID] = r
 	e.wg.Add(1)
 	go e.execute(r, job, req.App)

@@ -112,7 +112,8 @@ type run struct {
 	logsDead   bool      // 中心不认这次执行了，日志不用再推
 }
 
-func newRun(base context.Context, req runRequest) *run {
+// newRun 建一次执行。min 是报给中心的最低日志级别（Config.LogLevel）。
+func newRun(base context.Context, req runRequest, min slog.Level) *run {
 	r := &run{
 		id:        req.RunID,
 		jobName:   req.JobName,
@@ -123,7 +124,7 @@ func newRun(base context.Context, req runRequest) *run {
 		kick:      make(chan struct{}, 1),
 	}
 	r.ctx, r.cancel = context.WithCancel(context.WithValue(base, runKey{}, r))
-	r.logger = slog.New(&runLogHandler{r: r})
+	r.logger = slog.New(&runLogHandler{r: r, min: min})
 	return r
 }
 
@@ -229,7 +230,9 @@ func (r *run) dropLogs() {
 // With 加的属性记在加它的时候所在的那一组里，所以这里按组记：states[0] 是最外层，
 // 之后每个是 WithGroup 开出来的一组。slog 的 logger 每次用完就丢，所以这里从不修改、只复制。
 type runLogHandler struct {
-	r      *run
+	r *run
+	// min 是报给中心的最低级别（Config.LogLevel）：比它低的日志不记
+	min    slog.Level
 	states []logGroup
 }
 
@@ -241,7 +244,7 @@ type logGroup struct {
 
 var _ slog.Handler = (*runLogHandler)(nil)
 
-func (h *runLogHandler) Enabled(context.Context, slog.Level) bool { return true }
+func (h *runLogHandler) Enabled(_ context.Context, level slog.Level) bool { return level >= h.min }
 
 func (h *runLogHandler) Handle(_ context.Context, rec slog.Record) error {
 	var b strings.Builder
@@ -269,7 +272,7 @@ func (h *runLogHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
 	next := h.clone()
 	g := &next[len(next)-1]
 	g.attrs = append(slices.Clip(g.attrs), attrs...)
-	return &runLogHandler{r: h.r, states: next}
+	return &runLogHandler{r: h.r, min: h.min, states: next}
 }
 
 func (h *runLogHandler) WithGroup(name string) slog.Handler {
@@ -277,7 +280,7 @@ func (h *runLogHandler) WithGroup(name string) slog.Handler {
 		return h
 	}
 	next := h.clone()
-	return &runLogHandler{r: h.r, states: append(next, logGroup{name: name})}
+	return &runLogHandler{r: h.r, min: h.min, states: append(next, logGroup{name: name})}
 }
 
 // clone 复制一份组备用；还没有组时先补上最外层那一组。只有最后一组会被改，所以只复制它的属性。
