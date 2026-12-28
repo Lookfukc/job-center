@@ -2,7 +2,7 @@
 
 加一个依赖、配三行，Spring Boot 程序里的方法就是 job-center 调度中心里的任务。
 
-一个 jar，JDK 8 起能用，Spring Boot 2.1 到 4.2 都能接，不用改业务的任何依赖。
+一个 jar，JDK 11 起能用，Spring Boot 2.1 到 4.2 都能接，不用改业务的任何依赖。
 
 ## 它替你做了什么
 
@@ -19,7 +19,7 @@
 <dependency>
     <groupId>io.github.lookfukc</groupId>
     <artifactId>job-center-spring-boot-starter</artifactId>
-    <version>0.2.0</version>
+    <version>0.3.0</version>
 </dependency>
 ```
 
@@ -186,4 +186,4 @@ make java-e2e                # 连同端到端：先编译中心，再起一个�
 make java-test BOOT_VERSION=3.5.8   # 换一个 Spring Boot 版本跑
 ```
 
-测试覆盖 JDK 8 和 17，Spring Boot 2.1、2.7、3.5、4.2。
+编译这个 Starter 自己要 JDK 11 或更新。测试覆盖 JDK 11、17、21，Spring Boot 2.1、2.7、3.5、4.2。

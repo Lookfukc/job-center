@@ -68,10 +68,11 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - java: 8
+          # 最低支持 JDK 11；Spring Boot 2.x 的在 11 上跑，3.x、4.x 的在 17 上跑，再拿 21 跑一遍最新的
+          - java: 11
             boot: ""
             label: 默认版本
-          - java: 8
+          - java: 11
             boot: "2.1.17.RELEASE"
             label: "2.1"
           - java: 17
@@ -81,6 +82,9 @@ jobs:
             boot: "3.5.8"
             label: "3.5"
           - java: 17
+            boot: "4.2.1"
+            label: "4.2"
+          - java: 21
             boot: "4.2.1"
             label: "4.2"
     steps:

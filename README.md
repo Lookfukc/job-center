@@ -320,13 +320,13 @@ postgres://用户:密码@主机:5432/job_center?sslmode=disable        PostgreSQ
 
 ### Spring Boot
 
-依赖（JDK 8 及以上，Spring Boot 2.1 到 4.2）：
+依赖（JDK 11 及以上，Spring Boot 2.1 到 4.2）：
 
 ```xml
 <dependency>
     <groupId>io.github.lookfukc</groupId>
     <artifactId>job-center-spring-boot-starter</artifactId>
-    <version>0.2.0</version>
+    <version>0.3.0</version>
 </dependency>
 ```
 

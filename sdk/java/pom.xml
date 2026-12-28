@@ -6,7 +6,7 @@
 
   <groupId>io.github.lookfukc</groupId>
   <artifactId>job-center-spring-boot-starter</artifactId>
-  <version>0.2.0</version>
+  <version>0.3.0</version>
   <packaging>jar</packaging>
 
   <name>job-center-spring-boot-starter</name>
@@ -30,10 +30,10 @@
   </developers>
 
   <scm>
-    <url>https://github.com/Lookfukc/job-center/tree/sdk/java/v0.2.0/sdk/java</url>
+    <url>https://github.com/Lookfukc/job-center/tree/sdk/java/v0.3.0/sdk/java</url>
     <connection>scm:git:https://github.com/Lookfukc/job-center.git</connection>
     <developerConnection>scm:git:ssh://git@github.com/Lookfukc/job-center.git</developerConnection>
-    <tag>sdk/java/v0.2.0</tag>
+    <tag>sdk/java/v0.3.0</tag>
   </scm>
 
   <!-- 发布到 Maven Central。凭据取 settings.xml 里 id 为 central 的 server。 -->
@@ -47,12 +47,13 @@
   <properties>
     <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
     <project.reporting.outputEncoding>UTF-8</project.reporting.outputEncoding>
-    <!-- 一个 jar 走天下：JDK 8 的字节码，只依赖 Spring Framework 自己的 API。换 Spring Boot 版本只用改这一个属性：mvn -Dspring-boot.version=3.5.8 verify -->
+    <!-- 一个 jar 走天下：字节码按 Java 11 生成，JDK 11 及以上都能跑；只依赖 Spring Framework 自己的 API。
+         换 Spring Boot 版本只用改这一个属性：mvn -Dspring-boot.version=3.5.8 verify -->
     <spring-boot.version>2.7.18</spring-boot.version>
     <!-- Boot 2.1 起的 BOM 都管了 JUnit 5 的版本；万一看不到版本号就用这个兜底 -->
     <junit-bom.version>5.10.2</junit-bom.version>
-    <maven.compiler.source>1.8</maven.compiler.source>
-    <maven.compiler.target>1.8</maven.compiler.target>
+    <!-- 编译要 JDK 11 或更新（下面的 enforcer 插件会检查）：release 让编译器只认 JDK 11 的 API，不碰更高版本才有的东西 -->
+    <maven.compiler.release>11</maven.compiler.release>
     <!-- 端到端测试默认不跑（要把仓库根目录的调度中心编译出来起一个）：要跑加 -Pe2e -->
     <jobcenter.excludedGroups>e2e</jobcenter.excludedGroups>
   </properties>
@@ -112,6 +113,27 @@
       </plugin>
       <plugin>
         <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-enforcer-plugin</artifactId>
+        <version>3.6.0</version>
+        <executions>
+          <execution>
+            <id>require-jdk-11</id>
+            <goals>
+              <goal>enforce</goal>
+            </goals>
+            <configuration>
+              <rules>
+                <requireJavaVersion>
+                  <version>[11,)</version>
+                  <message>编译这个 Starter 需要 JDK 11 或更新（字节码按 Java 11 生成）。换一个新一点的 JDK，或者把 JAVA_HOME 指到它</message>
+                </requireJavaVersion>
+              </rules>
+            </configuration>
+          </execution>
+        </executions>
+      </plugin>
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
         <artifactId>maven-jar-plugin</artifactId>
         <version>3.4.2</version>
         <configuration>
@@ -142,16 +164,6 @@
   </build>
 
   <profiles>
-    <!-- JDK 9 及以上用 release=8 编译：不碰高版本 JDK 才有的 API，出来的字节码在 JDK 8 上也能跑。JDK 8 上不认 release，用 source/target -->
-    <profile>
-      <id>jdk9-plus</id>
-      <activation>
-        <jdk>[9,)</jdk>
-      </activation>
-      <properties>
-        <maven.compiler.release>8</maven.compiler.release>
-      </properties>
-    </profile>
     <!-- 端到端测试：mvn -Pe2e verify -->
     <profile>
       <id>e2e</id>
@@ -159,7 +171,7 @@
         <jobcenter.excludedGroups>none</jobcenter.excludedGroups>
       </properties>
     </profile>
-    <!-- 发布到 Maven Central：mvn clean deploy -Prelease（用 JDK 9 及以上，文档包按 Java 8 的 API 生成）。
+    <!-- 发布到 Maven Central：mvn clean deploy -Prelease（用 JDK 11 或更新，文档包按 Java 11 的 API 生成）。
          源码包、文档包和每个文件的 GPG 签名都是 Maven Central 的硬性要求；签名用本机的 GPG 密钥，
          上传凭据取 settings.xml 里 id 为 central 的 server。平时不带 -Prelease 的构建不动用 GPG 密钥，也不联系 Maven Central。 -->
     <profile>
@@ -184,7 +196,7 @@
             <artifactId>maven-javadoc-plugin</artifactId>
             <version>3.12.0</version>
             <configuration>
-              <release>8</release>
+              <release>11</release>
               <!-- 注释是中文写的，固定用中文生成，不随构建机器的语言变 -->
               <locale>zh_CN</locale>
               <charset>UTF-8</charset>
