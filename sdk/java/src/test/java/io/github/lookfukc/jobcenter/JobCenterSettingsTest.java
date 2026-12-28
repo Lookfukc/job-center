@@ -30,6 +30,11 @@ class JobCenterSettingsTest {
         assertEquals("", s.advertise());
         assertEquals("", s.version());
         assertEquals(JobCenterSettings.DEFAULT_SHUTDOWN_TIMEOUT, s.shutdownTimeout());
+        assertFalse(s.autoCreate());
+        assertEquals("", s.timezone());
+        assertEquals(0, s.retentionDays());
+        assertEquals("", s.logLevel());
+        assertEquals(1, s.minLevel(), "没配 log-level 时是 info");
         assertFalse(s.instanceName().isEmpty());
         // 没配 server：不校验，也不会因为缺应用名、令牌报错
         assertDoesNotThrow(s::validate);
@@ -47,6 +52,10 @@ class JobCenterSettingsTest {
         props.put("job-center.instance-name", "orders-1");
         props.put("job-center.version", "1.2.3");
         props.put("job-center.shutdown-timeout", "1m30s");
+        props.put("job-center.auto-create", " TRUE ");
+        props.put("job-center.timezone", " Asia/Shanghai ");
+        props.put("job-center.retention-days", "7");
+        props.put("job-center.log-level", "Debug");
         JobCenterSettings s = JobCenterSettings.fromEnvironment(env(props));
         assertEquals("http://127.0.0.1:8080", s.server());
         assertEquals("orders", s.app());
@@ -57,6 +66,11 @@ class JobCenterSettingsTest {
         assertEquals("orders-1", s.instanceName());
         assertEquals("1.2.3", s.version());
         assertEquals(Duration.ofSeconds(90), s.shutdownTimeout());
+        assertTrue(s.autoCreate());
+        assertEquals("Asia/Shanghai", s.timezone());
+        assertEquals(7, s.retentionDays());
+        assertEquals("debug", s.logLevel());
+        assertEquals(0, s.minLevel());
         // job-center.app 优先于 spring.application.name
         Map<String, Object> both = new LinkedHashMap<>(props);
         both.put("job-center.app", "billing");
@@ -76,6 +90,10 @@ class JobCenterSettingsTest {
         vars.put("JOB_CENTER_VERSION", "v9");
         vars.put("JOB_CENTER_SHUTDOWN_TIMEOUT", "500ms");
         vars.put("JOB_CENTER_ENABLED", "OFF");
+        vars.put("JOB_CENTER_AUTO_CREATE", "on");
+        vars.put("JOB_CENTER_TIMEZONE", "Asia/Tokyo");
+        vars.put("JOB_CENTER_RETENTION_DAYS", "-1");
+        vars.put("JOB_CENTER_LOG_LEVEL", "warn");
         e.getPropertySources().addLast(new SystemEnvironmentPropertySource("env", vars));
         JobCenterSettings s = JobCenterSettings.fromEnvironment(e);
         assertEquals("http://10.0.0.9:8080", s.server());
@@ -85,6 +103,51 @@ class JobCenterSettingsTest {
         assertEquals("v9", s.version());
         assertEquals(Duration.ofMillis(500), s.shutdownTimeout());
         assertFalse(s.enabled());
+        assertTrue(s.autoCreate());
+        assertEquals("Asia/Tokyo", s.timezone());
+        assertEquals(-1, s.retentionDays());
+        assertEquals("warn", s.logLevel());
+    }
+
+    @Test
+    void appSettingsAreValidatedOnceAServerIsConfigured() {
+        IllegalArgumentException tz = assertThrows(IllegalArgumentException.class,
+                () -> base().timezone("Mars/Olympus").build().validate());
+        assertTrue(tz.getMessage().contains("job-center.timezone") && tz.getMessage().contains("Mars/Olympus"), tz.getMessage());
+        assertDoesNotThrow(() -> base().timezone("Asia/Shanghai").build().validate());
+        for (int bad : new int[] { -2, 3651 }) {
+            IllegalArgumentException e = assertThrows(IllegalArgumentException.class, () -> base().retentionDays(bad).build().validate());
+            assertTrue(e.getMessage().contains("job-center.retention-days") && e.getMessage().contains(String.valueOf(bad)), e.getMessage());
+        }
+        assertDoesNotThrow(() -> base().retentionDays(-1).build().validate());
+        assertDoesNotThrow(() -> base().retentionDays(3650).build().validate());
+        IllegalArgumentException loud = assertThrows(IllegalArgumentException.class, () -> base().logLevel("loud").build().validate());
+        assertTrue(loud.getMessage().contains("job-center.log-level") && loud.getMessage().contains("loud"), loud.getMessage());
+        for (String ok : new String[] { "debug", "INFO", "warn", "Error" }) {
+            JobCenterSettings s = base().logLevel(ok).build();
+            assertDoesNotThrow(s::validate, ok);
+            assertEquals(ok.toLowerCase(java.util.Locale.ROOT), s.logLevel(), ok);
+        }
+        assertEquals(3, base().logLevel("error").build().minLevel());
+        // 没配 server：这几项不查
+        assertDoesNotThrow(() -> JobCenterSettings.builder().timezone("nowhere").logLevel("loud").retentionDays(-2).build().validate());
+    }
+
+    @Test
+    void autoCreateAndRetentionDaysThatCannotBeReadFailEvenWithoutAServer() {
+        IllegalArgumentException on = assertThrows(IllegalArgumentException.class,
+                () -> JobCenterSettings.from(env(Collections.singletonMap("job-center.auto-create", "nope"))));
+        assertTrue(on.getMessage().contains("\"nope\""), on.getMessage());
+        for (String off : new String[] { "false", "off", "no", "0", "" }) {
+            assertFalse(JobCenterSettings.from(env(Collections.singletonMap("job-center.auto-create", off))).autoCreate(), off);
+        }
+        for (String onValue : new String[] { "true", "TRUE", " on ", "yes", "1" }) {
+            assertTrue(JobCenterSettings.from(env(Collections.singletonMap("job-center.auto-create", onValue))).autoCreate(), onValue);
+        }
+        IllegalArgumentException days = assertThrows(IllegalArgumentException.class,
+                () -> JobCenterSettings.from(env(Collections.singletonMap("job-center.retention-days", "seven"))));
+        assertTrue(days.getMessage().contains("job-center.retention-days") && days.getMessage().contains("\"seven\""), days.getMessage());
+        assertEquals(0, JobCenterSettings.from(env(Collections.singletonMap("job-center.retention-days", " "))).retentionDays());
     }
 
     @Test

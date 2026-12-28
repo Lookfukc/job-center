@@ -370,7 +370,7 @@ public final class JobCenterExecutor {
 
     // ------------------------------------------------------------------ 心跳
 
-    /** 心跳内容：应用、地址、显示名、版本、任务清单。 */
+    /** 心跳内容：应用、地址、显示名、版本、任务清单，以及这个应用在中心那边的设置。 */
     private Map<String, Object> heartbeatPayload() {
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("app", settings.app());
@@ -382,6 +382,19 @@ public final class JobCenterExecutor {
             m.put("version", settings.version());
         }
         m.put("jobs", RegisteredJob.specs(snapshotJobs()));
+        // 随心跳报上去的应用设置：没写的项不带，中心按默认值算
+        Map<String, Object> app = new LinkedHashMap<>();
+        app.put("autoCreate", settings.autoCreate());
+        if (settings.retentionDays() != 0) {
+            app.put("retentionDays", settings.retentionDays());
+        }
+        if (!settings.timezone().isEmpty()) {
+            app.put("timezone", settings.timezone());
+        }
+        if (!settings.logLevel().isEmpty()) {
+            app.put("logLevel", settings.logLevel());
+        }
+        m.put("settings", app);
         return m;
     }
 
@@ -774,7 +787,7 @@ public final class JobCenterExecutor {
             return;
         }
         prune();
-        Run r = new Run(runId, app, lookup(jobName), jobName, param, timeoutSec, attempt);
+        Run r = new Run(runId, app, lookup(jobName), jobName, param, timeoutSec, attempt, settings.minLevel());
         Run previous = runs.putIfAbsent(runId, r);
         if (previous != null) {
             // 同一个 runId 来了第二次：按已收下处理，不跑两遍（协议 3.2）

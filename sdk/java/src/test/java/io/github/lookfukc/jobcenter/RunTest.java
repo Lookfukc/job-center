@@ -70,15 +70,14 @@ class RunTest {
             assertTrue(ctx.isCancelled());
             ctx.throwIfCancelled();
         });
-        // 不限时：没有截止时间
-        Run free = new Run("r-43", "demo", job("sync.orders"), "sync.orders", "", 0, 0);
+        // 上下文里打的日志走同一本账；这次执行把最低级别设成了 debug，debug 也记
+        Run free = new Run("r-43", "demo", job("sync.orders"), "sync.orders", "", 0, 0, JobCenterSettings.levelRank("debug"));
         assertEquals(0L, free.ctx.deadlineMillis());
         free.started();
         assertEquals(0L, free.ctx.deadlineMillis());
         assertArrayEquals(new String[] { "status", "result", "error", "startedAt", "finishedAt" },
                 free.statusView().keySet().toArray(new String[0]));
         assertEquals("running", free.statusView().get("status"));
-        // 上下文里打的日志走同一本账
         free.ctx.logger().info("开始", "订单", 3, "标记", true);
         free.ctx.logger().warn("注意");
         free.ctx.logger().error("出错");
@@ -86,6 +85,11 @@ class RunTest {
         List<Run.LogLine> lines = free.takeLogs(0);
         assertEquals(Arrays.asList("info", "warn", "error", "debug"), levels(lines));
         assertEquals("开始 订单=3 标记=true", lines.get(0).message);
+        // 默认最低级别是 info：低于它的不记
+        Run usual = new Run("r-44", "demo", job("sync.orders"), "sync.orders", "", 0, 0);
+        usual.ctx.logger().debug("细节");
+        usual.ctx.logger().info("普通");
+        assertEquals(Arrays.asList("info"), levels(usual.takeLogs(0)));
     }
 
     private static List<String> levels(List<Run.LogLine> lines) {

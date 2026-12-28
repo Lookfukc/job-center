@@ -127,6 +127,10 @@ class ExecutorTest {
         assertEquals("第一个", spec.get("title"));
         assertEquals("serial", spec.get("blockStrategy"));
         assertEquals("first", spec.get("routeStrategy"));
+        // 应用设置随心跳报上去；没写的项不带
+        Map<String, Object> settings = Json.asObject(h.body.get("settings"));
+        assertEquals(Boolean.FALSE, settings.get("autoCreate"));
+        assertEquals(1, settings.size(), "没写的项不带：" + settings);
 
         FakeCenter.awaitValue("心跳间隔改成中心说的 2 秒", WAIT,
                 () -> e.heartbeatInterval().equals(Duration.ofSeconds(2)) ? Boolean.TRUE : null);
@@ -211,6 +215,38 @@ class ExecutorTest {
         assertTrue(threadName.get().startsWith("job-center-run"), threadName.get());
         assertEquals(0L, deadline.get(), "不限时的任务没有截止时间");
         assertEquals(1, center.count("/executor/runs/r-ok/report"), "成功的结果只报一次");
+    }
+
+    @Test
+    void appSettingsRideOnTheHeartbeatAndTheLogLevelFiltersRunLogs() throws Exception {
+        center = new FakeCenter();
+        exe = new JobCenterExecutor(JobCenterSettings.builder().server(center.baseUrl()).app("demo").token(TOKEN)
+                .bind("127.0.0.1").port(0).instanceName("inst-1")
+                .autoCreate(true).timezone("Asia/Shanghai").retentionDays(-1).logLevel("WARN").build());
+        exe.setFlushInterval(Duration.ofMillis(300));
+        exe.setFlushLines(32);
+        exe.register(job("a-first", ctx -> {
+            ctx.logger().debug("太细了");
+            ctx.logger().info("普通");
+            ctx.logger().warn("注意");
+            ctx.logger().error("出错了");
+            return "ok";
+        }));
+        exe.start();
+
+        Map<String, Object> settings = Json.asObject(center.await(FakeCenter.HEARTBEAT, 1, WAIT).body.get("settings"));
+        assertEquals(Boolean.TRUE, settings.get("autoCreate"));
+        assertEquals("Asia/Shanghai", settings.get("timezone"));
+        assertEquals(-1, ((Number) settings.get("retentionDays")).intValue());
+        assertEquals("warn", settings.get("logLevel"));
+        assertEquals(4, settings.size(), settings.toString());
+
+        String[] r = call("POST", "/run", Json.write(runRequest("r-lv", "demo", "a-first", "", 0, 0)));
+        assertEquals("200", r[0]);
+        Map<String, Object> report = awaitReport("r-lv");
+        assertEquals("success", report.get("status"));
+        // 低于 warn 的不记、不报
+        assertEquals(Arrays.asList("注意", "出错了"), FakeCenter.messages(FakeCenter.linesOf(report)));
     }
 
     @Test

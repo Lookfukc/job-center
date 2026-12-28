@@ -31,6 +31,8 @@ final class Run {
     final String param;
     final long timeoutSec;
     final int attempt;
+    /** 记的最低日志级别。 */
+    private final int minLevel;
     final RegisteredJob job;
     final RunContext ctx = new RunContext();
 
@@ -61,7 +63,13 @@ final class Run {
     /** 任务线程整个收尾（包括报结果）之后才放行。 */
     final CountDownLatch done = new CountDownLatch(1);
 
+    /** 最低级别是 info 的执行。 */
     Run(String runId, String app, RegisteredJob job, String jobName, String param, long timeoutSec, int attempt) {
+        this(runId, app, job, jobName, param, timeoutSec, attempt, JobCenterSettings.levelRank("info"));
+    }
+
+    /** minLevel 是记的最低日志级别，见 {@link JobCenterSettings#levelRank(String)}：低于它的日志不记、不报。 */
+    Run(String runId, String app, RegisteredJob job, String jobName, String param, long timeoutSec, int attempt, int minLevel) {
         this.runId = runId;
         this.app = app;
         this.job = job;
@@ -69,6 +77,7 @@ final class Run {
         this.param = param;
         this.timeoutSec = timeoutSec;
         this.attempt = attempt;
+        this.minLevel = minLevel;
     }
 
     /** 记下开始时间。 */
@@ -89,10 +98,12 @@ final class Run {
      * @return 记完之后缓冲里还有多少行没推
      */
     int log(String level, String message) {
-        String[] lines = splitLines(message);
         int pending;
         synchronized (lock) {
-            for (String line : lines) {
+            if (JobCenterSettings.levelRank(level) < minLevel) {
+                return logsDead ? 0 : logs.size();
+            }
+            for (String line : splitLines(message)) {
                 if (logsTotal >= MAX_LINES) {
                     dropped = true;
                     break;

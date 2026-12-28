@@ -81,6 +81,10 @@ class JobCenterE2eTest {
                         "job-center.instance-name=" + instanceName,
                         "job-center.version=e2e",
                         "job-center.shutdown-timeout=5s",
+                        // 这个应用在中心那边的设置：随心跳报上去
+                        "job-center.auto-create=true",
+                        "job-center.timezone=Asia/Shanghai",
+                        "job-center.retention-days=7",
                         "logging.level.root=INFO")
                 .run();
     }
@@ -107,7 +111,7 @@ class JobCenterE2eTest {
 
     @Test
     void starterAgainstTheRealCenter() throws Exception {
-        // 执行器报第一次心跳时任务清单跟着上去，中心开了自动建档。
+        // 执行器报第一次心跳时任务清单跟着上去；这个应用开了自动建档，中心就给它们建了档。
         Map<String, Map<String, Object>> jobs = awaitJobs(APP, 4);
         assertEquals("*/5 * * * * *", jobs.get("hello").get("cron"), "中心记下的定时表达式");
         assertEquals("问好", jobs.get("hello").get("title"));
@@ -121,6 +125,19 @@ class JobCenterE2eTest {
         assertEquals("e2e", inst.get("version"));
         assertEquals(Boolean.TRUE, inst.get("live"));
         assertEquals(4L, num(inst, "jobs"), "实例报的任务数：" + inst);
+
+        // 心跳带上去的应用设置，中心记在了这个应用名下。
+        Map<String, Object> app = null;
+        for (Object item : list(call("GET", "/api/v1/apps", null))) {
+            Map<String, Object> row = Json.asObject(item);
+            if (APP.equals(row.get("app"))) {
+                app = row;
+            }
+        }
+        assertTrue(app != null, "应用一览里没有 " + APP);
+        assertEquals(Boolean.TRUE, app.get("autoCreate"), String.valueOf(app));
+        assertEquals("Asia/Shanghai", app.get("timezone"), String.valueOf(app));
+        assertEquals(7L, num(app, "retentionDays"), String.valueOf(app));
 
         // 手动执行：参数、返回值、日志都走一遍。
         String runId = trigger(jobs, "hello", "中心");
@@ -301,7 +318,7 @@ class JobCenterE2eTest {
         dataDir.deleteOnExit();
         String addr = "127.0.0.1:" + freePort();
         centerBase = "http://" + addr;
-        // 给中心写一份临时的配置文件
+        // 给中心写一份临时的配置文件：自动建档、时区这些是跟着应用走的，在上面执行器的配置里给
         Path configFile = dataDir.toPath().resolve("config.yaml");
         Files.write(configFile, String.join("\n",
                 "address: \"" + addr + "\"",
@@ -309,9 +326,6 @@ class JobCenterE2eTest {
                 "admin_user: \"" + ADMIN + "\"",
                 "admin_password: \"" + PASSWORD + "\"",
                 "executor_token: \"" + TOKEN + "\"",
-                "auto_create: true",
-                "log:",
-                "  level: debug",
                 "").getBytes(StandardCharsets.UTF_8));
         ProcessBuilder pb = new ProcessBuilder(bin.toString(), "-c", configFile.toString())
                 .redirectErrorStream(true);

@@ -4,7 +4,10 @@ import java.net.InetAddress;
 import java.net.MalformedURLException;
 import java.net.URL;
 import java.net.UnknownHostException;
+import java.time.DateTimeException;
 import java.time.Duration;
+import java.time.ZoneId;
+import java.util.Locale;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -28,6 +31,10 @@ import org.springframework.core.env.Environment;
  * <tr><td>job-center.instance-name</td><td>主机名</td><td>只是显示用</td></tr>
  * <tr><td>job-center.version</td><td>空</td><td>只是显示用</td></tr>
  * <tr><td>job-center.shutdown-timeout</td><td>10s</td><td>关闭时等任务收尾的时间。写法 {@code 500ms}、{@code 10s}、{@code 1m30s}、{@code 2h}，光写数字按秒算</td></tr>
+ * <tr><td>job-center.auto-create</td><td>false</td><td>这个应用在中心那边的设置，随心跳报给中心：执行器上报了、中心库里还没有的任务要不要自动建档</td></tr>
+ * <tr><td>job-center.timezone</td><td>空</td><td>这个应用的任务按哪个时区算时间表（{@code Asia/Shanghai} 这样）。空表示 UTC</td></tr>
+ * <tr><td>job-center.retention-days</td><td>30</td><td>这个应用的执行记录和日志在中心保留多少天，1–3650；{@code -1} 表示一直留着</td></tr>
+ * <tr><td>job-center.log-level</td><td>info</td><td>任务日志报到中心的最低级别：debug、info、warn、error。低于它的不记、不报</td></tr>
  * </table>
  *
  * <p>配了 server 时其余配置有错（令牌太短、端口越界……）会直接报错，应用起不来——带着错配置静默跑起来比启动失败更糟。
@@ -42,6 +49,10 @@ public final class JobCenterSettings {
     public static final Duration DEFAULT_SHUTDOWN_TIMEOUT = Duration.ofSeconds(10);
     /** 接入令牌最短长度。 */
     public static final int MIN_TOKEN_LENGTH = 16;
+    /** 执行记录默认保留的天数。 */
+    public static final int DEFAULT_RETENTION_DAYS = 30;
+    /** 日志级别的先后：debug 最低，error 最高。 */
+    static final String[] LEVELS = { "debug", "info", "warn", "error" };
 
     private static final Pattern NAME = Pattern.compile("[A-Za-z0-9._-]{1,63}");
     private static final Pattern RUN_ID = Pattern.compile("[A-Za-z0-9_-]{1,64}");
@@ -58,6 +69,12 @@ public final class JobCenterSettings {
     private final String instanceName;
     private final String version;
     private final Duration shutdownTimeout;
+    private final boolean autoCreate;
+    private final String timezone;
+    /** 0 表示用默认值，-1 表示一直留着，其余是 1–3650。 */
+    private final int retentionDays;
+    /** 空串表示 info。 */
+    private final String logLevel;
 
     private JobCenterSettings(Builder b) {
         this.enabled = b.enabled;
@@ -70,6 +87,10 @@ public final class JobCenterSettings {
         this.instanceName = b.instanceName;
         this.version = b.version;
         this.shutdownTimeout = b.shutdownTimeout;
+        this.autoCreate = b.autoCreate;
+        this.timezone = b.timezone;
+        this.retentionDays = b.retentionDays;
+        this.logLevel = b.logLevel;
     }
 
     /** 从 Spring 的 Environment 里读配置。只读不算，校验在 {@link #validate()}。 */
@@ -93,7 +114,36 @@ public final class JobCenterSettings {
         b.version = trim(env.getProperty(PREFIX + ".version"));
         String shutdown = trim(env.getProperty(PREFIX + ".shutdown-timeout"));
         b.shutdownTimeout = shutdown.isEmpty() ? DEFAULT_SHUTDOWN_TIMEOUT : parseDuration(shutdown);
+        String autoCreate = trim(env.getProperty(PREFIX + ".auto-create"));
+        if (!autoCreate.isEmpty()) {
+            b.autoCreate = parseBoolean(autoCreate);
+        }
+        b.timezone = trim(env.getProperty(PREFIX + ".timezone"));
+        String retention = trim(env.getProperty(PREFIX + ".retention-days"));
+        try {
+            b.retentionDays = retention.isEmpty() ? 0 : Integer.parseInt(retention);
+        } catch (NumberFormatException e) {
+            throw new IllegalArgumentException(
+                    "job-center.retention-days 要是 1 到 3650 的整数（-1 表示一直留着），现在是 \"" + retention + "\"");
+        }
+        b.logLevel = trim(env.getProperty(PREFIX + ".log-level")).toLowerCase(Locale.ROOT);
         return b.build();
+    }
+
+    /**
+     * 开关的取值：true、on、yes、1 算开，false、off、no、0 算关（不分大小写，和 {@link #isDisabled} 同一个规矩）。
+     * 别的值抛 IllegalArgumentException，错误信息里带上原文。
+     */
+    static boolean parseBoolean(String value) {
+        String v = value.trim();
+        if (isDisabled(v)) {
+            return false;
+        }
+        v = v.toLowerCase(Locale.ROOT);
+        if ("true".equals(v) || "on".equals(v) || "yes".equals(v) || "1".equals(v)) {
+            return true;
+        }
+        throw new IllegalArgumentException("开关的值 \"" + value + "\" 不认识（写 true 或者 false）");
     }
 
     /** job-center.enabled 的取值：false、off、no、0（不分大小写）算关，其余（包括没配）都算开，和 Spring 的布尔转换一个规矩。 */
@@ -256,8 +306,8 @@ public final class JobCenterSettings {
     /**
      * 校验配置。没配 server 时其余项都不查（反正不启动）；配了就把每一项都查一遍，有错抛 IllegalArgumentException，
      * 错误信息里写清楚是哪一项、为什么错。
-     * 例外是 job-center.port 和 job-center.shutdown-timeout：它们在 {@link #from} 里就要读成数字和时间长度，
-     * 写得读不出来时不管配没配 server 都直接报错——带着一个自己没发现的错配置跑起来更糟。
+     * 例外是 job-center.port、job-center.shutdown-timeout、job-center.retention-days 和 job-center.auto-create：它们在 {@link #from} 里
+     * 就要读成数字、时间长度和开关，写得读不出来时不管配没配 server 都直接报错——带着一个自己没发现的错配置跑起来更糟。
      */
     public void validate() {
         if (server.isEmpty()) {
@@ -304,6 +354,35 @@ public final class JobCenterSettings {
         if (shutdownTimeout == null || shutdownTimeout.isNegative()) {
             throw new IllegalArgumentException("job-center.shutdown-timeout 不能是负数");
         }
+        if (!timezone.isEmpty()) {
+            try {
+                ZoneId.of(timezone);
+            } catch (DateTimeException e) {
+                throw new IllegalArgumentException("job-center.timezone \"" + timezone + "\" 不认识（写成 Asia/Shanghai 这样的时区名）");
+            }
+        }
+        // 0 是没写：用中心的默认值
+        if (retentionDays != 0 && retentionDays != -1 && (retentionDays < 1 || retentionDays > 3650)) {
+            throw new IllegalArgumentException("job-center.retention-days 只能是 1 到 3650（-1 表示一直留着），现在是 " + retentionDays);
+        }
+        if (!logLevel.isEmpty() && levelRank(logLevel) < 0) {
+            throw new IllegalArgumentException("job-center.log-level \"" + logLevel + "\" 不认识（可选 debug、info、warn、error）");
+        }
+    }
+
+    /** 日志级别的先后：debug 是 0，info 是 1，warn 是 2，error 是 3；不认识返回 -1。 */
+    static int levelRank(String level) {
+        for (int i = 0; i < LEVELS.length; i++) {
+            if (LEVELS[i].equals(level)) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    /** 任务日志记的最低级别，见 {@link #levelRank(String)}。没配 log-level 时是 info。 */
+    public int minLevel() {
+        return logLevel.isEmpty() ? levelRank("info") : levelRank(logLevel);
     }
 
     /** 中心地址，已经去掉首尾空白和末尾的斜杠。没配就是空串。 */
@@ -349,11 +428,33 @@ public final class JobCenterSettings {
         return shutdownTimeout;
     }
 
+    /** 执行器上报了、中心库里还没有的任务要不要自动建档。 */
+    public boolean autoCreate() {
+        return autoCreate;
+    }
+
+    /** 这个应用的任务按哪个时区算时间表，空串表示 UTC。 */
+    public String timezone() {
+        return timezone;
+    }
+
+    /** 这个应用的执行记录保留多少天：0 是默认的 30 天，-1 是一直留着。 */
+    public int retentionDays() {
+        return retentionDays;
+    }
+
+    /** 任务日志记的最低级别，空串表示 info。 */
+    public String logLevel() {
+        return logLevel;
+    }
+
     /** 不带令牌的摘要，打日志用。 */
     @Override
     public String toString() {
         return "server=" + server + " app=" + app + " port=" + port + " advertise=" + advertise
-                + " instanceName=" + instanceName + " version=" + version + " shutdownTimeout=" + shutdownTimeout;
+                + " instanceName=" + instanceName + " version=" + version + " shutdownTimeout=" + shutdownTimeout
+                + " autoCreate=" + autoCreate + " timezone=" + timezone + " retentionDays=" + retentionDays
+                + " logLevel=" + logLevel;
     }
 
     /** 一步步拼配置，测试和不走 Spring 的场合用。 */
@@ -369,6 +470,10 @@ public final class JobCenterSettings {
         private String instanceName;
         private String version = "";
         private Duration shutdownTimeout = DEFAULT_SHUTDOWN_TIMEOUT;
+        private boolean autoCreate;
+        private String timezone = "";
+        private int retentionDays;
+        private String logLevel = "";
 
         public Builder enabled(boolean value) {
             this.enabled = value;
@@ -422,6 +527,26 @@ public final class JobCenterSettings {
 
         public Builder shutdownTimeout(String value) {
             this.shutdownTimeout = parseDuration(value);
+            return this;
+        }
+
+        public Builder autoCreate(boolean value) {
+            this.autoCreate = value;
+            return this;
+        }
+
+        public Builder timezone(String value) {
+            this.timezone = trim(value);
+            return this;
+        }
+
+        public Builder retentionDays(int value) {
+            this.retentionDays = value;
+            return this;
+        }
+
+        public Builder logLevel(String value) {
+            this.logLevel = trim(value).toLowerCase(Locale.ROOT);
             return this;
         }
 
