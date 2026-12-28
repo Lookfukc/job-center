@@ -117,7 +117,7 @@ func (s *Service) List(ctx context.Context, f Filter) ([]View, int64, error) {
 	}
 	if kw := strings.TrimSpace(f.Keyword); kw != "" {
 		pat := "%" + escapeLike(kw) + "%"
-		q = q.Where("(name LIKE ? ESCAPE '\\' OR title LIKE ? ESCAPE '\\')", pat, pat)
+		q = q.Where("(name LIKE ? ESCAPE ? OR title LIKE ? ESCAPE ?)", pat, likeEscape, pat, likeEscape)
 	}
 	var total int64
 	if err := q.Count(&total).Error; err != nil {
@@ -608,10 +608,14 @@ func NewRunID() string {
 // JobID 把任务编号写成页面上用的十进制字符串（编号太大，JavaScript 的数字存不下）。
 func JobID(id uint64) string { return strconv.FormatUint(id, 10) }
 
-// escapeLike 让字符串里的 % 和 _ 在 LIKE 里按字面匹配。
+// likeEscape 是 LIKE 里用的转义符，写在 escapeLike 转义出来的 % 和 _ 前面。
+// 它通过参数传给数据库，不拼进 SQL 文本：反斜杠写进 SQL 文本时 MySQL 把它当成字符串里的转义符，同一条 SQL 在 MySQL 上会报语法错。
+const likeEscape = `\`
+
+// escapeLike 让字符串里的 % 和 _ 在 LIKE 里按字面匹配：前面加上 likeEscape，likeEscape 本身写成两个。
 func escapeLike(s string) string {
-	s = strings.ReplaceAll(s, `\`, `\\`)
-	return strings.ReplaceAll(strings.ReplaceAll(s, "%", `\%`), "_", `\_`)
+	s = strings.ReplaceAll(s, likeEscape, likeEscape+likeEscape)
+	return strings.ReplaceAll(strings.ReplaceAll(s, "%", likeEscape+"%"), "_", likeEscape+"_")
 }
 
 // sortNames 把名字排好序，返回的结果只和内容有关、和心跳先后无关。

@@ -14,7 +14,7 @@ import {RUN_STATUSES, type RunView, TRIGGERS} from "@/types";
 
 const ACTIVE = new Set(["queued", "running"]);
 // 各列宽度加起来的数：窗口比它窄时表格自己横向滚动，不去挤各列
-const TABLE_WIDTH = 1000;
+const TABLE_WIDTH = 1270;
 
 export default function Runs() {
     const navigate = useNavigate();
@@ -62,25 +62,30 @@ export default function Runs() {
         {
             title: "执行id",
             dataIndex: "id",
-            width: 88,
+            width: 96,
             render: (_, run) => (
-                <span>{run.id.slice(0, 8)}</span>
+                <span className="mono nowrap">{run.id.slice(0, 8)}</span>
             ),
         },
         {
+            // 应用名和任务名长了都不折行，省略成…，鼠标放上去看全的
             title: "应用",
-            key: "job",
-            width: 120,
+            key: "app",
+            width: 200,
             render: (_, run) => (
-                <span className="job-cell-app">{run.app}</span>
+                <Tooltip title={run.app}>
+                    <span className="ellipsis muted">{run.app}</span>
+                </Tooltip>
             ),
         },
         {
             title: "任务",
             key: "job",
-            width: 120,
+            width: 220,
             render: (_, run) => (
-                <span className="job-cell-name">{run.jobName}</span>
+                <Tooltip title={run.jobName}>
+                    <span className="ellipsis">{run.jobName}</span>
+                </Tooltip>
             ),
         },
         {
@@ -89,9 +94,9 @@ export default function Runs() {
             width: 124,
             render: (_, run) => (
                 <span className="cell-inline">
-          <TriggerTag trigger={run.trigger}/>
+                    <TriggerTag trigger={run.trigger}/>
                     {run.attempt > 0 && <span className="cell-note">第 {run.attempt + 1} 次</span>}
-        </span>
+                </span>
             ),
         },
         {
@@ -101,7 +106,7 @@ export default function Runs() {
             width: 150,
             render: (_, run) => (
                 <span className="cell-inline">
-          <RunStatusTag status={run.status}/>
+                    <RunStatusTag status={run.status}/>
                     {ACTIVE.has(run.status) && (
                         <Button
                             type="link"
@@ -116,7 +121,7 @@ export default function Runs() {
                             终止
                         </Button>
                     )}
-        </span>
+                </span>
             ),
         },
         {
@@ -132,7 +137,7 @@ export default function Runs() {
         {
             title: "耗时",
             key: "elapsed",
-            width: 84,
+            width: 96,
             render: (_, run) => (
                 <Tooltip title={run.finished ? undefined : "还在跑，按到现在算"}>
                     <span
