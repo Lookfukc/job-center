@@ -21,7 +21,7 @@ func TestListJobsKeyword(t *testing.T) {
 
 	for kw, want := range map[string][]string{
 		"report":    {"report.v1", "reportXv1"},
-		"日报":         {"report.v1"},
+		"日报":        {"report.v1"},
 		"50%":       {"a_b"},
 		"50x":       {"axb"},
 		"a_b":       {"a_b"},
