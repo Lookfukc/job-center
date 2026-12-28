@@ -35,8 +35,8 @@ final class FakeCenter {
         /** 解开成对象的 JSON 正文；解不开（或者没有正文）就是空 map，原文在 raw 里。 */
         final Map<String, Object> body;
         final String raw;
-        /** 假中心这次回了什么状态码。 */
-        volatile int replied = 200;
+        /** 假中心这次回了什么状态码；还没回是 0。 */
+        volatile int replied;
 
         private Request(String method, String path, String text) {
             this.method = method;
