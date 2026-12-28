@@ -242,6 +242,9 @@ export default function Executors() {
                 <span className="app-meta">
                   {a.instances} 个实例在线 · {a.jobs} 个任务
                 </span>
+                <span className="app-meta">
+                  时区 {a.timezone || "UTC"} · 记录保留 {a.retentionDays} 天{a.autoCreate ? " · 自动建档" : ""}
+                </span>
                 {a.reported > a.registered && (
                   <span className="app-badges">
                     <Tooltip title={`有 ${a.reported - a.registered} 个上报上来的任务还没建档`}>

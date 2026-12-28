@@ -4,7 +4,7 @@ import { Alert, Button, Empty, Spin } from "antd";
 import { CheckCircleOutlined, CloseCircleOutlined, HistoryOutlined, ReloadOutlined, SyncOutlined } from "@ant-design/icons";
 import dayjs from "dayjs";
 import type { ScatterSeriesOption } from "echarts/charts";
-import { appsApi, jobsApi, runsApi, systemApi } from "@/api";
+import { appsApi, jobsApi, runsApi } from "@/api";
 import type { ChartOption, ChartTheme } from "@/components/Chart";
 import { RUN_STATUS_LABELS, RUN_STATUS_META, TRIGGER_LABEL } from "@/components/StatusTag";
 import { useFetch } from "@/hooks/useFetch";
@@ -214,14 +214,12 @@ function Overview() {
   const sample = useFetch(() => runsApi.list({ pageSize: 200 }), [], { interval: REFRESH });
   const jobs = useFetch(() => jobsApi.list({ pageSize: 200 }), [], { interval: REFRESH });
   const instances = useFetch(() => appsApi.instances(), [], { interval: REFRESH });
-  const info = useFetch(() => systemApi.info(), [], { interval: 60_000 });
 
   const refreshAll = () => {
     counts.refresh();
     sample.refresh();
     jobs.refresh();
     instances.refresh();
-    info.refresh();
   };
 
   const error = counts.error || sample.error || jobs.error || instances.error;
@@ -255,16 +253,12 @@ function Overview() {
     return <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="还没有执行记录" />;
   };
 
-  const sys = info.data;
   return (
     <div className="page">
       <div className="page-head">
         <div>
           <h1 className="page-title">概览</h1>
-          <p className="page-sub">
-            每 15 秒自动刷新
-            {sys && <> · 执行记录保留 {sys.retentionDays} 天</>}
-          </p>
+          <p className="page-sub">每 15 秒自动刷新</p>
         </div>
         <div className="page-actions">
           <Button icon={<ReloadOutlined />} onClick={refreshAll}>

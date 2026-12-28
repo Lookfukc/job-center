@@ -3,7 +3,7 @@ import { Link, useParams } from "react-router-dom";
 import { Alert, App, Button, Segmented, Spin, Switch, Tooltip } from "antd";
 import { ArrowLeftOutlined, CopyOutlined, DownloadOutlined, FileUnknownOutlined, PauseCircleOutlined, ReloadOutlined } from "@ant-design/icons";
 import { runsApi } from "@/api";
-import { errorMessage } from "@/api/request";
+import { errorMessage, saveFile } from "@/api/request";
 import { KillModal } from "@/components/KillModal";
 import { RunStatusTag, TRIGGER_LABEL, TriggerTag } from "@/components/StatusTag";
 import { useFetch } from "@/hooks/useFetch";
@@ -131,14 +131,17 @@ export default function RunDetail() {
     }
   };
 
-  const download = () => {
-    const blob = new Blob([logText(lines) + "\n"], { type: "text/plain;charset=utf-8" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = `${runId}.log`;
-    a.click();
-    URL.revokeObjectURL(url);
+  // 下载的是中心存着的全部日志，页面上没画出来的那部分也在；文件开头带着这次执行的信息
+  const [downloading, setDownloading] = useState(false);
+  const download = async () => {
+    setDownloading(true);
+    try {
+      saveFile(await runsApi.logText(runId));
+    } catch (e) {
+      message.error(errorMessage(e, "日志没下载下来"));
+    } finally {
+      setDownloading(false);
+    }
   };
 
   const [killing, setKilling] = useState(false);
@@ -325,7 +328,7 @@ export default function RunDetail() {
                 <Button size="small" icon={<CopyOutlined />} disabled={lines.length === 0} onClick={() => copy(logText(lines), "日志")}>
                   复制
                 </Button>
-                <Button size="small" icon={<DownloadOutlined />} disabled={lines.length === 0} onClick={download}>
+                <Button size="small" icon={<DownloadOutlined />} loading={downloading} onClick={download}>
                   下载
                 </Button>
               </div>

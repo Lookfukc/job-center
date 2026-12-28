@@ -1,4 +1,4 @@
-import { del, get, post, put } from "./request";
+import { del, download, get, post, put } from "./request";
 import type { AdminProfile, LoginPayload, Tokens } from "@/types/auth";
 import type { PageData } from "@/types/common";
 import type {
@@ -58,5 +58,9 @@ export const runsApi = {
   // after 是上一次取到的最后一行的行号；从 0 开始取就是从头取。
   logs: (runId: string, after = 0, limit?: number, signal?: AbortSignal) =>
     get<LogsPage>(`/runs/${runId}/logs`, { after, limit }, { signal }),
+  // 这一次执行的全部日志，下载成一个文本文件
+  logText: (runId: string) => download(`/runs/${runId}/log.txt`),
+  // 按筛选条件和触发时刻的范围，把执行日志打成一个 zip 下载
+  exportLogs: (params: RunListParams) => download("/logs/export", params, 180000),
   kill: (runId: string, reason?: string) => post<RunView>(`/runs/${runId}/kill`, { reason }),
 };

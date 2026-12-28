@@ -1,9 +1,10 @@
 import {useState} from "react";
 import {useNavigate, useSearchParams} from "react-router-dom";
-import {Alert, Button, Empty, Select, Switch, Table, type TableColumnsType, Tag, Tooltip} from "antd";
-import {ReloadOutlined} from "@ant-design/icons";
+import {App as AntdApp, Alert, Button, DatePicker, Empty, Select, Switch, Table, type TableColumnsType, Tag, Tooltip} from "antd";
+import {DownloadOutlined, ReloadOutlined} from "@ant-design/icons";
+import dayjs from "dayjs";
 import {appsApi, jobsApi, runsApi} from "@/api";
-import {errorMessage} from "@/api/request";
+import {errorMessage, saveFile} from "@/api/request";
 import {KillModal} from "@/components/KillModal";
 import {RunStatusTag, TriggerTag} from "@/components/StatusTag";
 import {useClock} from "@/hooks/useClock";
@@ -24,9 +25,14 @@ export default function Runs() {
     const app = params.get("app") ?? "";
     const status = params.get("status") ?? "";
     const trigger = params.get("trigger") ?? "";
+    // 导出日志用的时间范围：触发时刻在这两天之间（按天选，两头都算上）
+    const from = params.get("from") ?? "";
+    const to = params.get("to") ?? "";
     const page = Number(params.get("page")) || 1;
     const pageSize = Number(params.get("pageSize")) || 10;
     const auto = params.get("auto") !== "0";
+    const {message} = AntdApp.useApp();
+    const [exporting, setExporting] = useState(false);
 
     const update = (patch: Record<string, string | number | null>) => {
         const next = new URLSearchParams(params);
@@ -152,6 +158,18 @@ export default function Runs() {
 
     const jobTitle = job.data ? job.data.title || job.data.name : "";
 
+    // 按现在的筛选条件和时间范围，把执行日志打成一个 zip 下载下来
+    const exportLogs = async () => {
+        setExporting(true);
+        try {
+            saveFile(await runsApi.exportLogs({jobId, app, status, trigger, from, to}));
+        } catch (e) {
+            message.error(errorMessage(e, "日志没导出来"));
+        } finally {
+            setExporting(false);
+        }
+    };
+
     return (
         <div className="page">
             <div className="page-head">
@@ -161,6 +179,7 @@ export default function Runs() {
                 </div>
                 <div className="page-actions">
                     {/*{jobId && <Button onClick={() => update({jobId: null})}>全部执行记录</Button>}*/}
+                    <Button icon={<DownloadOutlined/>} loading={exporting} onClick={exportLogs}>导出日志</Button>
                     <Button icon={<ReloadOutlined/>} onClick={() => list.refresh()}/>
                 </div>
             </div>
@@ -208,6 +227,19 @@ export default function Runs() {
                         value={trigger || undefined}
                         onChange={(v) => update({trigger: v ?? null, page: null})}
                         options={TRIGGERS.map((t) => ({value: t.value, label: t.label}))}
+                    />
+                    <DatePicker.RangePicker
+                        allowClear
+                        variant="outlined"
+                        placeholder={["触发时间从", "到"]}
+                        value={from && to ? [dayjs(from), dayjs(to)] : null}
+                        onChange={(v) =>
+                            update({
+                                from: v?.[0] ? v[0].startOf("day").toISOString() : null,
+                                to: v?.[1] ? v[1].endOf("day").toISOString() : null,
+                                page: null,
+                            })
+                        }
                     />
                     <span className="toolbar-sep"/>
                     <span className="toolbar-label">自动刷新</span>

@@ -125,6 +125,9 @@ export interface RunListParams {
   trigger?: string;
   page?: number;
   pageSize?: number;
+  /** 导出日志时限定触发时刻的范围（RFC 3339）：from 含、to 不含 */
+  from?: string;
+  to?: string;
 }
 
 export interface LogLine {
@@ -140,7 +143,7 @@ export interface LogsPage {
   next: number;
 }
 
-// 应用一览里的一行
+// 应用一览里的一行。后四项是执行器配置里跟着心跳报上来的应用设置，记在应用名下
 export interface AppView {
   app: string;
   instances: number;
@@ -148,6 +151,10 @@ export interface AppView {
   reported: number;
   registered: number;
   latestBeat: string | null;
+  autoCreate: boolean;
+  /** 时区名；执行器没写就是 UTC */
+  timezone: string;
+  retentionDays: number;
 }
 
 // 执行器实例
@@ -177,7 +184,5 @@ export interface SystemInfo {
   startedAt: string | null;
   serverTime: string | null;
   dbDriver: string;
-  autoCreate: boolean;
-  retentionDays: number;
   leader: boolean;
 }

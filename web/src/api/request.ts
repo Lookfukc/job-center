@@ -82,9 +82,10 @@ http.interceptors.request.use((config) => {
   return config;
 });
 
-// 成功的响应体是 { code, msg, data }，只把 data 交给调用方
+// 成功的响应体是 { code, msg, data }，只把 data 交给调用方。下载的文件没有这层包装，整个响应原样交回去（文件名在响应头里）
 const unwrap = ((res: AxiosResponse<Result>) => {
   const body = res.data;
+  if (res.config.responseType === "blob") return res;
   if (res.status === 200 && body && body.code === 200) return body.data;
   throw new ApiError(body?.msg || "接口返回了意料之外的内容", res.status, body?.code);
 }) as (res: AxiosResponse) => AxiosResponse;
@@ -96,6 +97,14 @@ http.interceptors.response.use(unwrap, async (error: AxiosError<Result>) => {
   if (!response) {
     const timeout = error.code === "ECONNABORTED";
     throw new ApiError(timeout ? "请求超时，调度中心没有回应" : "连不上调度中心", 0);
+  }
+  // 下载没成时中心回的也是 { code, msg }，只是被当成文件收了下来：把里面的说明读出来
+  if (response.data instanceof Blob) {
+    try {
+      response.data = JSON.parse(await response.data.text()) as Result;
+    } catch {
+      response.data = undefined as unknown as Result;
+    }
   }
   const status = response.status;
   const cfg = config as Retried | undefined;
@@ -144,4 +153,41 @@ export function errorMessage(err: unknown, fallback = "操作失败"): string {
   if (err instanceof Error && err.message) return err.message;
   if (typeof err === "string" && err) return err;
   return fallback;
+}
+
+/** 下载下来的一份文件。 */
+export interface Downloaded {
+  blob: Blob;
+  /** 中心给的文件名；没给就是 download */
+  name: string;
+}
+
+/** 带上访问令牌去取一个文件（登录过期时照样先换令牌）。 */
+export async function download(url: string, params?: object, timeout = 60000): Promise<Downloaded> {
+  const res = await http.get<Blob, AxiosResponse<Blob>>(url, { params: cleanParams(params), responseType: "blob", timeout });
+  const disposition = String(res.headers["content-disposition"] ?? "");
+  const utf8 = /filename\*=UTF-8''([^;]+)/i.exec(disposition);
+  const plain = /filename="?([^";]+)"?/i.exec(disposition);
+  let name = plain?.[1] ?? "download";
+  if (utf8?.[1]) {
+    try {
+      name = decodeURIComponent(utf8[1]);
+    } catch {
+      // 解不开就用前面那个名字
+    }
+  }
+  return { blob: res.data, name };
+}
+
+/** 交给浏览器存到本地。 */
+export function saveFile(file: Downloaded): void {
+  const url = URL.createObjectURL(file.blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = file.name;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  // 等浏览器开始存了再放掉这个地址
+  window.setTimeout(() => URL.revokeObjectURL(url), 10000);
 }
