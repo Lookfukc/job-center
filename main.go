@@ -1,7 +1,8 @@
 // job-center 是定时任务调度中心：一个进程、一个端口、一份配置。
 //
 // 它按任务配置的时间表把任务派给执行器，记下每次执行的结果和日志。控制台页面、管理接口和执行器接入接口
-// 都在同一个端口上，数据存在关系数据库里。
+// 都在同一个端口上，数据存在关系数据库里。自动建档、时区、日志保留天数这些跟着各个应用走，由业务程序
+// 在自己的执行器配置里写，随心跳报上来；调度中心自己的配置只有地址、数据库和账号这几项。
 package main
 
 import (
@@ -20,13 +21,13 @@ import (
 	"strings"
 	"syscall"
 	"time"
-	// 把时区数据库编进二进制：镜像里没有 /usr/share/zoneinfo，配置里的 timezone 照样认得。
-	// 时间表按中心所在的时区计算，所以时区设得对不对，决定任务是不是在预期的时刻跑。
+	// 把时区数据库编进二进制：镜像里没有 /usr/share/zoneinfo，业务程序在执行器配置里写的 timezone 照样认得。
 	_ "time/tzdata"
 
 	"github.com/gin-gonic/gin"
 
 	"github.com/Lookfukc/job-center/internal/api"
+	"github.com/Lookfukc/job-center/internal/apps"
 	"github.com/Lookfukc/job-center/internal/auth"
 	"github.com/Lookfukc/job-center/internal/config"
 	consoleui "github.com/Lookfukc/job-center/internal/console"
@@ -38,7 +39,7 @@ import (
 	"github.com/Lookfukc/job-center/internal/store"
 )
 
-var version = "0.2.1"
+var version = "0.3.0"
 
 // usage 是命令行的用法，-h 和参数写错时打印。
 const usage = `用法：
@@ -107,13 +108,10 @@ func run(args []string) int {
 		fmt.Fprintln(os.Stderr, "job-center:", err)
 		return 1
 	}
-	applyTimezone(cfg)
-	log := logging.New(cfg.LogLevel, cfg.LogFormat)
+	// 日志级别写死 info：中心的日志只有启动信息和出错原因，要细的是各个任务的执行日志，在页面上看
+	log := logging.New("info", "text")
 	slog.SetDefault(log)
 	gin.SetMode(gin.ReleaseMode)
-	if cfg.LogLevel == "debug" {
-		gin.SetMode(gin.DebugMode)
-	}
 
 	db, err := store.Open(cfg, log)
 	if err != nil {
@@ -132,7 +130,7 @@ func run(args []string) int {
 		return 1
 	}
 
-	authSvc := auth.New(db, cfg.AccessTokenTTL, cfg.RefreshTokenTTL)
+	authSvc := auth.New(db, auth.DefaultAccessTTL, auth.DefaultRefreshTTL)
 	created, err := authSvc.Bootstrap(context.Background(), cfg.AdminUser, cfg.AdminPassword)
 	if err != nil {
 		log.Error("job-center 异常退出", "err", err)
@@ -140,12 +138,13 @@ func run(args []string) int {
 	}
 
 	client := executor.NewClient(cfg.ExecutorToken)
-	jobsSvc := jobs.New(db, log, cfg.AutoCreate, instance)
+	settings := apps.New(db) // 各应用的设置随心跳报上来：自动建档、时区、保留天数
+	jobsSvc := jobs.New(db, log, settings, instance)
 	runsSvc := runs.New(db, log, client)
 	jobsSvc.Killer = runsSvc.KillRemote // 停用、删除、覆盖执行时，通知执行器停手
-	sched := scheduler.New(db, log, client, jobsSvc, runsSvc, instance, time.Second, time.Duration(cfg.RetentionDays)*24*time.Hour)
+	sched := scheduler.New(db, log, client, jobsSvc, runsSvc, settings, instance, time.Second)
 
-	a := api.New(cfg, log, version, db, authSvc, jobsSvc, runsSvc)
+	a := api.New(cfg, log, version, db, authSvc, jobsSvc, runsSvc, settings)
 	a.Leader = sched.Leading
 
 	logStartup(log, cfg)
@@ -167,13 +166,6 @@ func run(args []string) int {
 	return code
 }
 
-// applyTimezone 让配置里的时区成为进程的时区，时间表和日志里的时间都按它算。配置已经校验过，这里不会出错。
-func applyTimezone(cfg *config.Config) {
-	if loc, err := cfg.Location(); err == nil && loc != nil {
-		*time.Local = *loc
-	}
-}
-
 // logStartup 打印启动信息：版本、配置来源、数据库、访问地址。
 func logStartup(log *slog.Logger, cfg *config.Config) {
 	database, _ := cfg.DB() // 配置已经校验过，解析不会出错
@@ -189,7 +181,6 @@ func logStartup(log *slog.Logger, cfg *config.Config) {
 		"go", runtime.Version()+" "+runtime.GOOS+"/"+runtime.GOARCH,
 		"config", source,
 		"db", database.Driver,
-		"autoCreate", cfg.AutoCreate,
 	)
 	if cfg.Env != "" {
 		log.Info("这些项用的是环境变量里的值", "env", cfg.Env)

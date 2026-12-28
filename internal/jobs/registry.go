@@ -10,6 +10,7 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/Lookfukc/job-center/internal/apperr"
+	"github.com/Lookfukc/job-center/internal/apps"
 	"github.com/Lookfukc/job-center/internal/executor"
 	"github.com/Lookfukc/job-center/internal/model"
 	"github.com/Lookfukc/job-center/internal/schedule"
@@ -21,14 +22,15 @@ var ErrNoInstance = apperr.Conflict("应用没有在线的执行器")
 
 // HeartbeatRequest 是执行器报心跳时带来的内容。
 type HeartbeatRequest struct {
-	App     string          `json:"app" binding:"required"`
-	Address string          `json:"address" binding:"required"` // 执行器自己监听的地址，host:port
-	Name    string          `json:"name,omitempty"`             // 实例的名字，只用来显示
-	Version string          `json:"version,omitempty"`
-	Jobs    []model.JobSpec `json:"jobs"`
+	App      string          `json:"app" binding:"required"`
+	Address  string          `json:"address" binding:"required"` // 执行器自己监听的地址，host:port
+	Name     string          `json:"name,omitempty"`             // 实例的名字，只用来显示
+	Version  string          `json:"version,omitempty"`
+	Jobs     []model.JobSpec `json:"jobs"`
+	Settings *apps.Settings  `json:"settings,omitempty"` // 这个应用的设置（自动建档、时区、保留天数），写在业务程序的配置里；没带就不动库里原有的
 }
 
-// Heartbeat 记下执行器还活着，并把它上报的任务清单和库里的档案对一遍。
+// Heartbeat 记下执行器还活着，把它带的设置记下来，并把它上报的任务清单和库里的档案对一遍。
 //
 // 清单对账按应用加锁：同一个应用的几个实例同时报心跳时，只有一个做对账，别的只更新自己那一行。
 func (s *Service) Heartbeat(ctx context.Context, req HeartbeatRequest) error {
@@ -46,6 +48,26 @@ func (s *Service) Heartbeat(ctx context.Context, req HeartbeatRequest) error {
 	now := s.now()
 	raw, _ := json.Marshal(specs)
 	at := model.FromTime(now)
+
+	if req.Settings != nil {
+		v := req.Settings.WithDefaults()
+		if err := v.Validate(); err != nil {
+			return apperr.BadRequest("settings 不合法：%s", err)
+		}
+		before, changed, err := s.settings.Save(ctx, app, v, at)
+		if err != nil {
+			return err
+		}
+		if changed {
+			s.log.Info("记下了应用的设置", "app", app, "autoCreate", v.AutoCreate, "timezone", timezoneName(v.Timezone), "retentionDays", v.RetentionDays)
+		}
+		// 时区变了，这个应用各个任务的下一次触发要按新时区重算
+		if changed && before.Timezone != v.Timezone {
+			if err := s.refreshTriggers(ctx, app, at); err != nil {
+				return err
+			}
+		}
+	}
 
 	err = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		res := tx.Model(&model.Instance{}).
@@ -106,10 +128,14 @@ func cleanSpecs(specs []model.JobSpec) ([]model.JobSpec, error) {
 }
 
 // syncApp 把应用 app 的在线实例上报的任务清单合起来，和库里的档案对一遍：
-// 代码里新加的任务建档（如果开了自动建档）、代码里改了的设置透给档案、代码里删掉的任务标成 Missing。
+// 代码里新加的任务建档（这个应用开了自动建档的话）、代码里改了的设置透给档案、代码里删掉的任务标成 Missing。
 func (s *Service) syncApp(ctx context.Context, app string, now time.Time) error {
 	union, err := s.reportedDecls(ctx, app, now)
 	if err != nil || len(union) == 0 {
+		return err
+	}
+	st, err := s.settings.Get(ctx, app)
+	if err != nil {
 		return err
 	}
 	var existing []model.Job
@@ -125,13 +151,13 @@ func (s *Service) syncApp(ctx context.Context, app string, now time.Time) error 
 		decl := union[name]
 		job, ok := byName[name]
 		if !ok {
-			if !s.autoCreate {
+			if !st.AutoCreate {
 				continue // 等人在页面上登记
 			}
 			stored := decl.WithDefaults()
 			created := &model.Job{
 				App: app, Name: name, FromCode: true, Decl: decl.JSON(), Overrides: "{}",
-				Enabled: true, NextTrigger: s.nextTrigger(stored, true, since), Created: since, Updated: since,
+				Enabled: true, NextTrigger: s.nextTrigger(ctx, app, stored, true, since), Created: since, Updated: since,
 			}
 			apply(created, stored)
 			if err := s.db.WithContext(ctx).Create(created).Error; err != nil {
@@ -172,7 +198,7 @@ func (s *Service) syncOne(ctx context.Context, job *model.Job, decl model.JobDec
 		cols := columnMap(stored)
 		cols["decl"], cols["from_code"], cols["missing"], cols["updated"] = decl.JSON(), true, false, since
 		if stored.Cron != job.Cron || job.Missing {
-			cols["next_trigger"] = s.nextTrigger(stored, job.Enabled, since)
+			cols["next_trigger"] = s.nextTrigger(ctx, job.App, stored, job.Enabled, since)
 		}
 		return s.db.WithContext(ctx).Model(&model.Job{}).Where("id = ?", job.ID).Updates(cols).Error
 	}
@@ -306,15 +332,18 @@ func (s *Service) CleanupInstances(ctx context.Context, app string) (int64, erro
 
 // AppView 是页面上的一行应用。
 type AppView struct {
-	App        string     `json:"app"`
-	Instances  int        `json:"instances"`  // 在线的实例数
-	Jobs       int        `json:"jobs"`       // 库里的任务数
-	Reported   int        `json:"reported"`   // 在线实例上报的任务数
-	Registered int        `json:"registered"` // 上报的任务里已经建档的数
-	LatestBeat model.Time `json:"latestBeat"`
+	App           string     `json:"app"`
+	Instances     int        `json:"instances"`  // 在线的实例数
+	Jobs          int        `json:"jobs"`       // 库里的任务数
+	Reported      int        `json:"reported"`   // 在线实例上报的任务数
+	Registered    int        `json:"registered"` // 上报的任务里已经建档的数
+	LatestBeat    model.Time `json:"latestBeat"`
+	AutoCreate    bool       `json:"autoCreate"`    // 这个应用开了自动建档
+	Timezone      string     `json:"timezone"`      // 定时表达式按哪个时区算；空是 UTC
+	RetentionDays int        `json:"retentionDays"` // 执行记录和日志保留几天；-1 是永久
 }
 
-// Apps 列出全部应用：库里有的、或者有实例报过心跳的。
+// Apps 列出全部应用：库里有的、或者有实例报过心跳的，带上各自的设置。
 func (s *Service) Apps(ctx context.Context) ([]AppView, error) {
 	now := s.now()
 	type count struct {
@@ -336,14 +365,24 @@ func (s *Service) Apps(ctx context.Context) ([]AppView, error) {
 	if err := s.db.WithContext(ctx).Model(&model.Instance{}).Select("app, MAX(last_beat) AS latest").Group("app").Scan(&beats).Error; err != nil {
 		return nil, err
 	}
+	settings, err := s.settings.All(ctx)
+	if err != nil {
+		return nil, err
+	}
 	views := map[string]*AppView{}
 	get := func(app string) *AppView {
 		v, ok := views[app]
 		if !ok {
-			v = &AppView{App: app}
+			v = &AppView{App: app, RetentionDays: apps.DefaultRetentionDays}
+			if st, ok := settings[app]; ok {
+				v.AutoCreate, v.Timezone, v.RetentionDays = st.AutoCreate, st.Timezone, st.WithDefaults().RetentionDays
+			}
 			views[app] = v
 		}
 		return v
+	}
+	for app := range settings {
+		get(app)
 	}
 	for _, r := range jobs {
 		get(r.App).Jobs = r.N
@@ -429,4 +468,12 @@ func sortReported(m map[string]*Reported) []string {
 	}
 	sort.Strings(names)
 	return names
+}
+
+// timezoneName 是日志里写的时区：没写就是 UTC。
+func timezoneName(tz string) string {
+	if tz == "" {
+		return "UTC"
+	}
+	return tz
 }

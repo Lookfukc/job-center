@@ -82,7 +82,7 @@ func Migrate(ctx context.Context, db *gorm.DB, holder string) error {
 		return fmt.Errorf("等另一个中心改完表结构超时: %w", err)
 	}
 	defer release()
-	for _, table := range []any{&model.Admin{}, &model.Session{}, &model.Instance{}, &model.Job{}, &model.JobRun{}, &model.RunLog{}} {
+	for _, table := range []any{&model.Admin{}, &model.Session{}, &model.Instance{}, &model.AppSetting{}, &model.Job{}, &model.JobRun{}, &model.RunLog{}} {
 		if err := db.WithContext(ctx).AutoMigrate(table); err != nil {
 			return fmt.Errorf("建表失败: %w", err)
 		}

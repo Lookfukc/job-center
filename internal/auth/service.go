@@ -46,7 +46,13 @@ type Tokens struct {
 	ExpiresIn    int    // 访问令牌多少秒后过期
 }
 
-// New 建登录服务。accessTTL、refreshTTL 是访问令牌和刷新令牌的有效期。
+// 访问令牌和刷新令牌的有效期。访问令牌用来调接口，过期了拿刷新令牌换一对新的。
+const (
+	DefaultAccessTTL  = 2 * time.Hour
+	DefaultRefreshTTL = 7 * 24 * time.Hour
+)
+
+// New 建登录服务。accessTTL、refreshTTL 是访问令牌和刷新令牌的有效期，平时用 DefaultAccessTTL、DefaultRefreshTTL。
 func New(db *gorm.DB, accessTTL, refreshTTL time.Duration) *Service {
 	dummy, err := hashPassword("job-center-dummy-password")
 	if err != nil {

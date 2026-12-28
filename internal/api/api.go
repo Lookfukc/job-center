@@ -18,6 +18,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
 
+	"github.com/Lookfukc/job-center/internal/apps"
 	"github.com/Lookfukc/job-center/internal/auth"
 	"github.com/Lookfukc/job-center/internal/config"
 	consoleui "github.com/Lookfukc/job-center/internal/console"
@@ -39,6 +40,7 @@ type API struct {
 	auth      *auth.Service
 	jobs      *jobs.Service
 	runs      *runs.Service
+	settings  *apps.Service
 	started   time.Time
 
 	// Leader 说明这个实例现在是不是调度主实例；为空时按「是」算。调度器接进来时设置。
@@ -46,7 +48,7 @@ type API struct {
 }
 
 // New 建接口集合。
-func New(cfg *config.Config, log *slog.Logger, version string, db *gorm.DB, authSvc *auth.Service, jobSvc *jobs.Service, runSvc *runs.Service) *API {
+func New(cfg *config.Config, log *slog.Logger, version string, db *gorm.DB, authSvc *auth.Service, jobSvc *jobs.Service, runSvc *runs.Service, settings *apps.Service) *API {
 	return &API{
 		cfg:       cfg,
 		log:       log,
@@ -56,6 +58,7 @@ func New(cfg *config.Config, log *slog.Logger, version string, db *gorm.DB, auth
 		auth:      authSvc,
 		jobs:      jobSvc,
 		runs:      runSvc,
+		settings:  settings,
 		started:   time.Now(),
 	}
 }
@@ -66,12 +69,8 @@ func (a *API) Router() *gin.Engine {
 	// 接口不做「多了或少了斜杠就重定向」：跟过去的请求可能不再带登录令牌，看到的是莫名其妙的 401。
 	// /api/… 的路径必须写对，错了直接 404。页面路由不受影响，一样交回给控制台。
 	r.RedirectTrailingSlash = false
-	// 中心在反向代理后面时，请求头里的 X-Forwarded-For 才可信；否则一律按直连地址算。
-	if a.cfg.TrustProxy {
-		_ = r.SetTrustedProxies([]string{"0.0.0.0/0", "::/0"})
-	} else {
-		_ = r.SetTrustedProxies(nil)
-	}
+	// 不认 X-Forwarded-For 这类请求头：日志和登录记录里的来源地址一律按直连的算，放在反向代理后面也一样。
+	_ = r.SetTrustedProxies(nil)
 	r.Use(gin.CustomRecoveryWithWriter(io.Discard, func(c *gin.Context, rec any) {
 		a.log.Error("接口处理出错", "method", c.Request.Method, "path", c.Request.URL.Path, "panic", rec, "stack", string(debug.Stack()))
 		c.AbortWithStatusJSON(http.StatusInternalServerError, respond.Body{Code: http.StatusInternalServerError, Msg: "服务内部错误"})
@@ -110,7 +109,9 @@ func (a *API) Router() *gin.Engine {
 	authed.GET("/runs", a.listRuns)
 	authed.GET("/runs/:runId", a.getRun)
 	authed.GET("/runs/:runId/logs", a.runLogs)
+	authed.GET("/runs/:runId/log.txt", a.downloadRunLog) // 这一次执行的全部日志，下载成文本
 	authed.POST("/runs/:runId/kill", a.killRun)
+	authed.GET("/logs/export", a.exportLogs) // 按条件和时间范围把执行日志打包下载
 
 	// 执行器接入接口：凭执行器接入令牌，不走管理员的登录。
 	exec := v1.Group("/executor", a.executorAuth())

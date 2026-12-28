@@ -50,6 +50,18 @@ type Instance struct {
 // TableName 是存执行器实例的表。
 func (Instance) TableName() string { return "instances" }
 
+// AppSetting 是一个应用的设置，由它的执行器随心跳报上来（自动建档、时区、保留天数）。
+type AppSetting struct {
+	App           string `gorm:"size:63;primaryKey"`
+	AutoCreate    bool   `gorm:"not null"`         // 执行器上报了库里没有的任务时自动建档
+	Timezone      string `gorm:"size:64;not null"` // 定时表达式按哪个时区算；空是 UTC
+	RetentionDays int    `gorm:"not null"`         // 执行记录和日志保留几天；-1 是永久保留
+	Updated       Time   `gorm:"type:bigint;not null"`
+}
+
+// TableName 是存应用设置的表。
+func (AppSetting) TableName() string { return "app_settings" }
+
 // Job 是一个任务：代码里声明、或者页面上手动登记的一项定时执行的工作。
 //
 // 一项任务的设置来自两处：代码里的声明（Decl）和页面上改过的项（Overrides）。

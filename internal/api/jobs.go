@@ -249,22 +249,11 @@ func (a *API) listRuns(c *gin.Context) {
 	if !ok {
 		return
 	}
-	f := runs.Filter{
-		App:      strings.TrimSpace(c.Query("app")),
-		JobName:  strings.TrimSpace(c.Query("jobName")),
-		Status:   strings.TrimSpace(c.Query("status")),
-		Trigger:  strings.TrimSpace(c.Query("trigger")),
-		Page:     page,
-		PageSize: size,
+	f, ok := a.runsFilter(c, false)
+	if !ok {
+		return
 	}
-	if v := strings.TrimSpace(c.Query("jobId")); v != "" {
-		id, err := strconv.ParseUint(v, 10, 64)
-		if err != nil || id == 0 {
-			respond.Fail(c, nil, apperr.BadRequest("jobId 不合法"))
-			return
-		}
-		f.JobID = id
-	}
+	f.Page, f.PageSize = page, size
 	items, total, err := a.runs.List(c.Request.Context(), f)
 	if err != nil {
 		respond.Fail(c, a.log, err)

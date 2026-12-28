@@ -16,6 +16,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
 
+	"github.com/Lookfukc/job-center/internal/apps"
 	"github.com/Lookfukc/job-center/internal/auth"
 	"github.com/Lookfukc/job-center/internal/config"
 	"github.com/Lookfukc/job-center/internal/console"
@@ -35,7 +36,7 @@ const (
 func newTestAPI(t *testing.T) (*API, *gin.Engine) {
 	t.Helper()
 	gin.SetMode(gin.TestMode)
-	cfg := &config.Config{Database: config.SQLiteURL(filepath.Join(t.TempDir(), "job-center.db")), ExecutorToken: testToken, RetentionDays: 7}
+	cfg := &config.Config{Database: config.SQLiteURL(filepath.Join(t.TempDir(), "job-center.db")), ExecutorToken: testToken}
 	db, err := store.Open(cfg, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	if err != nil {
 		t.Fatal(err)
@@ -48,17 +49,18 @@ func newTestAPI(t *testing.T) (*API, *gin.Engine) {
 	if _, err := svc.Bootstrap(context.Background(), testUser, testPass); err != nil {
 		t.Fatal(err)
 	}
-	jobSvc, runSvc := newJobServices(t, cfg, db)
-	a := New(cfg, slog.New(slog.NewTextHandler(io.Discard, nil)), "test", db, svc, jobSvc, runSvc)
+	settings := apps.New(db)
+	jobSvc, runSvc := newJobServices(t, cfg, db, settings)
+	a := New(cfg, slog.New(slog.NewTextHandler(io.Discard, nil)), "test", db, svc, jobSvc, runSvc, settings)
 	return a, a.Router()
 }
 
 // newJobServices 建任务和执行两个服务，接到一个假执行器上。
-func newJobServices(t *testing.T, cfg *config.Config, db *gorm.DB) (*jobs.Service, *runs.Service) {
+func newJobServices(t *testing.T, cfg *config.Config, db *gorm.DB, settings *apps.Service) (*jobs.Service, *runs.Service) {
 	t.Helper()
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	client := executor.NewClient(cfg.ExecutorToken)
-	jobSvc := jobs.New(db, log, cfg.AutoCreate, "test")
+	jobSvc := jobs.New(db, log, settings, "test")
 	runSvc := runs.New(db, log, client)
 	jobSvc.Killer = runSvc.KillRemote
 	return jobSvc, runSvc
@@ -203,7 +205,7 @@ func TestSystemInfo(t *testing.T) {
 		t.Fatalf("系统信息: %d %v", status, body)
 	}
 	info, _ := body["data"].(map[string]any)
-	if info["version"] != "test" || info["leader"] != true || info["retentionDays"] != float64(7) || info["dbDriver"] != "sqlite" || info["startedAt"] == "" {
+	if info["version"] != "test" || info["leader"] != true || info["dbDriver"] != "sqlite" || info["startedAt"] == "" {
 		t.Fatalf("系统信息不对: %v", info)
 	}
 	a.Leader = func() bool { return false }

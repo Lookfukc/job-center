@@ -16,6 +16,7 @@ import (
 
 	"gorm.io/gorm"
 
+	"github.com/Lookfukc/job-center/internal/apps"
 	"github.com/Lookfukc/job-center/internal/config"
 	"github.com/Lookfukc/job-center/internal/executor"
 	"github.com/Lookfukc/job-center/internal/jobs"
@@ -148,14 +149,15 @@ func (c *clock) Advance(d time.Duration) {
 }
 
 type env struct {
-	t     *testing.T
-	ctx   context.Context
-	db    *gorm.DB
-	clock *clock
-	jobs  *jobs.Service
-	runs  *runs.Service
-	sched *Scheduler
-	exec  *fakeExecutor
+	t       *testing.T
+	ctx     context.Context
+	db      *gorm.DB
+	clock   *clock
+	jobs    *jobs.Service
+	runs    *runs.Service
+	sched   *Scheduler
+	exec    *fakeExecutor
+	setting apps.Settings // 假执行器在心跳里报的应用设置
 }
 
 func newEnv(t *testing.T, autoCreate bool) *env {
@@ -174,15 +176,19 @@ func newEnv(t *testing.T, autoCreate bool) *env {
 	c := &clock{at: time.Date(2026, 12, 1, 8, 0, 0, 0, time.UTC)}
 	exec := newFakeExecutor(t, "executor-token")
 	client := executor.NewClient("executor-token")
-	jobsSvc := jobs.New(db, log, autoCreate, "test")
+	settings := apps.New(db)
+	jobsSvc := jobs.New(db, log, settings, "test")
 	runsSvc := runs.New(db, log, client)
 	jobsSvc.SetClock(c.Now)
 	runsSvc.SetClock(c.Now)
-	sched := New(db, log, client, jobsSvc, runsSvc, "test", time.Second, 7*24*time.Hour)
+	sched := New(db, log, client, jobsSvc, runsSvc, settings, "test", time.Second)
 	sched.now = c.Now
 	jobsSvc.Killer = runsSvc.KillRemote
-	return &env{t: t, ctx: ctx, db: db, clock: c, jobs: jobsSvc, runs: runsSvc, sched: sched, exec: exec}
+	return &env{t: t, ctx: ctx, db: db, clock: c, jobs: jobsSvc, runs: runsSvc, sched: sched, exec: exec, setting: apps.Settings{AutoCreate: autoCreate}}
 }
+
+// settings 是假执行器在心跳里报的应用设置。
+func (e *env) settings() *apps.Settings { return &e.setting }
 
 // tick 拨一下调度，并等在途的下发都发完。
 func (e *env) tick() {
@@ -195,7 +201,7 @@ func (e *env) tick() {
 func (e *env) heartbeat(specs ...model.JobSpec) {
 	e.t.Helper()
 	err := e.jobs.Heartbeat(e.ctx, jobs.HeartbeatRequest{
-		App: "demo", Address: e.exec.addr, Name: "demo-1", Version: "1.0.0", Jobs: specs,
+		Settings: e.settings(), App: "demo", Address: e.exec.addr, Name: "demo-1", Version: "1.0.0", Jobs: specs,
 	})
 	if err != nil {
 		e.t.Fatalf("心跳失败: %v", err)
@@ -604,7 +610,7 @@ func TestRoundRobinRoutes(t *testing.T) {
 	id := e.jobID("rr")
 	// 同一个任务，两个实例报的设置要一样；不一样时按地址靠后的那份算，路由策略就变了。
 	beatOther := func() {
-		e.jobs.Heartbeat(e.ctx, jobs.HeartbeatRequest{App: "demo", Address: other.addr, Name: "demo-2", Jobs: []model.JobSpec{spec}})
+		e.jobs.Heartbeat(e.ctx, jobs.HeartbeatRequest{Settings: e.settings(), App: "demo", Address: other.addr, Name: "demo-2", Jobs: []model.JobSpec{spec}})
 	}
 	beatOther()
 	if live, err := e.jobs.Live(e.ctx, "demo", e.clock.Now()); err != nil || len(live) != 2 {
@@ -660,7 +666,7 @@ func TestOnlyInstancesReportingTheJobAreUsed(t *testing.T) {
 	otherSpec := model.JobSpec{Name: "other-only"}
 	// 应用里有两个在线的实例，各报各的任务。
 	e.heartbeat(model.JobSpec{Name: "mine"})
-	e.jobs.Heartbeat(e.ctx, jobs.HeartbeatRequest{App: "demo", Address: other.addr, Name: "demo-2", Jobs: []model.JobSpec{otherSpec}})
+	e.jobs.Heartbeat(e.ctx, jobs.HeartbeatRequest{Settings: e.settings(), App: "demo", Address: other.addr, Name: "demo-2", Jobs: []model.JobSpec{otherSpec}})
 
 	if run := e.triggerAndCollect(e.jobID("mine")); run.Address != e.exec.addr {
 		t.Errorf("任务只在第一个实例里，应发给它: %q", run.Address)

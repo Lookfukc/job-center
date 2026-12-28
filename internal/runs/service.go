@@ -265,7 +265,9 @@ type Filter struct {
 	JobName  string
 	Status   string
 	Trigger  string
-	Page     int // 从 1 数
+	From     model.Time // 只要这个时刻起（含）触发的
+	To       model.Time // 只要这个时刻之前（不含）触发的
+	Page     int        // 从 1 数
 	PageSize int
 }
 
@@ -279,6 +281,32 @@ func (f *Filter) normalize() {
 	if f.PageSize > 200 {
 		f.PageSize = 200
 	}
+}
+
+// filtered 给查询 q 加上按条件挑执行记录的 where：分页、计数、导出都用它。
+func filtered(q *gorm.DB, f Filter) *gorm.DB {
+	if f.JobID != 0 {
+		q = q.Where("job_id = ?", f.JobID)
+	}
+	if f.App != "" {
+		q = q.Where("app = ?", f.App)
+	}
+	if f.JobName != "" {
+		q = q.Where("job_name = ?", f.JobName)
+	}
+	if f.Status != "" {
+		q = q.Where("status = ?", f.Status)
+	}
+	if f.Trigger != "" {
+		q = q.Where("trigger = ?", f.Trigger)
+	}
+	if !f.From.IsZero() {
+		q = q.Where("triggered >= ?", f.From)
+	}
+	if !f.To.IsZero() {
+		q = q.Where("triggered < ?", f.To)
+	}
+	return q
 }
 
 // LogFilter 是取日志的条件：从哪一行之后取、最多取几行。
@@ -299,31 +327,64 @@ func (f *LogFilter) normalize() {
 // List 按条件分页列出执行记录，新的在前。
 func (s *Service) List(ctx context.Context, f Filter) ([]View, int64, error) {
 	f.normalize()
-	q := s.selectView(ctx)
-	if f.JobID != 0 {
-		q = q.Where("job_id = ?", f.JobID)
-	}
-	if f.App != "" {
-		q = q.Where("app = ?", f.App)
-	}
-	if f.JobName != "" {
-		q = q.Where("job_name = ?", f.JobName)
-	}
-	if f.Status != "" {
-		q = q.Where("status = ?", f.Status)
-	}
-	if f.Trigger != "" {
-		q = q.Where("trigger = ?", f.Trigger)
-	}
+	base := func() *gorm.DB { return s.db.WithContext(ctx).Model(&model.JobRun{}) }
 	var total int64
-	if err := q.Count(&total).Error; err != nil {
+	if err := filtered(base(), f).Count(&total).Error; err != nil {
 		return nil, 0, err
 	}
 	var rows []View
+	q := filtered(base(), f).Select(
+		"job_runs.*, (SELECT COUNT(*) FROM run_logs WHERE run_logs.run_id = job_runs.id) AS log_lines")
 	if err := q.Order("triggered DESC, id").Limit(f.PageSize).Offset((f.Page - 1) * f.PageSize).Scan(&rows).Error; err != nil {
 		return nil, 0, err
 	}
 	return rows, total, nil
+}
+
+// ExportSize 数出按条件 f 能选出多少次执行、它们一共有多少行日志。导出前先看范围有多大。
+func (s *Service) ExportSize(ctx context.Context, f Filter) (runs, lines int64, err error) {
+	base := func() *gorm.DB { return s.db.WithContext(ctx).Model(&model.JobRun{}) }
+	if err = filtered(base(), f).Count(&runs).Error; err != nil {
+		return 0, 0, err
+	}
+	err = s.db.WithContext(ctx).Model(&model.RunLog{}).Where("run_id IN (?)", filtered(base(), f).Select("id")).Count(&lines).Error
+	return runs, lines, err
+}
+
+// Each 按条件从旧到新遍历执行记录，每条连同它的全部日志交给 fn；fn 返回错误就停下来。
+func (s *Service) Each(ctx context.Context, f Filter, fn func(run *model.JobRun, logs []model.RunLog) error) error {
+	var last model.Time
+	var lastID string
+	for page := 0; ; page++ {
+		q := filtered(s.db.WithContext(ctx).Model(&model.JobRun{}), f)
+		if page > 0 {
+			q = q.Where("(triggered > ? OR (triggered = ? AND id > ?))", last, last, lastID)
+		}
+		var rows []model.JobRun
+		if err := q.Order("triggered, id").Limit(500).Find(&rows).Error; err != nil {
+			return err
+		}
+		for i := range rows {
+			logs, err := s.AllLogs(ctx, rows[i].ID)
+			if err != nil {
+				return err
+			}
+			if err := fn(&rows[i], logs); err != nil {
+				return err
+			}
+		}
+		if len(rows) < 500 {
+			return nil
+		}
+		last, lastID = rows[len(rows)-1].Triggered, rows[len(rows)-1].ID
+	}
+}
+
+// AllLogs 取一次执行的全部日志，按写入顺序。一次执行最多保存 MaxLogLines 行。
+func (s *Service) AllLogs(ctx context.Context, runID string) ([]model.RunLog, error) {
+	var rows []model.RunLog
+	err := s.db.WithContext(ctx).Where("run_id = ?", runID).Order("seq").Find(&rows).Error
+	return rows, err
 }
 
 // Get 取一次执行。
@@ -341,7 +402,9 @@ func (s *Service) Get(ctx context.Context, runID string) (*model.JobRun, error) 
 // GetView 取页面上的一次执行（带日志行数）。
 func (s *Service) GetView(ctx context.Context, runID string) (View, error) {
 	var v View
-	res := s.selectView(ctx).Where("job_runs.id = ?", runID).Limit(1).Scan(&v)
+	res := s.db.WithContext(ctx).Model(&model.JobRun{}).Select(
+		"job_runs.*, (SELECT COUNT(*) FROM run_logs WHERE run_logs.run_id = job_runs.id) AS log_lines").
+		Where("job_runs.id = ?", runID).Limit(1).Scan(&v)
 	if res.Error != nil {
 		return View{}, res.Error
 	}
@@ -411,11 +474,11 @@ func (s *Service) HasRunning(ctx context.Context, jobID uint64) (bool, error) {
 	return n > 0, err
 }
 
-// Clean 删掉保留期之前结束的执行记录和它们的日志。返回删掉的执行数。
-func (s *Service) Clean(ctx context.Context, before time.Time, limit int) (int64, error) {
+// Clean 删掉应用 app 里在 before 之前结束的执行记录和它们的日志。返回删掉的执行数。
+func (s *Service) Clean(ctx context.Context, app string, before time.Time, limit int) (int64, error) {
 	db := s.db.WithContext(ctx)
 	var ids []string
-	if err := db.Model(&model.JobRun{}).Where("finished > 0 AND finished < ? AND status IN ?", model.FromTime(before), model.FinalStatuses()).
+	if err := db.Model(&model.JobRun{}).Where("app = ? AND finished > 0 AND finished < ? AND status IN ?", app, model.FromTime(before), model.FinalStatuses()).
 		Limit(limit).Pluck("id", &ids).Error; err != nil {
 		return 0, err
 	}
@@ -451,12 +514,6 @@ type View struct {
 	Result     string     `json:"result,omitempty"`
 	Error      string     `json:"error,omitempty"`
 	LogLines   int64      `json:"logLines"`
-}
-
-// selectView 是带日志行数的查询：日志行数用子查询数出来，省得逐行去查。
-func (s *Service) selectView(ctx context.Context) *gorm.DB {
-	return s.db.WithContext(ctx).Model(&model.JobRun{}).Select(
-		"job_runs.*, (SELECT COUNT(*) FROM run_logs WHERE run_logs.run_id = job_runs.id) AS log_lines")
 }
 
 // ViewOf 把一条执行记录转成页面上的样子。

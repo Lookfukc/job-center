@@ -15,6 +15,7 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/Lookfukc/job-center/internal/apperr"
+	"github.com/Lookfukc/job-center/internal/apps"
 	"github.com/Lookfukc/job-center/internal/model"
 	"github.com/Lookfukc/job-center/internal/schedule"
 )
@@ -27,11 +28,11 @@ const LiveAfter = 90 * time.Second
 
 // Service 管任务档案。
 type Service struct {
-	db         *gorm.DB
-	log        *slog.Logger
-	autoCreate bool // 执行器上报了库里没有的任务时，要不要自动建档
-	instance   string
-	now        func() time.Time
+	db       *gorm.DB
+	log      *slog.Logger
+	settings *apps.Service // 各应用的设置：自动建档、时区
+	instance string
+	now      func() time.Time
 
 	// Killer 用来通知执行器终止一次正在执行的执行（「顶掉上一次」的阻塞策略用）。可以不设。
 	Killer func(ctx context.Context, run *model.JobRun, reason string) error
@@ -41,8 +42,8 @@ type Service struct {
 }
 
 // New 建管任务档案的服务。instance 是这个中心自己的名字，用在任务清单对账的锁上。
-func New(db *gorm.DB, log *slog.Logger, autoCreate bool, instance string) *Service {
-	return &Service{db: db, log: log, autoCreate: autoCreate, instance: instance, now: time.Now, kills: make(chan *model.JobRun, 256)}
+func New(db *gorm.DB, log *slog.Logger, settings *apps.Service, instance string) *Service {
+	return &Service{db: db, log: log, settings: settings, instance: instance, now: time.Now, kills: make(chan *model.JobRun, 256)}
 }
 
 // SetClock 换掉看时间的地方。测试用。
@@ -225,7 +226,7 @@ func (s *Service) Update(ctx context.Context, id uint64, req model.JobOverrides)
 	cols["overrides"] = changed.JSON()
 	cols["updated"] = now
 	if stored.Cron != job.Cron {
-		cols["next_trigger"] = s.nextTrigger(stored, job.Enabled && !job.Missing, now)
+		cols["next_trigger"] = s.nextTrigger(ctx, job.App, stored, job.Enabled && !job.Missing, now)
 	}
 	if err := s.db.WithContext(ctx).Model(&model.Job{}).Where("id = ?", id).Updates(cols).Error; err != nil {
 		return View{}, err
@@ -252,7 +253,7 @@ func (s *Service) Revert(ctx context.Context, id uint64) (View, error) {
 	cols := columnMap(stored)
 	cols["overrides"], cols["updated"] = model.JobOverrides{}.JSON(), now
 	if stored.Cron != job.Cron {
-		cols["next_trigger"] = s.nextTrigger(stored, job.Enabled && !job.Missing, now)
+		cols["next_trigger"] = s.nextTrigger(ctx, job.App, stored, job.Enabled && !job.Missing, now)
 	}
 	if err := s.db.WithContext(ctx).Model(&model.Job{}).Where("id = ?", id).Updates(cols).Error; err != nil {
 		return View{}, err
@@ -292,16 +293,50 @@ func columnMap(d model.JobDecl) map[string]any {
 	}
 }
 
-// nextTrigger 算出下一次定时触发的时刻。scheduling 为假（停用、代码里已删掉）或者不定时执行时是零值。
-func (s *Service) nextTrigger(d model.JobDecl, scheduling bool, now model.Time) model.Time {
+// nextTrigger 算出下一次定时触发的时刻，按应用 app 的时区算。scheduling 为假（停用、代码里已删掉）或者不定时执行时是零值。
+func (s *Service) nextTrigger(ctx context.Context, app string, d model.JobDecl, scheduling bool, now model.Time) model.Time {
 	if !scheduling || d.Cron == "" {
 		return model.Time{}
 	}
-	next, err := schedule.Next(d.Cron, now.Time)
+	next, err := schedule.Next(d.Cron, now.Time, s.location(ctx, app))
 	if err != nil {
 		return model.Time{}
 	}
 	return model.FromTime(next)
+}
+
+// location 返回应用 app 的定时表达式按哪个时区算（执行器配置里的 timezone，没写是 UTC）。查不出来按 UTC。
+func (s *Service) location(ctx context.Context, app string) *time.Location {
+	st, err := s.settings.Get(ctx, app)
+	if err != nil {
+		s.log.Warn("读应用的设置失败，定时按 UTC 算", "app", app, "err", err)
+		return time.UTC
+	}
+	loc, err := st.Location()
+	if err != nil {
+		return time.UTC
+	}
+	return loc
+}
+
+// refreshTriggers 按应用现在的时区重算它各个任务下一次触发的时刻。应用的时区变了之后调用。
+func (s *Service) refreshTriggers(ctx context.Context, app string, now model.Time) error {
+	var list []model.Job
+	if err := s.db.WithContext(ctx).Where("app = ? AND enabled = ? AND missing = ? AND cron <> ''", app, true, false).Find(&list).Error; err != nil {
+		return err
+	}
+	for i := range list {
+		job := &list[i]
+		decl, err := job.Effective()
+		if err != nil {
+			continue // 这一行档案的设置读不出来，调度和页面也用不了它，留给人工处理
+		}
+		next := s.nextTrigger(ctx, app, decl, true, now)
+		if err := s.db.WithContext(ctx).Model(&model.Job{}).Where("id = ?", job.ID).Update("next_trigger", next).Error; err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // SetEnabled 启用或停用任务。停用时，排着队还没执行的执行作废。
@@ -312,7 +347,7 @@ func (s *Service) SetEnabled(ctx context.Context, id uint64, enabled bool) (View
 	}
 	now := model.FromTime(s.now())
 	cols := map[string]any{"enabled": enabled, "updated": now}
-	cols["next_trigger"] = s.nextTrigger(model.JobDecl{Cron: job.Cron}, enabled && !job.Missing, now)
+	cols["next_trigger"] = s.nextTrigger(ctx, job.App, model.JobDecl{Cron: job.Cron}, enabled && !job.Missing, now)
 	err = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if err := tx.Model(&model.Job{}).Where("id = ?", id).Updates(cols).Error; err != nil {
 			return err
@@ -363,7 +398,7 @@ func (s *Service) Create(ctx context.Context, req CreateRequest) (View, error) {
 	now := model.FromTime(s.now())
 	job := model.Job{
 		App: app, Name: name, FromCode: fromCode, Decl: decl.JSON(), Overrides: changed.JSON(),
-		Enabled: true, NextTrigger: s.nextTrigger(stored, true, now), Created: now, Updated: now,
+		Enabled: true, NextTrigger: s.nextTrigger(ctx, app, stored, true, now), Created: now, Updated: now,
 	}
 	apply(&job, stored)
 	if err := s.db.WithContext(ctx).Create(&job).Error; err != nil {
@@ -449,7 +484,7 @@ func (s *Service) TriggerCron(ctx context.Context, id uint64, triggerAt time.Tim
 		return nil, nil
 	}
 	now := s.now()
-	next, err := nextAfter(job.Cron, triggerAt, now)
+	next, err := nextAfter(job.Cron, triggerAt, now, s.location(ctx, job.App))
 	if err != nil {
 		s.log.Warn("定时表达式解析不了，停止这个任务的定时触发", "app", job.App, "name", job.Name, "cron", job.Cron, "err", err)
 	}
@@ -471,19 +506,19 @@ func (s *Service) TriggerCron(ctx context.Context, id uint64, triggerAt time.Tim
 	return run, nil
 }
 
-// nextAfter 算 triggerAt 之后的那一次。那一次也已经过去了（这一拍晚了，或者中间停过机）就继续往后找，找到 now 之后的第一个。
-func nextAfter(cron string, triggerAt, now time.Time) (time.Time, error) {
-	next, err := schedule.Next(cron, triggerAt)
+// nextAfter 算 triggerAt 之后的那一次，按应用 app 的时区算。那一次也已经过去了（这一拍晚了，或者中间停过机）就继续往后找，找到 now 之后的第一个。
+func nextAfter(cron string, triggerAt, now time.Time, loc *time.Location) (time.Time, error) {
+	next, err := schedule.Next(cron, triggerAt, loc)
 	if err != nil {
 		return time.Time{}, err
 	}
 	for i := 0; !next.After(now) && i < 10000; i++ {
-		if next, err = schedule.Next(cron, next); err != nil {
+		if next, err = schedule.Next(cron, next, loc); err != nil {
 			return time.Time{}, err
 		}
 	}
 	if !next.After(now) {
-		return schedule.Next(cron, now)
+		return schedule.Next(cron, now, loc)
 	}
 	return next, nil
 }

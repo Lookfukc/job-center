@@ -15,6 +15,7 @@ import (
 
 	"gorm.io/gorm"
 
+	"github.com/Lookfukc/job-center/internal/apps"
 	"github.com/Lookfukc/job-center/internal/executor"
 	"github.com/Lookfukc/job-center/internal/jobs"
 	"github.com/Lookfukc/job-center/internal/model"
@@ -36,15 +37,15 @@ const (
 
 // Scheduler 是调度循环。
 type Scheduler struct {
-	jobs      *jobs.Service
-	runs      *runs.Service
-	db        *gorm.DB
-	log       *slog.Logger
-	client    *executor.Client
-	instance  string
-	interval  time.Duration // 多久一拍
-	retention time.Duration // 执行记录保留多久
-	now       func() time.Time
+	jobs     *jobs.Service
+	runs     *runs.Service
+	settings *apps.Service
+	db       *gorm.DB
+	log      *slog.Logger
+	client   *executor.Client
+	instance string
+	interval time.Duration // 多久一拍
+	now      func() time.Time
 
 	leading   atomic.Bool
 	stop      chan struct{}
@@ -58,13 +59,13 @@ type Scheduler struct {
 }
 
 // New 建调度循环。instance 是这个中心自己的名字；interval 是多久一拍（线上 1 秒，测试可以调小）。
-func New(db *gorm.DB, log *slog.Logger, client *executor.Client, jobsSvc *jobs.Service, runsSvc *runs.Service, instance string, interval, retention time.Duration) *Scheduler {
+func New(db *gorm.DB, log *slog.Logger, client *executor.Client, jobsSvc *jobs.Service, runsSvc *runs.Service, settings *apps.Service, instance string, interval time.Duration) *Scheduler {
 	if interval <= 0 {
 		interval = time.Second
 	}
 	return &Scheduler{
-		jobs: jobsSvc, runs: runsSvc, db: db, log: log, client: client, instance: instance,
-		interval: interval, retention: retention, now: time.Now,
+		jobs: jobsSvc, runs: runsSvc, settings: settings, db: db, log: log, client: client, instance: instance,
+		interval: interval, now: time.Now,
 		stop: make(chan struct{}), done: make(chan struct{}), rr: map[string]int{},
 	}
 }
@@ -412,21 +413,48 @@ func addressIn(live []model.Instance, address string) bool {
 	return false
 }
 
-// sweep 每小时清一次保留期之外、已经结束的执行记录和它们的日志，以及一天没报心跳的实例。
+// sweep 每小时清一次各个应用保留期之外、已经结束的执行记录和它们的日志（保留天数写在各应用自己的执行器配置里，
+// -1 的永久保留），以及一天没报心跳的实例。
 func (s *Scheduler) sweep(ctx context.Context, now time.Time) {
 	if !s.lastClean.IsZero() && now.Sub(s.lastClean) < time.Hour {
 		return
 	}
 	s.lastClean = now
-	before := model.FromTime(now.Add(-s.retention))
-	for i := 0; i < 50; i++ { // 每次删 1000 条，最多 50 次：剩下的下个小时再删
-		n, err := s.runs.Clean(ctx, before.Time, 1000)
+	var apps []string
+	if err := s.db.WithContext(ctx).Model(&model.JobRun{}).Distinct().Pluck("app", &apps).Error; err != nil {
+		s.log.Warn("清理旧的执行记录失败", "err", err)
+		return
+	}
+	if len(apps) > 0 {
+		settings, err := s.settings.All(ctx)
 		if err != nil {
 			s.log.Warn("清理旧的执行记录失败", "err", err)
-			break
+			return
 		}
-		if n < 1000 {
-			break
+		type plan struct {
+			app   string
+			until time.Time
+		}
+		var plans []plan
+		for _, app := range apps {
+			if until, ok := settings[app].KeepUntil(now); ok {
+				plans = append(plans, plan{app, until})
+			}
+		}
+		for i := 0; i < 50; i++ { // 每轮每个应用删 1000 条，最多 50 轮：剩下的下个小时再删
+			n := 0
+			for _, p := range plans {
+				removed, err := s.runs.Clean(ctx, p.app, p.until, 1000)
+				if err != nil {
+					s.log.Warn("清理旧的执行记录失败", "app", p.app, "err", err)
+					i = 50
+					break
+				}
+				n += int(removed)
+			}
+			if n == 0 {
+				break
+			}
 		}
 	}
 	if err := s.db.WithContext(ctx).Where("last_beat < ?", model.FromTime(now.Add(-24*time.Hour))).

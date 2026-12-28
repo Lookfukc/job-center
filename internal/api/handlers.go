@@ -116,14 +116,12 @@ func (a *API) changePassword(c *gin.Context) {
 }
 
 type systemInfo struct {
-	Version       string     `json:"version"`
-	GoVersion     string     `json:"goVersion"`
-	StartedAt     model.Time `json:"startedAt"`
-	ServerTime    model.Time `json:"serverTime"`
-	DBDriver      string     `json:"dbDriver"`
-	AutoCreate    bool       `json:"autoCreate"`
-	RetentionDays int        `json:"retentionDays"`
-	Leader        bool       `json:"leader"` // 这个实例是不是调度主实例
+	Version    string     `json:"version"`
+	GoVersion  string     `json:"goVersion"`
+	StartedAt  model.Time `json:"startedAt"`
+	ServerTime model.Time `json:"serverTime"`
+	DBDriver   string     `json:"dbDriver"`
+	Leader     bool       `json:"leader"` // 这个实例是不是调度主实例
 }
 
 // GET /api/v1/system/info：中心的运行信息，页面的「系统信息」用它。
@@ -133,13 +131,11 @@ func (a *API) systemInfo(c *gin.Context) {
 		leader = a.Leader()
 	}
 	respond.OK(c, systemInfo{
-		Version:       a.version,
-		GoVersion:     a.goVersion,
-		StartedAt:     model.FromTime(a.started),
-		ServerTime:    model.Now(),
-		DBDriver:      config.DriverName(a.cfg.Database),
-		AutoCreate:    a.cfg.AutoCreate,
-		RetentionDays: a.cfg.RetentionDays,
-		Leader:        leader,
+		Version:    a.version,
+		GoVersion:  a.goVersion,
+		StartedAt:  model.FromTime(a.started),
+		ServerTime: model.Now(),
+		DBDriver:   config.DriverName(a.cfg.Database),
+		Leader:     leader,
 	})
 }
