@@ -41,9 +41,9 @@ job-center:
 | `job-center.server` | 空 | 调度中心地址 |
 | `job-center.app` | `spring.application.name` | 应用名。同一个程序的几个实例用同一个名字，中心按它分组、按它分配执行 |
 | `job-center.token` | 空 | 执行器接入令牌，至少 16 位 |
-| `job-center.port` | `9700` | 执行器监听的端口，`0` 表示随便挑一个空闲的 |
+| `job-center.port` | `9700` | 执行器监听的端口，0–65535。`0` 表示随便挑一个空闲的；1024 以下的端口在 Linux 上要用管理员权限才能监听。换了端口，`job-center.advertise` 里的端口要跟着改成一样的 |
 | `job-center.bind` | 空 | 只监听某块网卡的 IP，不写表示所有网卡 |
-| `job-center.advertise` | 自动取本机 IP 和端口 | 报给中心的地址（`host:port`），必须是中心能访问到的 |
+| `job-center.advertise` | 自动取本机 IP 和端口 | 报给中心的地址（`host:port`），必须是中心能访问到的。端口写 1–65535，不能写 `0` |
 | `job-center.instance-name` | 主机名 | 实例名，只用来显示 |
 | `job-center.version` | 空 | 程序版本，只用来显示 |
 | `job-center.shutdown-timeout` | `10s` | 退出时最多等正在跑的任务多久。写法如 `500ms`、`1m30s`、`2h`，只写数字按秒算 |
@@ -161,6 +161,7 @@ ctx.logger().info("开始问好", "参数", ctx.param());
 
 ## 部署时注意
 
+- `job-center.port` 是执行器自己的端口，和业务程序的 `server.port` 无关，选一个本机没被占用的就行。
 - 中心要能访问到执行器的端口。容器里多个端口不用映射到宿主机，但容器网络内要通。
 - 容器拿到的网卡 IP 中心访问不到时，用 `job-center.advertise` 写死一个能通的地址。
 - 同一台机器上起多个实例时，端口要错开（`job-center.port=0` 让它随便挑）。

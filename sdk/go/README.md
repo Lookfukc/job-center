@@ -175,8 +175,8 @@ jobcenter.Configure(file.JobCenter)
 | `app` | 应用名。同一个程序的几个实例用同一个名字。**必填** |
 | `token` | 执行器接入令牌，和中心的 `executor_token` 是同一个值，至少 16 位。**必填** |
 | `address` | 监听地址，默认 `:9700` |
-| `port`、`bind` | 监听地址的另一种写法：`port` 是端口（默认 9700，写 `0` 表示随便挑一个空闲的），`bind` 是只监听哪块网卡（默认全部）。和 `address` 只能写一种 |
-| `advertise` | 中心回调本程序用的 host:port，默认按监听地址推断（见下面） |
+| `port`、`bind` | 监听地址的另一种写法：`port` 是端口（0–65535，默认 9700，写 `0` 表示随便挑一个空闲的；1024 以下的端口在 Linux 上要用管理员权限才能监听），`bind` 是只监听哪块网卡（默认全部）。和 `address` 只能写一种 |
+| `advertise` | 中心回调本程序用的 host:port，默认按监听地址推断（见下面）。端口写 1–65535，不能写 `0` |
 | `instance-name` | 实例名，只用来显示。默认主机名 |
 | `version` | 程序版本，只用来显示 |
 | `shutdown-timeout` | 退出时最多等正在跑的任务多久。默认 10 秒；写成 `500ms`、`1m30s`、`2h`，只写数字按秒算 |
@@ -198,8 +198,8 @@ jobcenter.Configure(file.JobCenter)
 | `Center` | `JOB_CENTER_SERVER` | 调度中心地址，如 `http://job-center:8080`。**必填** |
 | `App` | `JOB_CENTER_APP` | 应用名。同一个程序的几个实例用同一个名字。**必填** |
 | `Token` | `JOB_CENTER_EXECUTOR_TOKEN` | 执行器接入令牌，和中心的 `executor_token` 是同一个值，至少 16 位。**必填** |
-| `Address` | `JOB_CENTER_EXECUTOR_ADDRESS` | 监听地址，默认 `:9700` |
-| `Advertise` | `JOB_CENTER_EXECUTOR_ADVERTISE` | 中心回调本程序用的 host:port，默认按 `Address` 推断（见下面） |
+| `Address` | `JOB_CENTER_EXECUTOR_ADDRESS` | 监听地址，默认 `:9700`。端口写 0–65535，`0` 表示随便挑一个空闲的；1024 以下的端口在 Linux 上要用管理员权限才能监听 |
+| `Advertise` | `JOB_CENTER_EXECUTOR_ADVERTISE` | 中心回调本程序用的 host:port，默认按 `Address` 推断（见下面）。端口写 1–65535，不能写 `0` |
 | `Name` | `JOB_CENTER_INSTANCE_NAME` | 实例名，只用来显示。默认主机名 |
 | `Version` | `JOB_CENTER_APP_VERSION` | 程序版本，只用来显示 |
 | `ShutdownTimeout` | — | 退出时最多等正在跑的任务多久。默认 10 秒 |
