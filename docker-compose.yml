@@ -1,62 +1,51 @@
-# job-center 的部署示例：docker compose up -d --build
+# job-center 的部署文件。镜像从 GitHub 的容器仓库拉取（ghcr.io/lookfukc/job-center），不在本机构建。
 #
 #   8080  控制台页面、管理接口、执行器接入接口，都在这一个端口上
 #
-# 配置用环境变量给：照仓库里的 .env.example 复制一份 .env 放在这个文件旁边，至少填上管理员密码和执行器接入令牌。
-# 每一项的含义见 README 的「配置」。
+# 用法（每一步的说明见 README 的「部署」）：
+#   1. 把这个文件放到服务器上的一个空目录里，比如 /opt/job-center/docker-compose.yml
+#   2. 改下面 environment 里的 JOB_CENTER_EXECUTOR_TOKEN（必填，不改容器起不来）
+#   3. 在这个目录里执行 docker compose up -d
 #
-# 想用配置文件：把下面 environment 整段删掉，照 config.example.yaml 写一份 config.yaml 放在这个文件旁边，
-# 再打开 volumes 里写着「配置文件」的那一行。两样都给时环境变量优先，所以用配置文件就不要留 environment。
-#
-# 宿主机上绑哪个地址、哪个端口，可以在启动前用环境变量 JOB_CENTER_BIND、JOB_CENTER_PORT 改
-# （它们只用于下面的端口映射，不会传进容器），也可以直接改 ports 那一行。
+# 配置就写在下面的 environment 里，不需要别的文件。每一项的含义见 README 的「配置」。
 
 services:
   job-center:
-    build:
-      context: .
-      args:
-        VERSION: "${JOB_CENTER_VERSION:-0.2.1}"
-        VCS_REF: "${JOB_CENTER_VCS_REF:-unknown}"
-        # 构建时的下载源。国内网络在启动前设成镜像源，例如：
-        #   GOPROXY=https://goproxy.cn,direct NPM_CONFIG_REGISTRY=https://registry.npmmirror.com docker compose up -d --build
-        GOPROXY: "${GOPROXY:-https://proxy.golang.org,direct}"
-        NPM_CONFIG_REGISTRY: "${NPM_CONFIG_REGISTRY:-https://registry.npmjs.org/}"
-    # 用发布出来的镜像时把 JOB_CENTER_IMAGE 设成镜像名和版本（如 ghcr.io/lookfukc/job-center:0.2.1），
-    # 删掉上面的 build，启动时不加 --build
-    image: ${JOB_CENTER_IMAGE:-job-center:latest}
+    # 发布出来的镜像。升级时把版本号改成新的。所在的网络拉不下来时，先在能访问的机器上拉取、
+    # 用 docker save / docker load 搬过来，或者推到自己的仓库后把这里换成自己的地址
+    image: ghcr.io/lookfukc/job-center:0.3.0
     container_name: job-center
     restart: unless-stopped
-    # 收到退出信号后先把在途请求做完、放掉调度主实例的锁，最多 15 秒
+    # 收到退出信号后先把在途请求做完、放掉调度主实例的锁，最多等 15 秒
     stop_grace_period: 20s
     ports:
+      # 前面是机器上的地址和端口，后面是容器里的端口（固定 8080）。
       # 各个业务程序（执行器）要能访问到中心：它们向这个端口报心跳，中心按它们报的地址回调。
-      # 默认对所有网卡开放；只给本机的程序用、或者前面有 Nginx 等反向代理时，把地址设成 127.0.0.1。
-      - "${JOB_CENTER_BIND:-0.0.0.0}:${JOB_CENTER_PORT:-8080}:8080"
-    # 这些值来自启动时的环境或者旁边的 .env 文件，变成容器里的环境变量；没设的用冒号后面的默认值。
-    # 中心在容器里固定监听 8080，要换端口改上面的端口映射。
+      # 只让本机访问时把前面写成 127.0.0.1:8080；8080 被占了就换成别的端口
+      - "8080:8080"
     environment:
-      JOB_CENTER_ADDRESS: ":8080"
-      JOB_CENTER_ADMIN_USER: "${JOB_CENTER_ADMIN_USER:?没有设置管理员用户名，照 .env.example 填一份 .env}"
-      JOB_CENTER_ADMIN_PASSWORD: "${JOB_CENTER_ADMIN_PASSWORD:?没有设置管理员密码，照 .env.example 填一份 .env}"
-      JOB_CENTER_EXECUTOR_TOKEN: "${JOB_CENTER_EXECUTOR_TOKEN:?没有设置执行器接入令牌（至少 16 位），照 .env.example 填一份 .env}"
-      JOB_CENTER_DATABASE: "${JOB_CENTER_DATABASE:-sqlite:///data/job-center.db}"
-      JOB_CENTER_TIMEZONE: "${JOB_CENTER_TIMEZONE:-}"
-      JOB_CENTER_AUTO_CREATE: "${JOB_CENTER_AUTO_CREATE:-false}"
-      JOB_CENTER_TRUST_PROXY: "${JOB_CENTER_TRUST_PROXY:-false}"
-      JOB_CENTER_RETENTION_DAYS: "${JOB_CENTER_RETENTION_DAYS:-30}"
-      JOB_CENTER_ACCESS_TOKEN_TTL: "${JOB_CENTER_ACCESS_TOKEN_TTL:-2h}"
-      JOB_CENTER_REFRESH_TOKEN_TTL: "${JOB_CENTER_REFRESH_TOKEN_TTL:-7d}"
-      JOB_CENTER_LOG_LEVEL: "${JOB_CENTER_LOG_LEVEL:-info}"
-      JOB_CENTER_LOG_FORMAT: "${JOB_CENTER_LOG_FORMAT:-text}"
+      # 必填。执行器接入令牌：一串至少 16 位的随机字符（生成一个：openssl rand -hex 16）。
+      # 每个业务程序的执行器配置里要写同一个值。这里留着的 CHANGE_ME 不够 16 位，中心会拒绝启动
+      JOB_CENTER_EXECUTOR_TOKEN: "CHANGE_ME"
+      # 管理员账号 admin / admin。库里一个管理员都没有时（第一次启动）用它创建；之后在这里改不起作用，
+      # 改密码在控制台的「修改密码」里
+      JOB_CENTER_ADMIN_USER: "admin"
+      JOB_CENTER_ADMIN_PASSWORD: "admin"
+      # 数据库。不写就是 SQLite，文件在下面挂进来的数据卷里。换 MySQL、PostgreSQL 时把地址写在这里：
+      #   mysql://用户:密码@主机:3306/job_center?charset=utf8mb4
+      #   postgres://用户:密码@主机:5432/job_center?sslmode=disable
+      # JOB_CENTER_DATABASE: "sqlite:///data/job-center.db"
     volumes:
-      # 配置文件（可选）：用配置文件时打开这一行，并删掉上面 environment 整段
-      # - ./config.yaml:/etc/job-center/config.yaml:ro
-      # 用命名卷最省事；要放到指定目录就换成绑定挂载，并保证目录对 UID 1000 可写：
-      #   - ./data:/data
+      # 任务档案、执行记录、日志、管理员账号都在这个数据卷里，换版本、重建容器都不会丢
       - job-center-data:/data
+      # 想把数据直接放在这个文件旁边的 data 目录里（方便备份）：注释掉上面那一行，换成下面这一行，
+      # 并先建好目录、让运行账号能写：mkdir -p data && chown 1000:1000 data（Windows、macOS 上不用 chown）
+      # - ./data:/data
+      # 想用配置文件而不是 environment：在这个文件旁边建一个 config 目录，照 config.example.yaml 写一份
+      # config.yaml 放进去，打开下面这一行，并把上面的 environment 整段删掉（两样都给时环境变量优先）
+      # - ./config:/etc/job-center:ro
     healthcheck:
-      # 镜像里没有 curl/wget，用 job-center 自带的探活子命令（不带参数时按启动时同样的办法找配置）
+      # 镜像里没有 curl/wget，用 job-center 自带的探活子命令
       test: ["CMD", "/job-center", "healthcheck"]
       interval: 30s
       timeout: 5s

@@ -1,0 +1,17 @@
+# 本地测试用的配置：只给 deploy/local-test/docker-compose.yml 用，config 目录挂进容器的 /etc/job-center，中心启动时找到它。
+# 令牌是写死的测试值，端口只绑在本机的 127.0.0.1 上。
+# 每一项的含义见仓库根目录的 config.example.yaml。
+# 改了这个文件后重启容器才生效：docker compose -f deploy/local-test/docker-compose.yml restart（只改配置、没改代码时不用重新构建）
+
+# 容器里固定监听 8080；对外的端口在 docker-compose.yml 里（默认 127.0.0.1:18090）
+address: ":8080"
+
+# SQLite，文件在 docker-compose.yml 挂进来的数据卷里。要试 MySQL、PostgreSQL 就换成对应的地址，写法见 config.example.yaml
+database: "sqlite:///data/job-center.db"
+
+# 登录控制台的账号：http://127.0.0.1:18090
+admin_user: "admin"
+admin_password: "admin"
+
+# 执行器接入令牌（至少 16 位）。连到这套中心上的执行器要用同一个值
+executor_token: "local-test-executor-token-0001"

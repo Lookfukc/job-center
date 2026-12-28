@@ -1,7 +1,7 @@
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 LDFLAGS = -s -w -X main.version=$(VERSION)
 
-.PHONY: all web build test vet dev clean docker up down sdk-test sdk-e2e sdk-vet \
+.PHONY: all web build test vet dev clean docker up down local-up local-down sdk-test sdk-e2e sdk-vet \
 	java-package java-test java-e2e
 
 all: web build
@@ -62,9 +62,16 @@ VCS_REF ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo unknown)
 docker:
 	docker build --build-arg VERSION=$(VERSION) --build-arg VCS_REF=$(VCS_REF) -t job-center:$(VERSION) .
 
-# 用 docker-compose.yml 起一套。照 config.example.yaml 写一份 config.yaml 放在仓库根目录。
+# 用仓库根目录的 docker-compose.yml 起一套：拉的是发布出来的镜像。执行器接入令牌写在那个文件里，启动前要改（见 README 的「部署」）。
 up:
-	docker compose up -d --build
+	docker compose up -d
 
 down:
 	docker compose down
+
+# 本地测试当前源码：用 deploy/local-test 里的文件从源码构建镜像再启动（见 deploy/local-test/README.md）。
+local-up:
+	docker compose -f deploy/local-test/docker-compose.yml up -d --build
+
+local-down:
+	docker compose -f deploy/local-test/docker-compose.yml down

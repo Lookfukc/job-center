@@ -1,217 +1,326 @@
 # job-center
 
 [![CI](https://github.com/Lookfukc/job-center/actions/workflows/ci.yml/badge.svg)](https://github.com/Lookfukc/job-center/actions/workflows/ci.yml)
-[![Release](https://github.com/Lookfukc/job-center/actions/workflows/release.yml/badge.svg)](https://github.com/Lookfukc/job-center/actions/workflows/release.yml)
-[![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
+[![Release](https://img.shields.io/github/v/release/Lookfukc/job-center)](https://github.com/Lookfukc/job-center/releases)
+[![Go SDK](https://img.shields.io/github/v/release/Lookfukc/job-center/sdk/go?label=go%20sdk)](https://github.com/Lookfukc/job-center/tree/sdk/go)
+[![Java Starter](https://img.shields.io/maven-central/v/io.github.lookfukc/job-center-spring-boot-starter)](https://central.sonatype.com/artifact/io.github.lookfukc/job-center-spring-boot-starter)
+[![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 
-定时任务调度中心。到点把任务派给业务程序去跑，每一次执行都有记录、有日志。
+轻量的定时任务调度中心，Go 写的，自带控制台。任务在业务程序的代码里声明（像 Spring 的 `@Scheduled`），
+什么时候跑、超时多久、失败重试几次都写在一处，启动后自动登记到调度中心；在页面上能看到每个任务的执行记录和日志，也能临时改设置、手动执行、终止执行。
 
-- **一个可执行文件**：控制台、管理接口、执行器接口在同一个端口，配置写在一个 YAML 文件里或者用环境变量给。数据可以放 SQLite、MySQL 或 PostgreSQL，换一种只要改一行。
-- **任务写在代码里**：时间表、超时、阻塞策略、路由策略、重试次数随程序启动报给中心；页面上可以改，也可以撤掉改动，回到代码里的声明。
-- **两套 SDK**：Go SDK 只依赖标准库；Spring Boot Starter 从 JDK 8、Spring Boot 2.1 起可用。
-- **每一次执行都有据可查**：先登记再下发，日志边跑边推到中心，失败了按设置重试，超时了自动终止。
-- **可以跑多个实例**：共用一个数据库，自动选出一个负责调度，其余只提供页面和接口。
+- **代码即配置**：任务和设置一起声明在代码里，不用在页面上一个个建。想调 cron、加超时，在页面上改完立即生效，不用发版。
+- **两种语言的接入方式**：Spring Boot 用 starter，`@JobCenterJob` 标在方法上；Go 用 SDK，一个结构体登记一个函数。两边功能对等。
+- **一个可执行文件**：控制台、管理接口、执行器接口在同一个端口。部署时只有执行器接入令牌是必填的，其余都有默认值。数据可以放 SQLite、MySQL 或 PostgreSQL，换一种只要改一行。
+- **中心不依赖任何中间件**：没有 MQ、没有 etcd，数据库之外什么都不用装。
+
+```
+        ┌────────────┐  心跳（任务清单、应用设置）  ┌──────────────────┐
+        │            │ ─────────────────────────▶│                  │
+        │  业务程序   │                           │    调度中心       │◀── 浏览器打开控制台
+        │ + 执行器    │ ◀─────────────────────────│  （调度 + 存储）   │
+        │            │  到点了：下发执行、问下落    │                  │
+        └────────────┘  ─────────────────────────▶│                  │
+                                       日志、结果   └──────────────────┘
+```
+
+- [工作方式](#工作方式)
+- [部署](#部署)
+- [配置](#配置)
+- [接入业务程序](#接入业务程序)
+- [时区](#时区)
+- [控制台](#控制台)
+- [本地测试](#本地测试)
+- [反向代理](#反向代理)
+- [目录结构](#目录结构)
+- [参与开发](#参与开发)
+- [发布新版本](#发布新版本)
 
 ## 工作方式
 
-```
-业务程序（执行器）                         调度中心                     浏览器
-┌─────────────────────┐               ┌────────────────┐
-│ Go SDK              │ ① 心跳        │                │
-│ Spring Boot Starter │ ────────────► │                │
-│                     │   我是谁、    │   job-center   │ ◄─── 登录
-│                     │   我有哪些任务 │                │      管理任务
-│                     │ ② 下发执行    │                │      看执行记录和日志
-│    按时间表跑任务    │ ◄──────────── │                │
-│                     │ ③ 推日志      │                │
-│                     │ ────────────► │                │
-│                     │ ④ 报结果      │                │
-│                     │ ────────────► │                │
-└─────────────────────┘               └────────────────┘
-```
+1. 业务程序启动后向调度中心报心跳，带上自己声明的任务清单和这个应用的设置（时区这些）。默认 30 秒一次。
+2. 中心把任务清单记下来。代码里声明了、中心里还没有的任务，可以自动建档，也可以在页面上点一下「创建」。
+3. 到了 cron 指定的时间，中心把执行下发给这个应用的一个在线实例，业务程序里的执行器调用你写的函数。
+4. 执行过程中的日志分批报给中心。结束后中心记下结果；失败了按任务的重试设置再来。
+5. 执行器进程挂了、网络断了，中心发现后把这次执行标成「失联」，不会留下永远「执行中」的记录。
 
-1. 业务程序启动后向中心报心跳，带上自己声明的任务清单。默认 30 秒一次。
-2. 中心按每项任务的时间表算出下一次触发时间。到点了先把这次执行登记进数据库，再发给该应用的一个在线实例。
-3. 任务跑的过程中，执行器把日志一批一批推给中心。
-4. 任务结束，执行器把结果报给中心。失败了按任务的重试设置再试。
+设置在两个地方都能写：代码里是默认值，页面上改过的项优先，随时能在页面上撤掉回到代码里的值。
 
-中心不依赖消息队列。执行器和中心之间是 HTTP + JSON，接口见 [docs/protocol.md](docs/protocol.md)，照着它可以写其它语言的 SDK。
+中心可以同时跑多个实例（共用一个数据库），调度只由其中一个来做，它挂了别的实例自动接上。
 
-## 快速开始
+## 部署
 
-### Docker Compose
+镜像发布在 GitHub 的容器仓库：`ghcr.io/lookfukc/job-center`。用自己的 `docker run` 或者 compose 文件把它启动起来，把配置项给上就行。
 
-```sh
-git clone https://github.com/Lookfukc/job-center.git
-cd job-center
-cp .env.example .env
-```
+### 运行它需要的三样东西
 
-编辑 `.env`，至少填上两项：`JOB_CENTER_ADMIN_PASSWORD`（管理员密码）和 `JOB_CENTER_EXECUTOR_TOKEN`（执行器接入令牌，至少 16 位）。
+| 要给的 | 怎么给 |
+| --- | --- |
+| 端口 | 把容器的 `8080` 映射出来。控制台页面、管理接口、执行器接入接口都在这一个端口上，业务程序也要能访问到它 |
+| 数据目录 | 挂一个卷到 `/data`。任务档案、执行记录、日志、管理员账号都在里面，换版本、重建容器不会丢 |
+| 配置项 | 用环境变量给（`docker run` 的 `-e`，或者 compose 的 `environment`）。**只有执行器接入令牌是必填的**，其余不写就用默认值 |
 
-```sh
-docker compose up -d --build
-```
+机器上装好 Docker 就行。
 
-打开 <http://127.0.0.1:8080>，用 `.env` 里的管理员账号登录。
+### 配置项
 
-想用配置文件：把 `docker-compose.yml` 里的 `environment` 整段删掉，照 [config.example.yaml](config.example.yaml) 写一份 `config.yaml` 放在同一目录，再打开 `volumes` 里写着「配置文件」的那一行。
+| 环境变量 | 默认值 | 说明 |
+| --- | --- | --- |
+| `JOB_CENTER_EXECUTOR_TOKEN` | **没有，必填** | 执行器接入令牌，至少 16 位的随机字符。业务程序连中心时要带同一个值。生成一个：`openssl rand -hex 16` |
+| `JOB_CENTER_ADMIN_USER` | `admin` | 管理员用户名。数据库里还没有管理员时（第一次启动），用它创建第一个 |
+| `JOB_CENTER_ADMIN_PASSWORD` | `admin` | 管理员密码。不能为空、不能带空白字符 |
+| `JOB_CENTER_DATABASE` | `sqlite:///data/job-center.db` | 数据库地址。不写就是 SQLite，文件在上面挂的数据目录里。MySQL、PostgreSQL 的写法见[数据库](#数据库) |
+| `JOB_CENTER_ADDRESS` | `:8080` | 容器里的监听地址，固定 8080。想换个端口访问，改端口映射就行，不用动它 |
 
-### 直接用镜像
+全部配置项和它们的意思见[配置](#配置)。
 
-配置用环境变量传进去，至少给管理员账号、密码和执行器接入令牌三项：
+### 用 docker run
 
 ```sh
-docker run -d --name job-center \
+docker pull ghcr.io/lookfukc/job-center:0.3.0
+
+docker run -d \
+  --name job-center \
+  --restart unless-stopped \
   -p 8080:8080 \
-  -e JOB_CENTER_ADMIN_USER=admin \
-  -e JOB_CENTER_ADMIN_PASSWORD='<管理员密码>' \
   -e JOB_CENTER_EXECUTOR_TOKEN='<至少 16 位的令牌>' \
   -v job-center-data:/data \
-  --restart unless-stopped \
-  ghcr.io/lookfukc/job-center:0.2.1
+  ghcr.io/lookfukc/job-center:0.3.0
 ```
 
-数据库不写就是 SQLite，文件在 `/data` 卷里。要用配置文件，把它挂到 `/etc/job-center/config.yaml`；两样都给时环境变量优先。镜像里不带配置：管理员密码、令牌不打进镜像。镜像标签：`0.2.1` 这样的具体版本、`0.2` 这样的次版本、`latest`。支持 `linux/amd64` 和 `linux/arm64`。
-
-### 下载可执行文件
-
-在 [Releases](https://github.com/Lookfukc/job-center/releases) 里下载对应平台的压缩包（`job-center_<版本>_<系统>_<架构>.tar.gz`，Windows 是 `.zip`），里面是可执行文件和配置样例。解压后：
+要多给一项配置就多加一行 `-e`，比如换成 MySQL：
 
 ```sh
-cp config.example.yaml config.yaml   # 改好 admin_password、executor_token
-./job-center
+  -e JOB_CENTER_DATABASE='mysql://用户:密码@主机:3306/job_center?charset=utf8mb4' \
 ```
 
-默认监听 8080 端口，不带参数读当前目录的 `config.yaml`。不用配置文件的话，把那两项用环境变量 `JOB_CENTER_ADMIN_PASSWORD`、`JOB_CENTER_EXECUTOR_TOKEN` 传进去也行。
+### 写进自己的 compose 文件
 
-### 从源码构建
+把下面这一段加到你自己的 `docker-compose.yml` 里，和别的服务放在一起：
 
-需要 Go 1.25 和 Node.js 22。
+```yaml
+services:
+  job-center:
+    image: ghcr.io/lookfukc/job-center:0.3.0
+    container_name: job-center
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    environment:
+      JOB_CENTER_EXECUTOR_TOKEN: "<至少 16 位的令牌>"
+      # 下面两项可选，不写用默认值
+      # JOB_CENTER_ADMIN_PASSWORD: "<自己的密码>"
+      # JOB_CENTER_DATABASE: "mysql://用户:密码@主机:3306/job_center?charset=utf8mb4"
+    volumes:
+      - job-center-data:/data
+
+volumes:
+  job-center-data:
+```
+
+文件里已经有 `volumes:` 这一段的话，把 `job-center-data:` 加到它下面就行，不要重复写。
+
+业务程序也在这个 compose 文件里时，它配置里的中心地址可以直接写 `http://job-center:8080`（服务名）。
+
+仓库根目录的 [`docker-compose.yml`](docker-compose.yml) 是一份写好的完整版（多了健康检查和日志大小限制），想直接用或者抄一段都可以。
+
+### 启动之后
+
+1. **确认起来了**：`docker logs job-center`（compose 启动的用 `docker compose logs`）。能看到 `job-center 启动` 和 `开始监听` 两行就是正常的。容器一直在重启，就是配置项有问题，日志的最后一行写着原因，最常见的是令牌没给、或者不够 16 位。
+2. **登录**：浏览器打开 `http://机器的地址:8080`，账号 `admin`，密码 `admin`。
+3. **接入业务程序**：在业务程序的配置文件里写上中心地址、应用名、令牌，见[接入业务程序](#接入业务程序)。想先看一眼效果，可以在自己电脑上跑[中心自带的示例执行器](#运行中心自带的示例执行器)。
+
+### 改了配置之后
+
+改完 `-e` 的值或者 compose 里的 `environment`，重新启动一次就生效：`docker run` 启动的，先 `docker rm -f job-center`，再用同样的命令跑一遍；compose 启动的，改完执行 `docker compose up -d`，它会按新的配置重建容器。数据在数据卷里，不会丢。
+
+- **换了执行器接入令牌**：所有业务程序的配置也要换成新令牌并重启，否则它们的心跳会被拒绝。
+- **换了管理员用户名或密码**：只在库里一个管理员都没有时才生效。已经启动过的，改密码请到页面上。
+- **换了数据库地址**：等于换了一个空的库，原来库里的数据不会跟过去。
+
+### 日常维护
 
 ```sh
-git clone https://github.com/Lookfukc/job-center.git
-cd job-center
-make all      # 构建控制台页面，再编译出 bin/job-center
-cp config.example.yaml config.yaml   # 同上
-./bin/job-center
+docker logs -f --tail 100 job-center            # 看日志
+docker stop job-center && docker start job-center   # 停止、再启动
 ```
+
+**备份数据**：把数据卷里的内容打成一个包。卷的名字：`docker run` 启动的就是 `job-center-data`；compose 启动的前面带项目名（`<项目名>_job-center-data`，用 `docker volume ls` 能看到）。
+
+```sh
+docker run --rm -v job-center-data:/data -v "$PWD":/backup alpine \
+  tar czf /backup/job-center-data-$(date +%F).tgz -C /data .
+```
+
+**恢复**：先停掉中心，把包解开回数据卷，再启动：
+
+```sh
+docker stop job-center
+docker run --rm -v job-center-data:/data -v "$PWD":/backup alpine \
+  sh -c 'rm -rf /data/* && tar xzf /backup/job-center-data-日期.tgz -C /data'
+docker start job-center
+```
+
+用 MySQL、PostgreSQL 时按它们自己的方式备份，中心这边没有别的东西要备。
+
+**升级**：换成新版本的镜像再启动。新版本第一次启动时会自己把表结构补齐，不用手工做任何事。
+
+```sh
+docker pull ghcr.io/lookfukc/job-center:<新版本号>
+docker rm -f job-center
+# 用和第一次一样的 docker run 命令再跑一遍，镜像版本换成新的
+```
+
+**卸载**：
+
+```sh
+docker rm -f job-center                 # 删容器，数据留着
+docker volume rm job-center-data        # 连数据一起删，所有记录清空，找不回来
+```
+
+### 不用 Docker：直接运行可执行文件
+
+到 [Releases](https://github.com/Lookfukc/job-center/releases) 下载对应平台的压缩包，解开后只有一个可执行文件，里面已经带着控制台页面：
+
+```sh
+tar xzf job-center_0.3.0_linux_amd64.tar.gz
+JOB_CENTER_EXECUTOR_TOKEN='<至少 16 位的令牌>' ./job-center
+```
+
+数据默认写在启动目录下的 `data/` 里。要长期运行，把启动命令交给 systemd 之类的进程管理器，环境变量写在它的配置里。
+
+<details>
+<summary>配置写在文件里，而不是环境变量</summary>
+
+照仓库里的 [`config.example.yaml`](config.example.yaml) 写一份 `config.yaml`，启动时用 `-c` 指定它；用 Docker 时把它挂成容器里的 `/etc/job-center/config.yaml`，中心启动时会自己找到。
+配置文件里的项和环境变量一一对应，见[配置](#中心的配置)。两样都给时环境变量优先。
+
+</details>
+
+### 常见问题
+
+<details>
+<summary>镜像拉不下来</summary>
+
+`ghcr.io` 访问不了时，在能访问的机器上拉取后搬过来：
+
+```sh
+docker pull ghcr.io/lookfukc/job-center:0.3.0
+docker save ghcr.io/lookfukc/job-center:0.3.0 | gzip > job-center.tar.gz
+# 拷到服务器上之后
+docker load < job-center.tar.gz
+```
+
+也可以把它推到自己的镜像仓库，启动时用自己的地址。
+
+</details>
+
+<details>
+<summary>容器一直在重启</summary>
+
+看日志的最后一行（`docker logs job-center --tail 100`），常见的几种：
+
+| 日志里说 | 怎么办 |
+| --- | --- |
+| `必须设置 executor_token` 或 `executor_token 至少 16 位` | `JOB_CENTER_EXECUTOR_TOKEN` 没给，或者不够 16 位 |
+| `admin_password 不合法` | 密码是空的，或者里面带了空格、换行 |
+| `database 取值非法` | 数据库地址的开头要是 `sqlite://`、`mysql://` 或 `postgres://` |
+| 连不上数据库 | 地址、账号、密码不对，或者数据库没允许这个机器访问 |
+
+</details>
+
+<details>
+<summary>页面能打开，但业务程序一直不出现在「执行器」里</summary>
+
+- 业务程序的配置里，中心地址（`server`）要是业务程序**能访问到**的地址。业务程序也在 Docker 里时，`localhost` 指的是它自己所在的容器。
+- 令牌要和 `JOB_CENTER_EXECUTOR_TOKEN` 完全一样。
+- 执行器监听的地址（`advertise`）要是**中心能访问到**的地址：业务程序在 Docker 里、中心在宿主机上时，不能写 `127.0.0.1`，要写容器名或宿主机在 Docker 网络里的地址。
+
+看业务程序的启动日志，连不上时它会一直报原因。
+
+</details>
+
+<details>
+<summary>任务到了点却没有执行</summary>
+
+- 任务是停用状态，或者代码里已经删掉了这个任务（列表里有「代码里没有」标记）。
+- 这个应用没有在线的实例，或者在线的实例没有上报这个任务（看「执行器」页）。
+- 时区不对：定时表达式按应用的时区算，没写时区就是 UTC。比如写了 `0 0 2 * * *` 又没配时区，跑的是 UTC 的凌晨 2 点，不是北京时间的。在业务程序的配置里写上 `timezone`，见[时区](#时区)。
+
+「执行记录」页里能看到每一次执行的下落：没下发出去的会标成失败或已跳过，并写明原因。
+
+</details>
+
+<details>
+<summary>忘记管理员密码</summary>
+
+管理员账号只在库里一个管理员都没有时才按配置创建。把数据卷删掉再启动，中心就会按配置里的账号重建，代价是任务档案和执行记录也一起清空。
+
+只想改密码、不想丢数据：直接更新库里 `admins` 表的密码哈希（bcrypt）。
+
+</details>
 
 ## 配置
 
-配置写在一份 YAML 文件里，或者用环境变量给；两样都给时环境变量优先。两种写法：
+配置分两处，各管各的：
 
-```sh
-cp config.example.yaml config.yaml   # 写配置文件：照着改
-./job-center -c config.yaml
+| 配什么 | 写在哪 |
+| --- | --- |
+| 中心自己：监听地址、数据库、管理员账号、执行器接入令牌 | 中心的 `docker-compose.yml`（环境变量），或者一份配置文件 |
+| 业务程序怎么连中心：中心在哪、我是哪个应用、令牌 | 业务程序自己的配置文件里的 `job-center` 段 |
+| 每个应用在中心那边的设置：自动建档、时区、记录保留天数、日志级别 | 同上，和连接配置写在一起，随心跳报给中心 |
 
-./job-center                         # 或者只用环境变量（管理员账号、密码、令牌三项必填）
-```
+业务程序的配置写在它自己的配置文件里：Go 用 YAML、TOML 或 JSON，Spring 用 `application.yml`。写法见[接入业务程序](#接入业务程序)。
 
-不带 `-c` 时先找当前目录的 `config.yaml`，再找 `/etc/job-center/config.yaml`（容器镜像里约定的位置），都没有就只用环境变量。环境变量名是项名换成大写再加 `JOB_CENTER_` 前缀：`admin_password` 对应 `JOB_CENTER_ADMIN_PASSWORD`，`log.level`、`log.format` 对应 `JOB_CENTER_LOG_LEVEL`、`JOB_CENTER_LOG_FORMAT`。Docker 部署一般用环境变量，完整的变量清单见 [.env.example](.env.example)。
+### 中心的配置
 
-[config.example.yaml](config.example.yaml) 带了每一项的注释。全部的项：
+| 项（环境变量） | 配置文件里 | 默认值 | 说明 |
+| --- | --- | --- | --- |
+| `JOB_CENTER_EXECUTOR_TOKEN` | `executor_token` | **没有默认值** | 执行器接入令牌，至少 16 位。执行器连中心、中心回调执行器，都要带上它 |
+| `JOB_CENTER_ADMIN_USER` | `admin_user` | `admin` | 管理员用户名。库里一个管理员都没有时（第一次启动），用它创建第一个 |
+| `JOB_CENTER_ADMIN_PASSWORD` | `admin_password` | `admin` | 管理员密码。不能为空、不能带空白字符 |
+| `JOB_CENTER_DATABASE` | `database` | `sqlite:///data/job-center.db` | 数据库地址，写法见[数据库](#数据库) |
+| `JOB_CENTER_ADDRESS` | `address` | `:8080` | 监听地址。容器里固定 8080，换端口改 Compose 的端口映射就行 |
 
-| 项 | 默认 | 说明 |
-| --- | --- | --- |
-| `admin_user` | **必填** | 管理员用户名。数据库里还没有管理员时，用它创建第一个 |
-| `admin_password` | **必填** | 管理员密码。不能为空，不能含空白字符 |
-| `executor_token` | **必填** | 执行器接入令牌，至少 16 位。每个执行器的 SDK 里配同一个值 |
-| `database` | `sqlite://data/job-center.db` | 数据库地址。不写就是启动目录下 `data/job-center.db` 这个 SQLite 文件，容器里是 `/data` 卷。见[数据库](#数据库) |
-| `address` | `:8080` | 监听地址。控制台、管理接口、执行器接口都在这个端口上 |
-| `timezone` | 服务器的系统时区 | 可不写。时间表按它计算，写时区名，如 `Asia/Shanghai`。容器镜像里系统时区是 UTC，不写就按 UTC 算 |
-| `auto_create` | `false` | 执行器上报了而库里没有的任务，是否自动建档。见[自动建档](#自动建档) |
-| `retention_days` | `30` | 执行记录和日志保留多少天，过期的自动清理。1–3650 |
-| `trust_proxy` | `false` | 放在 Nginx 等反向代理后面时设成 `true`，日志里记的是访客的真实地址 |
-| `access_token_ttl` | `2h` | 登录态的有效期，至少 1 分钟 |
-| `refresh_token_ttl` | `7d` | 「保持登录」的有效期，不短于上一项，最长 `365d` |
-| `log.level` | `info` | `debug`、`info`、`warn`、`error` |
-| `log.format` | `text` | `text` 或 `json` |
+**只有执行器接入令牌是必填的**，其余四项不写就用默认值。配置写在环境变量或者配置文件里都行，两样都给时环境变量优先。
 
-时长写成 `30m`、`2h`、`7d` 这样。项名写错、同一项写了两遍、值的类型不对，启动时会直接报出来并带上行号，不会悄悄用默认值；环境变量的值写错了，报错里会点名是哪个变量。改了配置要重启进程才生效。
+中心自己的日志固定是 info 级别的文本，用 `docker compose logs` 看。访问令牌 2 小时过期，页面会自动续，不用管。
+
+### 应用的设置
+
+每一项都是可选的，写在**业务程序的执行器配置**里，和「中心在哪」写在一起：
+
+| 项 | Go 里的键 | Spring 里的属性 | 默认 | 说明 |
+| --- | --- | --- | --- | --- |
+| 自动建档 | `auto-create` | `job-center.auto-create` | `false` | 执行器上报了、中心里还没有的任务，自动建档。没开就在控制台的「执行器」页点「创建」 |
+| 时区 | `timezone` | `job-center.timezone` | `UTC` | 这个应用的定时表达式按哪个时区算，比如 `Asia/Shanghai`。见[时区](#时区) |
+| 记录保留天数 | `retention-days` | `job-center.retention-days` | `30` | 中心给这个应用的执行记录和日志留多少天，过了就清。`-1` 一直留着 |
+| 日志级别 | `log-level` | `job-center.log-level` | `info` | 任务执行时的日志报哪些级别到中心：`debug`、`info`、`warn`、`error` 及更严重的 |
+
+这些设置**按应用生效**，同一个应用的各个实例要配成一样，中心以最近一次心跳为准。
+控制台「执行器」页的应用清单里，能看到每个应用现在生效的是哪几个值。
 
 ### 数据库
 
-`database` 开头的类型名决定用哪一种，换一种只要改这一行（整项不写就是第一行）：
+`database`（`JOB_CENTER_DATABASE`）的写法：
 
-```yaml
-# SQLite：单文件，不用另装数据库。路径可以写绝对的，也可以写相对的（相对于启动时所在的目录）
-database: "sqlite:///data/job-center.db"
-
-# MySQL：mysql://用户:密码@主机:3306/库名
-database: "mysql://root:password@db-host:3306/job_center?charset=utf8mb4"
-
-# PostgreSQL：postgres://用户:密码@主机:5432/库名
-database: "postgres://job_center:secret@db-host:5432/job_center?sslmode=disable"
+```text
+sqlite:///data/job-center.db                                   SQLite，默认值。也可以写相对路径：sqlite://data/job-center.db
+mysql://用户:密码@主机:3306/job_center?charset=utf8mb4          MySQL，库名后面可以带驱动的参数
+postgres://用户:密码@主机:5432/job_center?sslmode=disable        PostgreSQL
 ```
 
-- 用 MySQL、PostgreSQL 时先建好库（`CREATE DATABASE job_center`），账号对它有建表、改表的权限。表结构在启动时自动建好、自动升级，不需要手工执行脚本。
-- 从 JDBC 地址搬过来时，JDBC 里常见的 `useUnicode`、`characterEncoding`、`serverTimezone`、`useSSL`、`allowPublicKeyRetrieval` 在这边都不用写：字符集写 `?charset=utf8mb4`；Go 的 MySQL 驱动默认不走 TLS，MySQL 8 的默认认证方式也直接支持；时间在表里按毫秒数存，和时区无关。
-- MySQL 的密码里有 `@` `:` `/` 可以直接写。PostgreSQL 的地址是标准的 URL，密码里有 `@` `:` `/` `#` 这类符号时要转义，比如 `@` 写成 `%40`。
-- 换数据库不会迁数据：原来在 SQLite 里的任务和执行记录，不会自动出现在新的 MySQL 里。
-
-**从 0.1.0 升级**：`JOB_CENTER_*` 环境变量照旧认，原来怎么部署现在还怎么部署，不用写配置文件。只有数据库从两个变量合成了一个地址：
-
-| 0.1.0 的写法 | 现在的写法 |
-| --- | --- |
-| `JOB_CENTER_DB_DRIVER=sqlite` 加 `JOB_CENTER_DATA_DIR`（或者都不写） | 都不用写：数据库文件还是数据目录下的 `job-center.db`，接着用原来的数据。0.1.0 用的是别的目录时，写 `JOB_CENTER_DATABASE=sqlite:///那个目录/job-center.db` |
-| `JOB_CENTER_DB_DRIVER=mysql` 加 `JOB_CENTER_DB_DSN='用户:密码@tcp(主机:3306)/库名'` | `JOB_CENTER_DATABASE='mysql://用户:密码@主机:3306/库名'` |
-| `JOB_CENTER_DB_DRIVER=postgres` 加 `JOB_CENTER_DB_DSN='postgres://…'` | `JOB_CENTER_DATABASE` 填原来那个地址 |
-| `TZ=Asia/Shanghai` | 照旧管用；也可以写 `JOB_CENTER_TIMEZONE=Asia/Shanghai` |
-
-想改用配置文件的：把变量名的 `JOB_CENTER_` 前缀去掉换成小写就是项名，`JOB_CENTER_LOG_LEVEL` 是 `log.level`。
-
-**从 0.2.0 升级**：只把镜像换成 0.2.1，配置文件照旧能用，不用改任何东西。想改用环境变量部署的，把挂进去的配置文件拿掉，改用 `-e` 或者 `.env` 传管理员账号、密码和令牌。
+- 用 MySQL、PostgreSQL 时要先建好库（比如 `job_center`），表由中心自己建、自己升级，账号要有建表权限。
+- 换数据库地址就是换了一个空的库，原来库里的数据不会跟过去。
+- 密码里有 `@`、`:`、`/` 这些字符不用转义，按字面写。
 
 ## 接入业务程序
 
-业务程序引一个 SDK，把一个函数登记成任务。SDK 在程序里开一个端口（默认 9700）接收中心发来的执行，**这个端口要能被中心访问到**。
+业务程序里写三样东西：中心在哪、我是哪个应用、令牌是什么，写在业务程序自己的配置文件里。
 
-### Go
+### Spring Boot
 
-```sh
-go get github.com/Lookfukc/job-center/sdk/go@latest
-```
-
-```go
-import jobcenter "github.com/Lookfukc/job-center/sdk/go"
-
-func main() {
-	log.Fatal(jobcenter.Run()) // 启动执行器，一般放在 main 的最后一行
-}
-
-// 每加一个任务就是多一段登记。可以集中放一个文件，也可以放到各自的业务包里。
-func init() {
-	jobcenter.MustRegister(jobcenter.Job{
-		Name:    "cleanup",
-		Title:   "清理临时文件",
-		Cron:    jobcenter.Daily(3, 0), // 每天 3 点；也可以直接写 "0 3 * * *"
-		Param:   "/tmp/app",
-		Timeout: 10 * time.Minute,
-		Run: func(ctx context.Context) (string, error) {
-			jobcenter.Logger(ctx).Info("开始清理", "目录", jobcenter.Param(ctx)) // 日志在页面上看得到
-			n, err := clean(ctx, jobcenter.Param(ctx))
-			if err != nil {
-				return "", err // 返回 error 就是这次执行失败
-			}
-			return fmt.Sprintf("删了 %d 个文件", n), nil
-		},
-	})
-}
-```
-
-中心地址、应用名、令牌从环境变量读。执行器在 `jobcenter.Run()` 里才建，在那之前登记的任务到时一并登记上；重名、设置不合法在 `MustRegister` 那一行就 panic，不用等到启动。
-
-```sh
-JOB_CENTER_SERVER=http://127.0.0.1:8080 \
-JOB_CENTER_APP=my-app \
-JOB_CENTER_EXECUTOR_TOKEN='<和中心的 JOB_CENTER_EXECUTOR_TOKEN 是同一个值>' \
-./my-app
-```
-
-程序里已经有 HTTP 服务、不想再多开一个端口时，可以把执行器的接口挂到现有的路由上。完整用法见 [sdk/go/README.md](sdk/go/README.md)。
-
-### Java（Spring Boot）
+依赖（JDK 8 及以上，Spring Boot 2.1 到 4.2）：
 
 ```xml
 <dependency>
@@ -221,166 +330,245 @@ JOB_CENTER_EXECUTOR_TOKEN='<和中心的 JOB_CENTER_EXECUTOR_TOKEN 是同一个�
 </dependency>
 ```
 
+`application.yml` 里加上一段：
+
 ```yaml
 job-center:
-  server: http://127.0.0.1:8080
-  app: my-app
-  token: 一串至少 16 位的字符
+  server: http://job-center:8080       # 中心的地址
+  app: orders                          # 这个程序叫什么，同一个程序的各个实例要一样
+  token: 一串至少 16 位的字符           # 和中心的 JOB_CENTER_EXECUTOR_TOKEN 是同一个值
+  timezone: Asia/Shanghai              # 可选：定时表达式按北京时间算
+  auto-create: true                    # 可选：代码里的任务自动建档，不用去页面上点「创建」
 ```
+
+方法上标一个注解就是任务：
 
 ```java
 @Component
-public class ReportJobs {
+public class SettlementJobs {
 
-    @JobCenterJob(name = "report.daily", title = "日报", cron = "0 0 2 * * *", timeoutSec = 600)
-    public String daily(JobContext ctx) throws Exception {
-        ctx.logger().info("开始生成", "日期", LocalDate.now());
-        String path = reportService.generate(ctx.param());
-        return path; // 返回值就是执行结果
+    @JobCenterJob(name = "nightly-settle", cron = "0 0 2 * * *", timeout = "10m")
+    public String settle() {
+        // ...
+        return "OK";
     }
 }
 ```
 
-支持 JDK 8 到最新版本，Spring Boot 2.1 到 4.2。任务设置在运行时才确定的，可以声明 `JobDefinition` bean。完整用法见 [sdk/java/README.md](sdk/java/README.md)。
+页面上能看到每次执行的日志、结果和失败原因，可以手动执行、终止、临时改参数和 cron。
+完整说明见 [sdk/java/README.md](sdk/java/README.md)。
 
-### 任务设置
+### Go
 
-任务是「应用名 + 任务名」唯一确定的。
+依赖（Go 1.21 及以上，只依赖标准库）：
 
-| 设置 | 说明 |
+```sh
+go get github.com/Lookfukc/job-center/sdk/go@latest
+```
+
+程序自己的配置文件里加一段。YAML：
+
+```yaml
+job-center:
+  server: http://job-center:8080
+  app: orders
+  token: 和中心一样的执行器接入令牌
+  timezone: Asia/Shanghai          # 可选：定时表达式按北京时间算
+  auto-create: true                # 可选：代码里的任务自动建档
+```
+
+TOML：
+
+```toml
+[job-center]
+server = "http://job-center:8080"
+app = "orders"
+token = "和中心一样的执行器接入令牌"
+timezone = "Asia/Shanghai"
+auto-create = true
+```
+
+JSON 也行。用程序自己的配置库读文件，把解析出来的那一段交给 SDK，再登记任务：
+
+```go
+type File struct {
+    JobCenter map[string]any `yaml:"job-center"` // TOML 的话把标签写成 `toml:"job-center"`
+}
+
+func main() {
+    data, err := os.ReadFile("config.yaml")
+    if err != nil {
+        log.Fatal(err)
+    }
+    var file File
+    if err := yaml.Unmarshal(data, &file); err != nil {
+        log.Fatal(err)
+    }
+    if err := jobcenter.Configure(file.JobCenter); err != nil {
+        log.Fatal(err) // 配置缺了或者写错了，在这里报出来
+    }
+    log.Fatal(jobcenter.Run())
+}
+
+// 登记任务：设置写在代码里。可以集中放一个文件，也可以放到各自的业务包里。
+func init() {
+    jobcenter.MustRegister(jobcenter.Job{
+        Name:    "cleanup",
+        Title:   "清理临时文件",
+        Cron:    "0 3 * * *",
+        Param:   "/tmp/app",
+        Timeout: 10 * time.Minute,
+        Run: func(ctx context.Context) (string, error) {
+            jobcenter.Logger(ctx).Info("开始清理", "目录", jobcenter.Param(ctx)) // 日志在页面上看得到
+            n, err := clean(ctx, jobcenter.Param(ctx))
+            if err != nil {
+                return "", err // 返回 error 就是这次执行失败
+            }
+            return fmt.Sprintf("删了 %d 个文件", n), nil // 返回的这句话是执行结果
+        },
+    })
+}
+```
+
+`server` 写业务程序能访问到的中心地址：`http://中心的机器:8080`；在同一个 Docker 网络里可以写服务名 `http://job-center:8080`。
+
+SDK 里任务的执行超时、并发策略、重试次数、路由到哪个实例，都能在代码里设，也能在页面上改。完整说明见 [sdk/go/README.md](sdk/go/README.md)。
+
+### 任务设置在哪里生效
+
+- **代码里**：每个任务的 cron、超时、重试、路由、阻塞策略，以及上面这个应用级的 `timezone`。这是默认值。
+- **页面上**：改过的项优先，随时能在页面上撤掉回到代码里的值。代码里删掉的任务，在列表里会标成「代码里没有」，停止定时执行。
+
+### 运行中心自带的示例执行器
+
+仓库的 `sdk/go/example` 是一个能直接跑的示例程序，登记了两个任务。它用环境变量给配置：
+
+```sh
+JOB_CENTER_SERVER=http://127.0.0.1:8080 \
+JOB_CENTER_APP=demo \
+JOB_CENTER_EXECUTOR_TOKEN=和中心一样的执行器接入令牌 \
+go run ./sdk/go/example
+```
+
+跑起来之后控制台的「执行器」页会出现 `demo` 这个应用，任务页里可以手动执行它的任务。
+
+## 时区
+
+定时表达式按**应用自己的时区**计算。这个时区写在业务程序的执行器配置里（`timezone`），随心跳报给中心；没写就是 UTC。
+同一个中心下的不同应用可以各用各的时区。中心的容器用什么时区、`TZ` 变量设成什么，都不影响任务什么时候跑。
+
+要给单个任务指定时区，在表达式前面加上 `CRON_TZ=时区名 `（注意后面有个空格）：
+
+| 表达式 | 含义 |
 | --- | --- |
-| 时间表 | 5 段（分 时 日 月 周）或 6 段（秒 分 时 日 月 周），也认 `@every 30s`、`@hourly`、`@daily`。空表示不定时，只能在页面上手工执行。SDK 里有现成的写法：Go 用 `jobcenter.Daily(3, 0)`、`jobcenter.Every(10 * time.Minute)` 和常量 `jobcenter.CronDaily`；Java 用常量 `Crons.DAILY` 和方法 `Crons.daily(3, 0)` |
-| 参数 | 执行时原样交给任务，`jobcenter.Param(ctx)` / `ctx.param()` 取到 |
-| 超时 | 单次执行的最长时间，到了由执行器取消任务并按失败上报 |
-| 阻塞策略 | 上一次还没跑完、下一次又到点了：排队等（默认）、丢弃这一次、终止上一次马上跑 |
-| 路由策略 | 应用有多个实例在线时发给谁：固定第一个（默认）、轮流、优先最近成功过的实例 |
-| 重试 | 失败后重试几次、每次隔多久 |
+| `0 0 2 * * *` | 应用时区的每天凌晨 2 点。没配时区就是 UTC 的 2 点 |
+| `CRON_TZ=Asia/Shanghai 0 0 2 * * *` | 北京时间每天凌晨 2 点，不管应用配的是什么时区 |
+| `0 0 9 * * MON-FRI` | 应用时区的工作日早上 9 点 |
 
-时间表按中心所在时区计算。要给单个任务指定时区，在表达式前加 `CRON_TZ=Asia/Shanghai `。
-
-设置写在代码里，随心跳报给中心。在页面上改过的项不再跟代码走，直到在页面上撤掉。
-
-### 自动建档
-
-配置里的 `auto_create` 默认是 `false`：执行器上报的任务清单只用来在页面上显示「上报了但还没建档」，要在页面上登记之后才会运行。设成 `true`，上报的任务自动建档并按代码里的声明运行，页面上仍然可以改。
+页面上的时间（执行记录的触发时刻、日志的时间这些）按浏览器自己的时区显示。下载的日志文件和导出的包里，时间按这个应用的时区写。
 
 ## 控制台
 
-| 页面 | 内容 |
+浏览器打开中心的地址，用管理员账号登录（默认 `admin` / `admin`）。
+
+| 页面 | 能做什么 |
 | --- | --- |
-| 概览 | 执行记录、成功、失败、执行中的数量；最近执行按小时的分布图；最近执行的时间线，点一下进入执行详情 |
-| 任务 | 按应用、名称、状态筛选；新建、编辑、启停、回退页面上的修改、删除、立即执行 |
-| 执行记录 | 按应用、任务、状态、触发方式筛选 |
-| 执行详情 | 实时日志，按级别过滤、复制、下载；错误和结果；这次执行的详细信息 |
-| 执行器 | 应用清单、实例、上报的任务，没建档的可以直接创建；离线的实例可以移除，也可以一键清理 |
+| 概览 | 最近 24 小时的执行分布、需要留意的任务（最近还在失败的、代码里已经没有的）、最近的执行、接下来要跑的 |
+| 任务 | 按应用筛选、搜索。改设置（抽屉里改，只提交动过的项，每一项都能单独撤回代码里的值）、启用停用、立即执行、删除。代码里声明了、中心里还没有的，在这里创建 |
+| 执行记录 | 按应用、任务、状态、触发方式筛选。按筛选条件导出日志：选一个日期范围，打成 zip 下载（每次执行一个文本文件，外带一份清单） |
+| 执行详情 | 实时日志（按级别过滤、复制），下载这一次执行的全部日志，错误和结果，这次执行的详细信息（实例、参数、触发人这些） |
+| 执行器 | 应用清单（带每个应用的时区、自动建档、记录保留天数）、实例、上报的任务。没建档的任务可以直接创建；离线的实例可以移除，也可以一键清理 |
 
-页面跟随系统切换浅色和深色主题。登录后可以在右上角修改密码。
+## 本地测试
 
-## 运行机制
+`deploy/local-test/` 里是一套用当前源码构建、在本机运行的文件：compose、配置、说明文档。
+改了代码之后重新构建，页面上就是新的。控制台开在 <http://127.0.0.1:18090>。
+步骤见 [deploy/local-test/README.md](deploy/local-test/README.md)。
 
-### 一次执行
+只在开发时改页面：`cd web && npm install && npm run dev`，页面从 <http://localhost:5173> 打开，接口请求转给本机 8080 上的中心。
+调度中心不在 8080 上时，用环境变量 `JOB_CENTER_URL` 指过去。
 
-```
-触发 ──► queued ──► running ──► success
-                      │   └────► failed ──► 重试（新的执行，尝试次数加一）
-                      ├──► killed            超时终止、人工终止、阻塞策略「覆盖」
-                      └──► lost              结果不明；迟到的结果会被采纳
-        └──► skipped                        阻塞策略「丢弃」；排队中任务被删除或停用
-```
+## 反向代理
 
-- **先登记再下发**：触发时先往数据库写一条 `queued` 记录，再发给执行器。中心重启不会丢掉已经排上的执行。
-- **没有可用的执行器**：应用没有在线实例，或者在线的实例都不再上报这个任务，这次执行记成失败，原因里写明是哪一种。设了重试，届时实例回来就能跑。
-- **超时**：超过设置的时间还没报结果，中心留 30 秒宽限，再到执行器那里查一次状态，还在跑就终止，记成 `killed`。
-- **结果不明**：发出去了没拿到应答、执行器重启、实例失联，记成 `lost`。执行器稍后把结果补报上来，记录会被更正。
-- **终止**：页面上点终止，中心通知执行器取消这次执行。任务代码要响应 ctx 的取消，才能马上停下来。
-
-### 执行器 SDK 做的事
-
-- 心跳默认 30 秒一次，间隔随中心的答复调整。超过三个间隔没报，中心就当这个实例下线了。
-- 日志每 2 秒、或者攒够 64 行推一次。一行最多 8 KB，一次执行最多 20000 行。结果最多 64 KB，失败原因最多 4 KB。
-- 中心暂时连不上时，日志和结果留在内存里退避重试，最多重试 1 小时。
-- 任务 panic（Go）或者抛出异常（Java）算这次执行失败，堆栈写进执行日志，程序不会退出。
-- 程序退出时不再接新任务，等正在跑的任务做完，默认最多 10 秒；没跑完的按失败上报。
-
-两件事要任务代码自己保证：
-
-1. **把 ctx 传下去**。等待要挂在 ctx 上，终止和超时才能马上生效。
-2. **任务要做幂等**。中心没收到应答时可能把同一次执行再发一遍；重试也是从头再跑一次。
-
-### 多实例
-
-几个中心实例可以共用一个 MySQL 或 PostgreSQL 数据库，对外放在同一个负载均衡后面。实例之间靠数据库里的锁选出一个负责调度，其它的只提供页面和接口。负责调度的实例停掉后，其它的会在 30 秒内接手。
-
-SQLite 适合单实例：数据库是磁盘上的一个文件，没法在多台机器之间共享。
-
-## 部署
-
-### 时区
-
-时间表按 `timezone`（配置文件里的项，或者环境变量 `JOB_CENTER_TIMEZONE`）指定的时区计算，例如 `Asia/Shanghai`。可不写，不写就用服务器自己的系统时区。容器镜像里系统时区是 UTC，不写就按 UTC 算。
-
-### 网络位置
-
-- 执行器要能访问中心的 8080 端口（报心跳、推日志、报结果）。
-- 中心要能访问执行器的端口（下发执行、终止、查状态）。执行器在容器里时要把端口映射出来，或者把报给中心的地址写成中心能访问到的那个。
-
-中心跑在 Docker 里、执行器跑在宿主机上时，执行器报给中心的地址写 `host.docker.internal:9700`。
-
-### 反向代理
-
-控制台和管理接口可以放在 Nginx 等反向代理后面，由代理提供 HTTPS。这时把 `trust_proxy`（或 `JOB_CENTER_TRUST_PROXY`）设成 `true`。执行器和中心之间一般走内网地址，不经过代理。
+中心只有一个端口，页面和接口都在上面，直接转发即可：
 
 ```nginx
 location / {
     proxy_pass http://127.0.0.1:8080;
     proxy_set_header Host $host;
-    proxy_set_header X-Real-IP $remote_addr;
-    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
     proxy_set_header X-Forwarded-Proto $scheme;
     proxy_read_timeout 300s;
 }
 ```
 
-请求体上限：控制台接口 1 MB，执行器接口 16 MB。代理上的上限不要低于这个数。
+`proxy_read_timeout` 给大一点：导出日志这种请求要等一会儿。中心不读取 `X-Forwarded-For` 这类请求头，登录记录里的来源地址会是反向代理的地址。
 
-### 备份与升级
+执行器（业务程序）也要能访问到中心，它们用的是同一个端口上的 `/run`、`/status` 这些接口。业务程序走公网时，把中心放在内网、让它们走内网地址。
 
-- 备份数据目录（SQLite）或者数据库（MySQL、PostgreSQL）即可，没有别的状态。
-- 升级时换上新的镜像或者可执行文件再启动。表结构自动升级；升级前先备份一次。
+## 目录结构
 
-## 开发
-
-```sh
-make all          # 构建控制台页面并编译出 bin/job-center
-make dev          # go run .，起一个开发用的中心
-make test         # 调度中心的单元测试
-make vet
-make sdk-test     # Go SDK 单元测试
-make sdk-e2e      # Go SDK 连上真的调度中心跑一遍
-make java-package # 构建 Java Starter
-make java-test    # Java Starter 的单元测试
-make java-e2e     # Java Starter 连上真的调度中心跑一遍
-make java-test BOOT_VERSION=3.5.8   # 换一个 Spring Boot 版本
+```text
+job-center/
+├── main.go                 启动入口
+├── internal/
+│   ├── api/                HTTP 接口（控制台用的管理接口、执行器用的接入接口）
+│   ├── apps/               应用的设置（随心跳报上来的）
+│   ├── auth/               管理员账号和登录令牌
+│   ├── config/             配置
+│   ├── console/            控制台页面的嵌入
+│   ├── executor/           中心调执行器的客户端
+│   ├── jobs/               任务：登记、心跳、路由
+│   ├── model/              数据库表
+│   ├── runs/               执行：下发、结果、日志
+│   ├── schedule/           定时表达式
+│   ├── scheduler/          调度循环（只有主实例在跑）
+│   └── store/              数据库连接和建表
+├── web/                    控制台页面（React + Ant Design）
+├── sdk/go/                 Go SDK
+├── sdk/java/               Java Starter
+├── deploy/local-test/      本地测试用的 compose 和配置
+├── docs/protocol.md        执行器接入协议
+├── Dockerfile
+├── docker-compose.yml      部署用的
+└── config.example.yaml     配置文件的样例
 ```
 
-开发控制台页面：
+## 参与开发
 
 ```sh
-cd web
-npm install
-npm run dev        # http://localhost:5173，/api 转发到本机 8080 上的调度中心
+git clone https://github.com/Lookfukc/job-center.git
+cd job-center
+make            # 构建页面（web/）和中心的可执行文件（bin/job-center）
 ```
 
-调度中心不在 8080 上时，用环境变量 `JOB_CENTER_URL` 指过去。
+| 命令 | 做什么 |
+| --- | --- |
+| `make test` | 中心的全部测试 |
+| `make sdk-test` | Go SDK 的全部测试 |
+| `make java-test` | Java Starter 的全部测试 |
+| `make sdk-e2e`、`make java-e2e` | 端到端测试：真的把中心跑起来，让两个 SDK 的示例程序连上去跑一轮 |
+| `make dev` | 起开发用的中心（数据在 `./data`）。启动前要先给一个执行器接入令牌，见下面 |
+| `make docker` | 构建镜像 |
 
-### 发布新版本
+开发中心时不用每次都构建页面：先起一个中心（Windows 上写 `$env:JOB_CENTER_EXECUTOR_TOKEN`）：
+
+```sh
+JOB_CENTER_EXECUTOR_TOKEN=至少16位的令牌 make dev
+cd web && npm install && npm run dev
+```
+
+页面从 <http://localhost:5173> 打开，接口请求转给本机 8080 上的中心。
+
+提交前把三个部分的测试都跑一遍。Go 代码用 `gofmt` 格式化，前端用 `npm run lint`。
+
+## 发布新版本
 
 | 发什么 | 做法 |
-|---|---|
-| 调度中心（镜像与可执行文件） | 打 `vX.Y.Z` 标签并推送，GitHub Actions 自动构建并挂到 Release 上 |
+| --- | --- |
+| 调度中心（镜像与可执行文件） | 把 `main.go` 里的版本号和 `docker-compose.yml` 里的镜像版本改成新的，打 `vX.Y.Z` 标签并推送，GitHub Actions 自动构建并挂到 Release 上 |
 | Go SDK | 打 `sdk/go/vX.Y.Z` 标签并推送，之后就能 `go get github.com/Lookfukc/job-center/sdk/go@vX.Y.Z` |
 | Java Starter | 改 `sdk/java/pom.xml` 里的版本号和 `scm` 地址，打 `sdk/java/vX.Y.Z` 标签并推送，再执行 `make java-release` 发布到 Maven Central |
 
 ## 许可证
 
-[Apache License 2.0](LICENSE)
+[Apache-2.0](LICENSE)

@@ -1,0 +1,55 @@
+# 本地测试当前源码：从仓库根目录构建镜像，用 config/config.yaml 启动。在这个目录里执行
+#
+#   docker compose up -d --build
+#
+# 和根目录的 docker-compose.yml 是两套：那边拉的是发布出来的镜像，给部署用；
+# 这边每次都从源码构建，容器名、数据卷、端口都不一样，两个可以同时开着。
+#
+#   127.0.0.1:18090  控制台页面、管理接口、执行器接入接口，都在这一个端口上
+#   端口被占用时在启动前设 JOB_CENTER_LOCAL_PORT，例如 18091
+#
+# 构建时要下载 Go 模块和 npm 包。下面两个下载源默认是国内镜像，海外网络在启动前改回去：
+#   GOPROXY=https://proxy.golang.org,direct NPM_CONFIG_REGISTRY=https://registry.npmjs.org/ docker compose up -d --build
+
+name: job-center-local
+
+services:
+  job-center:
+    build:
+      # Dockerfile 在仓库根目录，构建上下文也要是它（它要拷 web/、go.mod 这些）
+      context: ../..
+      args:
+        VERSION: "${JOB_CENTER_VERSION:-local}"
+        VCS_REF: "${JOB_CENTER_VCS_REF:-unknown}"
+        GOPROXY: "${GOPROXY:-https://goproxy.cn,direct}"
+        NPM_CONFIG_REGISTRY: "${NPM_CONFIG_REGISTRY:-https://registry.npmmirror.com}"
+    image: job-center:local
+    container_name: job-center-local
+    restart: unless-stopped
+    stop_grace_period: 20s
+    ports:
+      # 只绑在本机的回环地址上，别的机器访问不到
+      - "127.0.0.1:${JOB_CENTER_LOCAL_PORT:-18090}:8080"
+    # 配置只来自挂进去的配置文件，不给环境变量（两样都给时环境变量优先）。
+    # 挂的是整个目录：编辑器保存时换掉文件，容器里也照样看得到新内容（挂单个文件时看不到），改完 restart 就生效
+    volumes:
+      - ./config:/etc/job-center:ro
+      - job-center-local-data:/data
+    # 让容器里也能用 host.docker.internal 访问宿主机（Docker Desktop 自带，Linux 上要靠这一行）：
+    # 宿主机上跑的执行器把它报给中心，中心才回调得到
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    healthcheck:
+      test: ["CMD", "/job-center", "healthcheck"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "3"
+
+volumes:
+  job-center-local-data:

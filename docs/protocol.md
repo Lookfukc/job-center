@@ -24,7 +24,8 @@
 | 执行器接入令牌 | 请求头 `X-Job-Center-Token` | 中心（执行器接口）、执行器（SDK 的 HTTP 服务） | 中心 ↔ 执行器之间的每个请求 |
 | 管理员令牌 | 请求头 `Authorization: Bearer <access_token>` | 中心（管理接口） | 控制台和脚本 |
 
-执行器接入令牌在中心的配置文件里设（`executor_token`），至少 16 位；SDK 和 Starter 那边配同一个值。
+执行器接入令牌在中心那边设（环境变量 `JOB_CENTER_EXECUTOR_TOKEN`，或者配置文件里的 `executor_token`），至少 16 位；
+SDK 和 Starter 那边配同一个值。
 
 **响应体**是统一的 JSON：
 
@@ -50,9 +51,10 @@
 
 ### 2.1 心跳 `POST /api/v1/executor/heartbeat`
 
-执行器每隔一段时间报一次，带上它承载的任务清单。中心用它做三件事：记下这个实例还活着；
+执行器每隔一段时间报一次，带上它承载的任务清单和这个应用的设置。中心用它做四件事：记下这个实例还活着；
 应用在线的执行器上报的清单变了（代码里加了任务、删了任务、改了设置），在这里跟上档案；
-按清单决定哪些实例能接某个任务（没上报这个任务的实例里没有这段代码，中心不会发给它）。
+按清单决定哪些实例能接某个任务（没上报这个任务的实例里没有这段代码，中心不会发给它）；
+按设置决定这个应用要不要自动建档、按哪个时区算时间表、执行记录留多久。
 
 ```json
 {
@@ -62,7 +64,8 @@
   "version": "1.0.0",
   "jobs": [
     { "name": "cleanup", "title": "清理临时文件", "cron": "0 3 * * *", "param": "", "timeoutSec": 600 }
-  ]
+  ],
+  "settings": { "autoCreate": true, "timezone": "Asia/Shanghai", "retentionDays": 30 }
 }
 ```
 
@@ -73,6 +76,19 @@
 | `name` | 否 | 实例名，只用来显示 |
 | `version` | 否 | 业务程序的版本，只用来显示 |
 | `jobs` | 否 | 任务清单，每项是一个任务名加它的设置（见第 4 节）。空数组或省略表示这个实例没有任务。 |
+| `settings` | 否 | 这个应用的设置，见下。省略、空对象都表示每一项用默认值 |
+
+**应用设置**是每个应用自己的，写在业务程序的配置里，由执行器随心跳报上来：Go SDK 的 `auto-create`、`timezone`、`retention-days`，
+Java Starter 的 `job-center.auto-create`、`job-center.timezone`、`job-center.retention-days`。中心按**最后收到的一次心跳**记下它们，
+所以同一个应用的几个实例要写成一样的值。没有执行器报过心跳的应用（只在页面上登记了任务）用的是默认值。
+
+| 字段 | 默认 | 说明 |
+| --- | --- | --- |
+| `autoCreate` | `false` | 执行器上报了、而中心里还没有档案的任务，要不要自动建档（见第 4 节） |
+| `timezone` | 空 | 这个应用的任务的定时表达式按哪个时区算。写时区名，如 `Asia/Shanghai`；空是 UTC |
+| `retentionDays` | `30` | 这个应用的执行记录和日志在中心留多少天，1–3650；`-1` 是一直留着 |
+
+取值不合法（时区名不认识、天数越界）回 400，这次心跳整个不算。
 
 响应 `data`：
 
@@ -208,12 +224,12 @@
 | `retryIntervalSec` | int | 0–3600 | 每次重试前等几秒 |
 
 **定时表达式**的写法和 Spring 的 `@Scheduled`、xxl-job 是同一路：5 段（分 时 日 月 周）或 6 段（秒 分 时 日 月 周），
-也认 `@every 30s`、`@hourly`、`@daily`。按中心配置文件里 `timezone` 指定的时区算；
-要给单个任务指定时区，在前面加 `CRON_TZ=Asia/Shanghai `。
+也认 `@every 30s`、`@hourly`、`@daily`。按这个应用的时区算（心跳里的 `settings.timezone`，没写是 UTC）；
+要给单个任务指定时区，在表达式前面加 `CRON_TZ=Asia/Shanghai `。
 
 例子：`*/1 * * * *` 每分钟；`0 3 * * *` 每天 3 点；`*/10 * * * * *` 每 10 秒；`0 0 9 * * 1-5` 工作日 9 点。
 
-**自动建档**：中心开了自动建档（配置文件里 `auto_create: true`，默认关）时，心跳清单里有而库里没有的任务自动建档，
+**自动建档**：这个应用开了自动建档（心跳里的 `settings.autoCreate` 为 `true`，默认关）时，清单里有而库里没有的任务自动建档，
 按代码声明运行，页面上可以改设置。没开时，清单只用来显示「上报了但没建档」，要在页面上登记之后才会运行。
 
 ## 5. 一次执行是怎么走的
@@ -265,14 +281,14 @@
 | `PUT /auth/password` | `{ "oldPassword", "newPassword" }` | 改密码；改完所有已登录的控制台都掉线 |
 
 管理员用户名不区分大小写。用户名和密码只要求不为空、不含空白字符，长度和字符都不限（用户名最长 63 字节，是存放的那一列的宽度）。
-访问令牌默认 2 小时，刷新令牌 7 天。输错密码不限制次数。
+访问令牌 2 小时，刷新令牌 7 天。输错密码不限制次数。
 
 ### 6.2 总览
 
 | 接口 | 参数 | `data` |
 | --- | --- | --- |
-| `GET /system/info` | — | `version`、`goVersion`、`startedAt`、`serverTime`、`dbDriver`、`autoCreate`、`retentionDays`、`leader` |
-| `GET /apps` | — | 数组，每项 `{ app, instances, jobs, reported, registered, latestBeat }`：在线实例数、库里的任务数、在线实例上报的任务数、其中已建档的数、最近一次心跳 |
+| `GET /system/info` | — | `version`、`goVersion`、`startedAt`、`serverTime`、`dbDriver`、`leader` |
+| `GET /apps` | — | 数组，每项 `{ app, instances, jobs, reported, registered, latestBeat, autoCreate, timezone, retentionDays }`：在线实例数、库里的任务数、在线实例上报的任务数、其中已建档的数、最近一次心跳，以及这个应用的设置（随心跳报上来的，见 2.1；`retentionDays` 已经补成默认值 30，永久保留是 `-1`） |
 | `GET /instances` | `app`、`live=true` | 数组，最近有心跳的在前，最多 1000 个。每项 `{ app, address, name, version, jobs, live, registered, lastBeat }` |
 | `DELETE /instances` | `app`、`address`（都必填） | 移除一个**离线**的实例：删掉它的登记和它上报的任务清单，任务档案和执行记录不动。实例还在线时回 409（它下一次心跳又会回来，要先停掉执行器），没有这个实例回 404。执行器之后还报心跳，会重新登记上来 |
 | `POST /instances/cleanup` | 请求体 `{ "app" }`（可省） | 移除全部离线的实例，给了 `app` 只移除这个应用的。执行器换地址重启、容器重建之后，旧地址的实例会一直留在列表里，用它一次清掉。`data` 是 `{ "removed": 移除了几个 }` |
@@ -320,7 +336,11 @@
 | `GET /runs` | `jobId`、`app`、`jobName`、`status`、`trigger`、`page`、`pageSize` | 执行记录，新的在前 |
 | `GET /runs/:runId` | — | 一次执行的详情 |
 | `GET /runs/:runId/logs` | `after`（上一次取到的最后一行的行号，默认 0）、`limit`（默认 500，1–5000） | 日志，按写入顺序。`data` 是 `{ "items": [{ "seq", "at", "level", "message" }], "next" }`：`next` 非 0 表示可能还有，下一次从 `after=next` 接着取；0 是取完了。 |
+| `GET /runs/:runId/log.txt` | — | 这一次执行的全部日志，下载成一个文本文件（不是统一的响应体）。开头是以 `#` 分隔的执行信息，接着每行一条日志，写成「时刻 级别 内容」，最后是结果和错误。时刻按这个应用的时区写 |
+| `GET /logs/export` | `GET /runs` 的筛选条件，另加 `from`、`to`（RFC 3339，按触发时刻，`from` 含、`to` 不含） | 按条件把执行日志打成一个 zip 下载。里面每次执行一个文本文件，格式同 `log.txt`，放在 `应用/任务名/触发时刻-执行编号.log`；最外面有一份 `manifest.json`（导出时间、条件、执行次数、日志行数）。一次最多 20000 次执行、1000000 行日志，超了回 400。没有符合条件的执行时，zip 里只有 `manifest.json` |
 | `POST /runs/:runId/kill` | 可选 `{ "reason": "不需要了" }` | 终止一次还没结束的执行：记成 `killed` 并通知执行器。已经结束的原样返回。 |
+
+两个下载接口也要管理员令牌，所以不能把地址直接贴进浏览器的地址栏：要带着 `Authorization` 请求之后把响应存成文件。
 
 执行详情（`runs.View`）：
 
@@ -354,7 +374,7 @@
 写 SDK（或用别的语言自己接）时要做到：
 
 1. 启动时在配置的端口上提供 `/run`、`/kill`、`/run/:runId/status` 三个接口，核对 `X-Job-Center-Token`。
-2. 按建议的间隔（`heartbeatSec`）报心跳，带上**这个实例承载的任务清单**和它自己的地址；进程退出前不必特意告别，中心 90 秒后自动当下线。
+2. 按建议的间隔（`heartbeatSec`）报心跳，带上**这个实例承载的任务清单**、它自己的地址和这个应用的设置（`settings`，可以不带）；进程退出前不必特意告别，中心 90 秒后自动当下线。
 3. 收到 `/run`：校验令牌 → 记下这次执行 → 马上回 2xx → 后台跑任务。任务按 `app` + `jobName` 找；找不到对应的任务方法也回 2xx，然后报 `failed`。
 4. 执行过程中分批推日志（一行最多 8 KB，一次执行最多存 20000 行），结束时报结果。推送失败就重试几次，仍失败就放弃，不要阻塞任务。
 5. `timeoutSec` 大于 0 时，执行器自己也可以在到点时取消任务并报 `failed`；即使不取消，中心也会在宽限期之后来终止。
