@@ -16,7 +16,6 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
-	"path/filepath"
 	"runtime"
 	"strings"
 	"syscall"
@@ -155,76 +154,49 @@ func run(args []string) int {
 		log.Warn("控制台页面没有构建进来：在 web/ 目录里执行 npm install 和 npm run build 后重新编译。接口不受影响。")
 	}
 
+	ln, err := net.Listen("tcp", cfg.Address)
+	if err != nil {
+		log.Error("job-center 异常退出", "err", fmt.Errorf("监听 %s 失败: %w", cfg.Address, err))
+		return 1
+	}
+	log.Info("开始监听", "addr", ln.Addr().String())
+
 	ctx, stop := context.WithCancel(context.Background())
 	defer stop()
 	go housekeeping(ctx, log, authSvc)
 	go sched.Run(ctx)
 
-	code := serveExit(serve(log, cfg.Address, a.Router()))
+	code := serveExit(serve(log, ln, a.Router()))
 	stop()       // 让调度循环停下来、放掉主实例的锁
 	sched.Stop() // 等在途的下发请求发完，再关数据库
 	return code
 }
 
-// logStartup 打印启动信息：版本、配置来源、数据库、访问地址。
+// logStartup 打印启动信息：版本、数据库。用 SQLite 时带上库文件的位置。
 func logStartup(log *slog.Logger, cfg *config.Config) {
 	database, _ := cfg.DB() // 配置已经校验过，解析不会出错
-	source := "环境变量（没有配置文件）"
-	if cfg.File != "" {
-		source = cfg.File
-		if absPath, err := filepath.Abs(cfg.File); err == nil {
-			source = absPath
-		}
-	}
-	log.Info("job-center 启动",
+	attrs := []any{
 		"version", version,
-		"go", runtime.Version()+" "+runtime.GOOS+"/"+runtime.GOARCH,
-		"config", source,
+		"go", runtime.Version() + " " + runtime.GOOS + "/" + runtime.GOARCH,
 		"db", database.Driver,
-	)
-	if cfg.Env != "" {
-		log.Info("这些项用的是环境变量里的值", "env", cfg.Env)
 	}
 	if database.Driver == config.DriverSQLite {
-		log.Info("数据库文件", "path", database.DSN)
+		attrs = append(attrs, "path", database.DSN)
 	}
-	port := portOf(cfg.Address)
-	switch {
-	case cfg.PublicURL != "":
-		// 对外的地址是人告诉中心的：在容器里、或者前面有反向代理时，中心自己推不出来
-		log.Info("控制台： " + cfg.PublicURL)
-	case inDocker():
-		// 容器里的网卡地址在宿主机外面访问不到，端口映射也是 docker run 定的，中心都不知道，只能把拼法说清楚
-		log.Info("控制台： 容器里监听的是 " + port + " 端口，在外面用「http://宿主机的IP:端口映射前面的端口」打开，比如映射写成 1080:" + port + " 就是 http://宿主机的IP:1080")
-		log.Info("想让这里直接打印能用的地址：启动时设置 JOB_CENTER_PUBLIC_URL，比如 http://192.168.1.10:1080")
-	default:
-		log.Info("控制台： http://" + displayAddr(cfg.Address))
-		// 只监听某个网卡地址时，别的地址打不开，所以只在对所有网卡开放时打印这一行
-		if host, _, err := net.SplitHostPort(cfg.Address); err == nil && (host == "" || host == "0.0.0.0" || host == "::") {
-			for _, ip := range nicIPv4s() {
-				log.Info("局域网： http://" + net.JoinHostPort(ip, port))
-			}
-		}
-	}
-	log.Info("job-center 文档： https://github.com/Lookfukc/job-center")
+	log.Info("job-center 启动", attrs...)
 }
 
-// serve 在 addr 上提供 handler，等到进程收到退出信号或者服务出错，返回前把在途请求处理完。
-func serve(log *slog.Logger, addr string, handler http.Handler) error {
+// serve 在已经监听上的 ln 提供服务，等到进程收到退出信号或者服务出错，返回前把在途请求处理完。
+func serve(log *slog.Logger, ln net.Listener, handler http.Handler) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	ln, err := net.Listen("tcp", addr)
-	if err != nil {
-		return fmt.Errorf("监听 %s 失败: %w", addr, err)
-	}
 	srv := &http.Server{
 		Handler:           handler,
 		ReadHeaderTimeout: 30 * time.Second,
 		IdleTimeout:       2 * time.Minute,
 		MaxHeaderBytes:    1 << 20,
 	}
-	log.Info("开始监听", "addr", ln.Addr().String())
 
 	serveErr := make(chan error, 1)
 	go func() {
@@ -293,7 +265,7 @@ func housekeeping(ctx context.Context, log *slog.Logger, authSvc *auth.Service) 
 	}
 }
 
-// displayAddr 是启动日志里打印的地址：监听在全部网卡上的，换成本机回环地址。
+// displayAddr 是 healthcheck 去探的地址：监听在全部网卡上的，换成本机回环地址。
 func displayAddr(addr string) string {
 	host, port, err := net.SplitHostPort(addr)
 	if err != nil {
@@ -303,70 +275,6 @@ func displayAddr(addr string) string {
 		return net.JoinHostPort("127.0.0.1", port)
 	}
 	return addr
-}
-
-// dockerEnvFile 是 Docker 在每个容器根目录放的标记文件。
-var dockerEnvFile = "/.dockerenv"
-
-// inDocker 判断进程是不是跑在 Docker 容器里。
-func inDocker() bool {
-	_, err := os.Stat(dockerEnvFile)
-	return err == nil
-}
-
-// portOf 取监听地址里的端口；取不出来按默认端口算。
-func portOf(addr string) string {
-	_, port, err := net.SplitHostPort(addr)
-	if err != nil {
-		return "8080"
-	}
-	return port
-}
-
-// virtualNicMarks 是虚拟网卡的名字里常见的字样。虚拟机、WSL、Docker、VPN 这些网卡上的地址，别的机器访问不到，不算数。
-var virtualNicMarks = []string{"virtual", "vethernet", "vmnet", "vbox", "docker", "veth", "virbr", "cni", "wsl", "hyper-v", "tun", "tap"}
-
-func virtualNic(name string) bool {
-	name = strings.ToLower(name)
-	for _, mark := range virtualNicMarks {
-		if strings.Contains(name, mark) {
-			return true
-		}
-	}
-	return false
-}
-
-// nicIPv4s 列出本机每张在用的物理网卡上的 IPv4 地址（回环地址和虚拟网卡不算），去重；一张都没有返回空。
-func nicIPv4s() []string {
-	ifaces, err := net.Interfaces()
-	if err != nil {
-		return nil
-	}
-	var out []string
-	seen := map[string]bool{}
-	for _, iface := range ifaces {
-		if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 || virtualNic(iface.Name) {
-			continue
-		}
-		addrs, err := iface.Addrs()
-		if err != nil {
-			continue
-		}
-		for _, a := range addrs {
-			var ip net.IP
-			switch v := a.(type) {
-			case *net.IPNet:
-				ip = v.IP
-			case *net.IPAddr:
-				ip = v.IP
-			}
-			if ip4 := ip.To4(); ip4 != nil && !seen[ip4.String()] {
-				seen[ip4.String()] = true
-				out = append(out, ip4.String())
-			}
-		}
-	}
-	return out
 }
 
 // healthcheckCommand 处理 healthcheck 子命令：不带监听地址时，用配置里的那个（配置文件或者环境变量，找法和启动时一样）。

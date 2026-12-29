@@ -151,7 +151,7 @@ func TestParseInvalid(t *testing.T) {
 	}
 
 	// 不认识的项：说明在第几行
-	for _, text := range []string{"auto_create: true\n", "timezone: Asia/Shanghai\n", "foo: 1\n"} {
+	for _, text := range []string{"auto_create: true\n", "timezone: Asia/Shanghai\n", "public_url: http://192.168.1.10:1080\n", "foo: 1\n"} {
 		_, err := Parse([]byte(minimal + text))
 		if err == nil || !strings.Contains(err.Error(), "第 3 行") || !strings.Contains(err.Error(), "不认识") {
 			t.Errorf("%s: err = %v，应说明第 3 行有一项不认识", text, err)
@@ -190,30 +190,6 @@ func TestDefaultDatabase(t *testing.T) {
 	}
 	if db, err := mustParse(t, everyKey).DB(); err != nil || db.Driver != DriverMySQL {
 		t.Errorf("写了 MySQL 就用 MySQL: %+v, %v", db, err)
-	}
-}
-
-// 对外访问地址是可选的：写了就在启动时打印它。两头的空白和结尾的斜杠去掉，不合法的拒绝启动。
-func TestPublicURL(t *testing.T) {
-	c := mustParse(t, "executor_token: "+token+"\npublic_url: \" http://192.168.1.10:1080/ \"\n")
-	if c.PublicURL != "http://192.168.1.10:1080" {
-		t.Errorf("配置文件里的 public_url: %q", c.PublicURL)
-	}
-	env := map[string]string{EnvPrefix + "EXECUTOR_TOKEN": token, EnvPrefix + "PUBLIC_URL": "https://jc.example.com/"}
-	c, err := load("", fromMap(env))
-	if err != nil || c.PublicURL != "https://jc.example.com" || c.Env != EnvPrefix+"PUBLIC_URL,"+EnvPrefix+"EXECUTOR_TOKEN" {
-		t.Fatalf("环境变量给的 public_url: %+v, %v", c, err)
-	}
-	for text, want := range map[string]string{
-		"192.168.1.10:1080": "http://",
-		"ftp://x":           "public_url",
-		"http://":           "public_url",
-		"http://a b":        "public_url",
-	} {
-		_, err := Parse([]byte("executor_token: " + token + "\npublic_url: \"" + text + "\"\n"))
-		if err == nil || !strings.Contains(err.Error(), want) {
-			t.Errorf("public_url %q: err = %v，应包含 %q", text, err, want)
-		}
 	}
 }
 

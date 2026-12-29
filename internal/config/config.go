@@ -6,7 +6,7 @@
 //	JOB_CENTER_EXECUTOR_TOKEN=… ./job-center           不带 -c：先找启动目录下的 config.yaml，再找
 //	                                                  /etc/job-center/config.yaml，都没有就只用环境变量
 //
-// 中心的配置只有六项：监听地址、数据库地址、管理员账号和密码、执行器接入令牌，以及可选的对外访问地址。
+// 中心的配置只有五项：监听地址、数据库地址、管理员账号和密码、执行器接入令牌。
 // 其中执行器接入令牌必须给；数据库地址不写就是启动目录下的 SQLite 文件（容器里是 /data 卷），只跑一份中心时够用，
 // 要跑多份中心就换成 MySQL 或 PostgreSQL（多份中心必须共用同一个数据库）；其余不写就用默认值。
 // 自动建档、时区、日志级别、执行记录保留天数这些跟着业务程序走，写在业务程序的执行器配置里，中心这里不认。
@@ -49,7 +49,6 @@ const (
 // Config 是 job-center 的运行配置。
 type Config struct {
 	Address       string // HTTP 监听地址。控制台页面、管理接口、执行器接入接口都在这一个口上
-	PublicURL     string // 中心对外的访问地址，可选，只在启动日志里打印给人看。不写就按监听地址推一个；在容器里推不出宿主机的地址和映射过去的端口
 	Database      string // 数据库地址。不写就是启动目录下的 SQLite 文件。开头的类型名（sqlite、mysql、postgres）决定用哪一种，见 ParseDatabase
 	AdminUser     string // 管理员用户名，一律按小写存。只在库里一个管理员都没有时，用它创建第一个管理员
 	AdminPassword string // 管理员密码，同上。用户名和密码都只要求不为空、不含空白字符
@@ -172,7 +171,6 @@ func parseFile(data []byte) (file, error) {
 // file 是配置文件里的样子。
 type file struct {
 	Address       string `yaml:"address"`
-	PublicURL     string `yaml:"public_url"`
 	Database      string `yaml:"database"`
 	AdminUser     string `yaml:"admin_user"`
 	AdminPassword string `yaml:"admin_password"`
@@ -205,7 +203,6 @@ func (f *file) applyEnv(get lookup) error {
 		}
 	}
 	text("address", "ADDRESS", &f.Address)
-	text("public_url", "PUBLIC_URL", &f.PublicURL)
 	text("database", "DATABASE", &f.Database)
 	text("admin_user", "ADMIN_USER", &f.AdminUser)
 	text("admin_password", "ADMIN_PASSWORD", &f.AdminPassword)
@@ -217,7 +214,6 @@ func (f *file) applyEnv(get lookup) error {
 func (f file) config() (*Config, error) {
 	c := &Config{
 		Address:       strings.TrimSpace(f.Address),
-		PublicURL:     strings.TrimRight(strings.TrimSpace(f.PublicURL), "/"),
 		Database:      strings.TrimSpace(f.Database),
 		AdminUser:     f.AdminUser, // 不去首尾空白、不转小写：带了空白就按规则报错，不悄悄改掉
 		AdminPassword: f.AdminPassword,

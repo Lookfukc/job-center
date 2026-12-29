@@ -37,9 +37,6 @@ services:
       #   mysql://用户:密码@主机:3306/job_center?charset=utf8mb4
       #   postgres://用户:密码@主机:5432/job_center?sslmode=disable
       JOB_CENTER_DATABASE: "sqlite:///data/job-center.db"
-      # 可选。中心对外的访问地址：设了之后启动日志里「控制台」那一行打印的就是它。
-      # 端口映射不是 8080:8080 时写上，比如映射成 1080:8080 就写 http://这台机器的地址:1080
-      # JOB_CENTER_PUBLIC_URL: "http://192.168.1.10:1080"
     volumes:
       # 任务档案、执行记录、日志、管理员账号都在这个数据卷里，换版本、重建容器都不会丢
       - job-center-data:/data

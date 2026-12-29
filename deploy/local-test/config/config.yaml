@@ -6,9 +6,6 @@
 # 容器里固定监听 8080；对外的端口在 docker-compose.yml 里（默认 127.0.0.1:18090）
 address: ":8080"
 
-# 中心对外的访问地址，只在启动日志里打印。容器里的中心推不出宿主机的地址和映射过去的端口，所以写明
-public_url: "http://127.0.0.1:18090"
-
 # SQLite，文件在 docker-compose.yml 挂进来的数据卷里（这一项不写也是它）。要试 MySQL、PostgreSQL 就换成对应的地址：
 # 中心在容器里，主机别写 localhost，怎么写、要先建库和账号，见 README 的「数据库」一节
 database: "sqlite:///data/job-center.db"
