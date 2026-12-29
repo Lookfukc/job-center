@@ -1,5 +1,6 @@
 import { Avatar, Dropdown, Layout, Menu, type MenuProps, Spin } from "antd";
 import {
+  BarChartOutlined,
   ClockCircleOutlined,
   ClusterOutlined,
   DashboardOutlined,
@@ -28,6 +29,7 @@ const MENU: { key: string; label: string; icon: ReactNode }[] = [
   { key: "/jobs", label: "任务", icon: <ScheduleOutlined /> },
   { key: "/runs", label: "执行记录", icon: <HistoryOutlined /> },
   { key: "/executors", label: "执行器", icon: <ClusterOutlined /> },
+  { key: "/report", label: "报表", icon: <BarChartOutlined /> },
 ];
 
 function Container() {

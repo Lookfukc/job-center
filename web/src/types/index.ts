@@ -132,9 +132,39 @@ export interface RunListParams {
   trigger?: string;
   page?: number;
   pageSize?: number;
-  /** 导出日志时限定触发时刻的范围（RFC 3339）：from 含、to 不含 */
+  /** 触发时刻的范围（RFC 3339）：from 含、to 不含，可以只给一个 */
   from?: string;
   to?: string;
+}
+
+/** 一个任务在一段时间里的执行情况 */
+export interface RunJobStats {
+  jobId: string;
+  app: string;
+  name: string;
+  total: number;
+  success: number;
+  failed: number;
+  /** 还没结束的：待执行、执行中 */
+  running: number;
+  /** 平均、最长耗时（毫秒），只算有开始和结束时刻的；一次都没有是 0 */
+  avgMs: number;
+  maxMs: number;
+}
+
+/** 一段时间里的执行统计，按触发时刻算，重试的每次各算一次 */
+export interface RunStats {
+  total: number;
+  byStatus: Partial<Record<RunStatus, number>>;
+  /** 平均、最长耗时（毫秒），只算有开始和结束时刻的 */
+  avgMs: number;
+  maxMs: number;
+  /** 算进耗时的执行次数 */
+  timed: number;
+  /** 每个小时一格，at 是这个小时开始的时刻，已经按浏览器自己的时区归好 */
+  hours: { at: string; byStatus: Partial<Record<RunStatus, number>> }[];
+  /** 每个任务一行，次数多的在前 */
+  jobs: RunJobStats[];
 }
 
 export interface LogLine {

@@ -7,6 +7,7 @@ import Jobs from "@/pages/Jobs";
 import Runs from "@/pages/Runs";
 import RunDetail from "@/pages/RunDetail";
 import Executors from "@/pages/Executors";
+import Report from "@/pages/Report";
 import ChangePassword from "@/pages/ChangePassword";
 import NotFound from "@/pages/NotFound";
 
@@ -27,6 +28,7 @@ export default createBrowserRouter([
       { path: "runs", element: <Runs /> },
       { path: "runs/:runId", element: <RunDetail /> },
       { path: "executors", element: <Executors /> },
+      { path: "report", element: <Report /> },
       { path: "password", element: <ChangePassword /> },
       { path: "*", element: <NotFound /> },
     ],

@@ -112,6 +112,7 @@ func (a *API) Router() *gin.Engine {
 	authed.GET("/runs/:runId/log.txt", a.downloadRunLog) // 这一次执行的全部日志，下载成文本
 	authed.POST("/runs/:runId/kill", a.killRun)
 	authed.GET("/logs/export", a.exportLogs) // 按条件和时间范围把执行日志打包下载
+	authed.GET("/stats/runs", a.runStats)    // 一段时间里的执行统计
 
 	// 执行器接入接口：凭执行器接入令牌，不走管理员的登录。
 	exec := v1.Group("/executor", a.executorAuth())

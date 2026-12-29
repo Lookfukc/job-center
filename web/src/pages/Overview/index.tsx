@@ -6,6 +6,7 @@ import dayjs from "dayjs";
 import type { ScatterSeriesOption } from "echarts/charts";
 import { appsApi, jobsApi, runsApi } from "@/api";
 import type { ChartOption, ChartTheme } from "@/components/Chart";
+import { barChart, STACK, stackCounts } from "@/components/runBars";
 import { RUN_STATUS_LABELS, RUN_STATUS_META, TRIGGER_LABEL } from "@/components/StatusTag";
 import { useFetch } from "@/hooks/useFetch";
 import { fmtCount, fmtDuration, fmtTime, runElapsed } from "@/utils/format";
@@ -16,23 +17,17 @@ import "./charts.scss";
 const Chart = lazy(() => import("@/components/Chart"));
 
 const REFRESH = 15_000;
-const HOURS = Array.from({ length: 24 }, (_, h) => h);
+const HOUR_LABELS = Array.from({ length: 24 }, (_, h) => String(h).padStart(2, "0"));
 /** 时间线上最多画几个任务：最近有执行的排前面 */
 const MAX_ROWS = 8;
 const DAY = 24 * 60 * 60 * 1000;
 
-// 各状态一共有多少次。pageSize 给 1 是为了少取点东西，只要 total。
+// 此刻各有多少次。pageSize 给 1 是为了少取点东西，只要 total。
 const countRuns = (status?: string) => runsApi.list({ pageSize: 1, status });
 
-/** 分布图里从下往上摞的几段 */
-const STACK: { label: string; tone: keyof ChartTheme; statuses: RunStatus[] }[] = [
-  { label: "成功", tone: "ok", statuses: ["success"] },
-  { label: "进行中", tone: "info", statuses: ["queued", "running"] },
-  { label: "已终止", tone: "warn", statuses: ["killed"] },
-  { label: "已跳过", tone: "neutral", statuses: ["skipped"] },
-  { label: "失败", tone: "err", statuses: ["failed"] },
-  { label: "失联", tone: "lost", statuses: ["lost"] },
-];
+// 今天 0 点到明天 0 点：概览上的数字和柱状图都只算今天
+const dayStart = () => dayjs().startOf("day");
+const todayRange = () => ({ from: dayStart().toISOString(), to: dayStart().add(1, "day").toISOString() });
 
 /** 时间线上图例的顺序 */
 const ORDER: RunStatus[] = ["success", "failed", "lost", "killed", "skipped", "running", "queued"];
@@ -43,76 +38,7 @@ interface Point {
   run: RunView;
 }
 
-interface TooltipItem {
-  axisValue?: string;
-  seriesName: string;
-  value: number | { value: number };
-  marker: string;
-}
-
-const num = (v: TooltipItem["value"]) => (typeof v === "number" ? v : v.value);
 const esc = (s: string) => s.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c] ?? c);
-
-/** 每种状态在各个小时里有多少次 */
-function hourCounts(runs: RunView[]): number[][] {
-  const counts = STACK.map(() => HOURS.map(() => 0));
-  runs.forEach((r) => {
-    const at = dayjs(r.triggered);
-    if (!at.isValid()) return;
-    const g = STACK.findIndex((grp) => grp.statuses.includes(r.status));
-    if (g >= 0) counts[g][at.hour()] += 1;
-  });
-  return counts;
-}
-
-/** 按触发的小时分布：一根柱子是一个小时，按状态分段摞起来 */
-function hourChart(counts: number[][]): (t: ChartTheme) => ChartOption {
-  return (t) => ({
-    animationDuration: 300,
-    grid: { left: 8, right: 12, top: 36, bottom: 4, containLabel: true },
-    legend: { top: 0, right: 0, icon: "circle", itemWidth: 8, itemHeight: 8, itemGap: 16, textStyle: { color: t.sub, fontSize: 12 } },
-    tooltip: {
-      trigger: "axis",
-      axisPointer: { type: "shadow", shadowStyle: { color: t.sub, opacity: 0.08 } },
-      backgroundColor: t.card,
-      borderColor: t.line,
-      padding: [8, 12],
-      textStyle: { color: t.text, fontSize: 12 },
-      formatter: (params) => {
-        const list = (Array.isArray(params) ? params : [params]) as unknown as TooltipItem[];
-        const rows = list.filter((p) => num(p.value) > 0);
-        const head = `${list[0]?.axisValue ?? ""} 点`;
-        if (rows.length === 0) return `${head}没有执行`;
-        const total = rows.reduce((s, p) => s + num(p.value), 0);
-        return [`${head} · 共 ${total} 次`, ...rows.map((p) => `${p.marker}${p.seriesName} ${num(p.value)}`)].join("<br/>");
-      },
-    },
-    xAxis: {
-      type: "category",
-      data: HOURS.map((h) => String(h).padStart(2, "0")),
-      axisLine: { lineStyle: { color: t.line } },
-      axisTick: { show: false },
-      axisLabel: { color: t.sub, fontSize: 12, interval: 2 },
-    },
-    yAxis: {
-      type: "value",
-      minInterval: 1,
-      axisLabel: { color: t.sub, fontSize: 12 },
-      splitLine: { lineStyle: { color: t.line, type: "dashed" } },
-    },
-    series: STACK.map((grp, gi) => ({
-      type: "bar",
-      name: grp.label,
-      stack: "runs",
-      barMaxWidth: 28,
-      itemStyle: { color: t[grp.tone] },
-      // 只有摞在最上面的那一段圆角
-      data: counts[gi].map((n, h) =>
-        n === 0 || counts.slice(gi + 1).some((c) => c[h] > 0) ? n : { value: n, itemStyle: { borderRadius: [3, 3, 0, 0] } },
-      ),
-    })),
-  });
-}
 
 /** 点的大小跟着耗时走：一眨眼的 7 像素，跑得越久越大，最大 14 */
 function dotSize(run?: RunView): number {
@@ -204,32 +130,44 @@ function timeline(runs: RunView[]) {
 
 function Overview() {
   const navigate = useNavigate();
-  const counts = useFetch(
-    () =>
-      Promise.all([countRuns(), countRuns("success"), countRuns("failed"), countRuns("running"), countRuns("queued")]),
-    [],
-    { interval: REFRESH },
-  );
-  // 两张图画的是同一批：最近 200 次执行
+  // 今天 0 点到现在的执行：上面的数字和按小时的柱状图都从这里来
+  const today = useFetch(() => runsApi.stats(todayRange()), [], { interval: REFRESH });
+  const active = useFetch(() => Promise.all([countRuns("running"), countRuns("queued")]), [], { interval: REFRESH });
+  // 时间线画的是最近 200 次执行
   const sample = useFetch(() => runsApi.list({ pageSize: 200 }), [], { interval: REFRESH });
   const jobs = useFetch(() => jobsApi.list({ pageSize: 200 }), [], { interval: REFRESH });
   const instances = useFetch(() => appsApi.instances(), [], { interval: REFRESH });
 
   const refreshAll = () => {
-    counts.refresh();
+    today.refresh();
+    active.refresh();
     sample.refresh();
     jobs.refresh();
     instances.refresh();
   };
 
-  const error = counts.error || sample.error || jobs.error || instances.error;
-  const [total, success, failed, running, queued] = counts.data ?? [];
+  const error = today.error || active.error || sample.error || jobs.error || instances.error;
+  const [running, queued] = active.data ?? [];
+  const stats = today.data;
+  const by = stats?.byStatus ?? {};
   // 两张图拿它当依赖，取不到时也给同一个空数组，别每次都换新的
   const runs = useMemo(() => sample.data?.items ?? [], [sample.data]);
   const instanceList = instances.data ?? [];
 
+  const total = stats?.total ?? 0;
+  const activeToday = (by.queued ?? 0) + (by.running ?? 0);
+  // 成功率按已经结束的算，待执行、执行中的不算
+  const rate = total > activeToday ? Math.round(((by.success ?? 0) / (total - activeToday)) * 100) : null;
+
+  // 点数字进去看的就是今天这一段
+  const start = dayStart();
+  const todayRuns = `/runs?from=${encodeURIComponent(start.toISOString())}&to=${encodeURIComponent(start.add(1, "day").toISOString())}`;
+
   // 数据变了才重算图的配置；配色由 Chart 在画的时候按当前主题取
-  const hours = useMemo(() => hourChart(hourCounts(runs)), [runs]);
+  const hours = useMemo(
+    () => barChart(HOUR_LABELS, stackCounts(stats, false, HOUR_LABELS, dayjs()), (h) => `${h} 点`),
+    [stats],
+  );
   const runsChart = useMemo(() => timeline(runs), [runs]);
   const openRun = useCallback(
     (data: unknown) => {
@@ -240,17 +178,17 @@ function Overview() {
   );
 
   // 图外面那一格：取的时候转圈，一条都没有就直说
-  const frame = (chart: ReactNode) => {
-    if (runs.length > 0) return chart;
-    if (sample.loading) {
+  const frame = (chart: ReactNode, has: boolean, loading: boolean, loadingText: string, emptyText: string) => {
+    if (has) return chart;
+    if (loading) {
       return (
         <div className="state-box">
           <Spin />
-          <p>正在取执行记录</p>
+          <p>{loadingText}</p>
         </div>
       );
     }
-    return <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="还没有执行记录" />;
+    return <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={emptyText} />;
   };
 
   return (
@@ -258,7 +196,7 @@ function Overview() {
       <div className="page-head">
         <div>
           <h1 className="page-title">概览</h1>
-          <p className="page-sub">每 15 秒自动刷新</p>
+          <p className="page-sub">今天的情况，每 15 秒自动刷新</p>
         </div>
         <div className="page-actions">
           <Button icon={<ReloadOutlined />} onClick={refreshAll}>
@@ -269,34 +207,34 @@ function Overview() {
 
       {error && <Alert className="notice" type="error" showIcon message={error} />}
 
-      <Spin spinning={counts.loading}>
+      <Spin spinning={today.loading}>
         <div className="kpi-grid">
-          <Link to="/runs" className="kpi is-link">
+          <Link to={todayRuns} className="kpi is-link">
             <div className="kpi-label">
               <HistoryOutlined />
               执行记录
             </div>
-            <div className="kpi-value">{fmtCount(total?.total)}</div>
-            <div className="kpi-foot">保留期内的全部执行</div>
+            <div className="kpi-value">{fmtCount(total)}</div>
+            <div className="kpi-foot">今天 0 点到现在</div>
           </Link>
-          <Link to="/runs?status=success" className="kpi is-link">
+          <Link to={`${todayRuns}&status=success`} className="kpi is-link">
             <div className="kpi-label">
               <CheckCircleOutlined />
               成功
             </div>
             <div className="kpi-value">
-              {fmtCount(success?.total)}
-              {total?.total ? <small>成功率 {Math.round(((success?.total ?? 0) / total.total) * 100)}%</small> : null}
+              {fmtCount(by.success)}
+              {rate !== null && <small>成功率 {rate}%</small>}
             </div>
             <div className="kpi-foot">按执行次数算，重试的每次各算一次</div>
           </Link>
-          <Link to="/runs?status=failed" className="kpi is-link">
+          <Link to={`${todayRuns}&status=failed`} className="kpi is-link">
             <div className="kpi-label">
               <CloseCircleOutlined />
               失败
             </div>
-            <div className="kpi-value">{fmtCount(failed?.total)}</div>
-            <div className="kpi-foot">点进去看是哪几次</div>
+            <div className="kpi-value">{fmtCount(by.failed)}</div>
+            <div className="kpi-foot">今天失败的，点进去看是哪几次</div>
           </Link>
           <Link to="/runs?status=running" className="kpi is-link">
             <div className="kpi-label">
@@ -317,17 +255,22 @@ function Overview() {
       <section className="panel gap-top">
         <div className="panel-head">
           <div>
-            <span className="panel-title">最近 {runs.length} 次执行</span>
-            <span className="panel-sub">按触发的小时分布</span>
+            <span className="panel-title">今天的执行</span>
+            <span className="panel-sub">按小时分布，0 点到现在</span>
+          </div>
+          <div className="panel-extra">
+            <Link to="/report">看更多天</Link>
           </div>
         </div>
         <div className="panel-body">
           {frame(
-            runs.length > 0 ? (
-              <Suspense fallback={<Spin />}>
-                <Chart build={hours} height={240} />
-              </Suspense>
-            ) : null,
+            <Suspense fallback={<Spin />}>
+              <Chart build={hours} height={240} />
+            </Suspense>,
+            total > 0,
+            today.loading,
+            "正在取今天的执行",
+            "今天还没有执行",
           )}
         </div>
       </section>
@@ -347,11 +290,13 @@ function Overview() {
         </div>
         <div className="panel-body">
           {frame(
-            runs.length > 0 ? (
-              <Suspense fallback={<Spin />}>
-                <Chart build={runsChart.build} height={Math.max(150, 44 + runsChart.rows * 36)} onClick={openRun} />
-              </Suspense>
-            ) : null,
+            <Suspense fallback={<Spin />}>
+              <Chart build={runsChart.build} height={Math.max(150, 44 + runsChart.rows * 36)} onClick={openRun} />
+            </Suspense>,
+            runs.length > 0,
+            sample.loading,
+            "正在取执行记录",
+            "还没有执行记录",
           )}
         </div>
       </section>

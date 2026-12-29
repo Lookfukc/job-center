@@ -15,6 +15,8 @@ import {RUN_STATUSES, type RunView, TRIGGERS} from "@/types";
 const ACTIVE = new Set(["queued", "running"]);
 // 各列宽度加起来的数：窗口比它窄时表格自己横向滚动，不去挤各列
 const TABLE_WIDTH = 1270;
+// 地址栏里的 to 是不含在范围内的终点（报表页给的是第二天的 0 点）：正好是 0 点时，选择器里最后一天算前一天
+const lastDay = (to: ReturnType<typeof dayjs>) => (to.isSame(to.startOf("day")) ? to.subtract(1, "millisecond") : to);
 
 export default function Runs() {
     const navigate = useNavigate();
@@ -25,7 +27,7 @@ export default function Runs() {
     const app = params.get("app") ?? "";
     const status = params.get("status") ?? "";
     const trigger = params.get("trigger") ?? "";
-    // 导出日志用的时间范围：触发时刻在这两天之间（按天选，两头都算上）
+    // 时间范围：触发时刻在这两天之间（按天选，两头都算上）。列表按它筛，导出日志也按它
     const from = params.get("from") ?? "";
     const to = params.get("to") ?? "";
     const page = Number(params.get("page")) || 1;
@@ -44,8 +46,8 @@ export default function Runs() {
     };
 
     const list = useFetch(
-        () => runsApi.list({jobId, app, status, trigger, page, pageSize}),
-        [jobId, app, status, trigger, page, pageSize],
+        () => runsApi.list({jobId, app, status, trigger, from, to, page, pageSize}),
+        [jobId, app, status, trigger, from, to, page, pageSize],
         {interval: auto ? 5000 : 0},
     );
     const apps = useFetch(() => appsApi.list(), [], {interval: 60_000});
@@ -238,7 +240,7 @@ export default function Runs() {
                         allowClear
                         variant="outlined"
                         placeholder={["触发时间从", "到"]}
-                        value={from && to ? [dayjs(from), dayjs(to)] : null}
+                        value={from && to ? [dayjs(from), lastDay(dayjs(to))] : null}
                         onChange={(v) =>
                             update({
                                 from: v?.[0] ? v[0].startOf("day").toISOString() : null,

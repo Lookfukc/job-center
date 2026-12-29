@@ -11,6 +11,7 @@ import type {
   LogsPage,
   ReportedJob,
   RunListParams,
+  RunStats,
   RunView,
   SystemInfo,
 } from "@/types";
@@ -62,5 +63,8 @@ export const runsApi = {
   logText: (runId: string) => download(`/runs/${runId}/log.txt`),
   // 按筛选条件和触发时刻的范围，把执行日志打成一个 zip 下载
   exportLogs: (params: RunListParams) => download("/logs/export", params, 180000),
+  // 一段时间里的执行统计（from 含、to 不含）。小时按浏览器自己的时区归：东八区传 480
+  stats: (params: { from: string; to?: string }) =>
+    get<RunStats>("/stats/runs", { ...params, tzOffset: -new Date().getTimezoneOffset() }),
   kill: (runId: string, reason?: string) => post<RunView>(`/runs/${runId}/kill`, { reason }),
 };

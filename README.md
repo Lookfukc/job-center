@@ -78,7 +78,7 @@
 ### 用 docker run
 
 ```sh
-docker pull ghcr.io/lookfukc/job-center:0.4.1
+docker pull ghcr.io/lookfukc/job-center:0.5.0
 
 docker run -d \
   --name job-center \
@@ -86,7 +86,7 @@ docker run -d \
   -p 8080:8080 \
   -e JOB_CENTER_EXECUTOR_TOKEN='<至少 16 位的令牌>' \
   -v job-center-data:/data \
-  ghcr.io/lookfukc/job-center:0.4.1
+  ghcr.io/lookfukc/job-center:0.5.0
 ```
 
 `-e` 那一行是必须给的。数据库不用给：默认是 SQLite，文件在数据卷里，不用另外装数据库。想用 MySQL 或 PostgreSQL，多加一行 `-e JOB_CENTER_DATABASE`，值写成对应的地址（要先建库，地址里的主机怎么写见[数据库](#数据库)）。下面两种各写一行，按用的那个写：
@@ -105,7 +105,7 @@ docker run -d \
 ```yaml
 services:
   job-center:
-    image: ghcr.io/lookfukc/job-center:0.4.1
+    image: ghcr.io/lookfukc/job-center:0.5.0
     container_name: job-center
     restart: unless-stopped
     ports:
@@ -190,7 +190,7 @@ docker volume rm job-center-data        # 连数据一起删，所有记录清�
 到 [Releases](https://github.com/Lookfukc/job-center/releases) 下载对应平台的压缩包，解开后只有一个可执行文件，里面已经带着控制台页面：
 
 ```sh
-tar xzf job-center_0.4.1_linux_amd64.tar.gz
+tar xzf job-center_0.5.0_linux_amd64.tar.gz
 JOB_CENTER_EXECUTOR_TOKEN='<至少 16 位的令牌>' ./job-center
 ```
 
@@ -212,8 +212,8 @@ JOB_CENTER_EXECUTOR_TOKEN='<至少 16 位的令牌>' ./job-center
 `ghcr.io` 访问不了时，在能访问的机器上拉取后搬过来：
 
 ```sh
-docker pull ghcr.io/lookfukc/job-center:0.4.1
-docker save ghcr.io/lookfukc/job-center:0.4.1 | gzip > job-center.tar.gz
+docker pull ghcr.io/lookfukc/job-center:0.5.0
+docker save ghcr.io/lookfukc/job-center:0.5.0 | gzip > job-center.tar.gz
 # 拷到服务器上之后
 docker load < job-center.tar.gz
 ```
@@ -369,7 +369,7 @@ Windows、macOS 上的 Docker Desktop 自带 `host.docker.internal` 这个名字
 ```yaml
 services:
   job-center:
-    image: ghcr.io/lookfukc/job-center:0.4.1
+    image: ghcr.io/lookfukc/job-center:0.5.0
     environment:
       JOB_CENTER_EXECUTOR_TOKEN: "<至少 16 位的令牌>"
       JOB_CENTER_DATABASE: "mysql://job_center:密码@mysql:3306/job_center?charset=utf8mb4"
@@ -609,11 +609,12 @@ go run ./sdk/go/example
 
 | 页面 | 能做什么 |
 | --- | --- |
-| 概览 | 最近 24 小时的执行分布、需要留意的任务（最近还在失败的、代码里已经没有的）、最近的执行、接下来要跑的 |
+| 概览 | 今天的情况：0 点到现在的执行次数、成功、失败，此刻在跑的，今天按小时的分布，需要留意的任务（最近还在失败的、代码里已经没有的）、最近的执行、接下来要跑的 |
 | 任务 | 按应用筛选、搜索。改设置（抽屉里改，只提交动过的项，每一项都能单独撤回代码里的值）、启用停用、立即执行、删除。代码里声明了、中心里还没有的，在这里创建 |
-| 执行记录 | 按应用、任务、状态、触发方式筛选。按筛选条件导出日志：选一个日期范围，打成 zip 下载（每次执行一个文本文件，外带一份清单） |
+| 执行记录 | 按应用、任务、状态、触发方式、时间范围筛选。按筛选条件导出日志：选一个日期范围，打成 zip 下载（每次执行一个文本文件，外带一份清单） |
 | 执行详情 | 实时日志（按级别过滤、复制），下载这一次执行的全部日志，错误和结果，这次执行的详细信息（实例、参数、触发人这些） |
 | 执行器 | 应用清单（带每个应用的时区、自动建档、记录保留天数）、实例、上报的任务。没建档的任务可以直接创建；离线的实例可以移除，也可以一键清理 |
+| 报表 | 今天、近 7 天或者自选的时间范围内：执行次数、成功、失败、已终止、成功率、平均耗时，按小时或者按天的分布，每个任务跑了几次、成功率、耗时。点数字、点任务进去看对应的执行记录。「下载」把报表存成图片，「导出数据」存成 Excel（汇总、趋势、按任务三张表） |
 
 ## 本地测试
 

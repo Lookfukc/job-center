@@ -135,9 +135,9 @@ func logText(run *model.JobRun, rows []model.RunLog, loc *time.Location) string 
 	return b.String()
 }
 
-// runsFilter 读列执行记录的筛选条件：jobId、app、jobName、status、trigger；withRange 为真时再读 from、to。
-// 不合法的直接回 400。
-func (a *API) runsFilter(c *gin.Context, withRange bool) (runs.Filter, bool) {
+// runsFilter 读执行记录的筛选条件：jobId、app、jobName、status、trigger，以及 from、to（触发时刻的范围，
+// RFC 3339：from 含、to 不含，可以只给一个）。不合法的直接回 400。
+func (a *API) runsFilter(c *gin.Context) (runs.Filter, bool) {
 	f := runs.Filter{
 		App:     strings.TrimSpace(c.Query("app")),
 		JobName: strings.TrimSpace(c.Query("jobName")),
@@ -152,22 +152,12 @@ func (a *API) runsFilter(c *gin.Context, withRange bool) (runs.Filter, bool) {
 		}
 		f.JobID = id
 	}
-	if withRange {
-		for _, pair := range []struct {
-			key string
-			dst *model.Time
-		}{{"from", &f.From}, {"to", &f.To}} {
-			v := strings.TrimSpace(c.Query(pair.key))
-			if v == "" {
-				continue
-			}
-			t, err := time.Parse(time.RFC3339, v)
-			if err != nil {
-				respond.Fail(c, nil, apperr.BadRequest("%s 要写成 RFC 3339 格式的时间（2026-12-01T00:00:00Z 这样）", pair.key))
-				return f, false
-			}
-			*pair.dst = model.FromTime(t)
-		}
+	var ok bool
+	if f.From, ok = queryTime(c, "from"); !ok {
+		return f, false
+	}
+	if f.To, ok = queryTime(c, "to"); !ok {
+		return f, false
 	}
 	return f, true
 }
@@ -220,7 +210,7 @@ func exportRange(f runs.Filter) (from, to string) {
 // 边算边打包，响应头一发出去就没法再报错，所以先数一遍：超过上限直接回 400。
 func (a *API) exportLogs(c *gin.Context) {
 	ctx := c.Request.Context()
-	f, ok := a.runsFilter(c, true)
+	f, ok := a.runsFilter(c)
 	if !ok {
 		return
 	}

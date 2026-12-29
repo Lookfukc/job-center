@@ -348,7 +348,8 @@ Java Starter 的 `job-center.auto-create`、`job-center.timezone`、`job-center.
 
 | 接口 | 参数 | 说明 |
 | --- | --- | --- |
-| `GET /runs` | `jobId`、`app`、`jobName`、`status`、`trigger`、`page`、`pageSize` | 执行记录，新的在前 |
+| `GET /runs` | `jobId`、`app`、`jobName`、`status`、`trigger`、`from`、`to`、`page`、`pageSize` | 执行记录，新的在前。`from`、`to` 限定触发时刻的范围（RFC 3339：`from` 含、`to` 不含），可以只给一个 |
+| `GET /stats/runs` | `from`（必填）、`to`、`tzOffset` | 一段时间里的执行统计，按触发时刻算，重试的每次各算一次。`from` 含、`to` 不含，都是 RFC 3339；`to` 不写就是现在。`tzOffset` 是时区相对 UTC 偏移的分钟数（东八区写 480），小时按它归，不写按 0。一次最长 366 天、一百万次执行，超了回 400。`data` 是 `{ "total", "byStatus": { "success": 12, … }, "avgMs", "maxMs", "timed", "hours": [{ "at": "2026-12-29T01:00:00Z", "byStatus": { … } }], "jobs": [{ "jobId", "app", "name", "total", "success", "failed", "running", "avgMs", "maxMs" }] }`：`hours` 每个小时一格，`at` 是这个小时开始的时刻；`jobs` 每个任务一行，次数多的在前，最多 1000 行；耗时只算有开始和结束时刻的，`timed` 是算进去的次数 |
 | `GET /runs/:runId` | — | 一次执行的详情 |
 | `GET /runs/:runId/logs` | `after`（上一次取到的最后一行的行号，默认 0）、`limit`（默认 500，1–5000） | 日志，按写入顺序。`data` 是 `{ "items": [{ "seq", "at", "level", "message" }], "next" }`：`next` 非 0 表示可能还有，下一次从 `after=next` 接着取；0 是取完了。 |
 | `GET /runs/:runId/log.txt` | — | 这一次执行的全部日志，下载成一个文本文件（不是统一的响应体）。开头是以 `#` 分隔的执行信息，接着每行一条日志，写成「时刻 级别 内容」，最后是结果和错误。时刻按这个应用的时区写 |

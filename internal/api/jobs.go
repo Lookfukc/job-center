@@ -243,13 +243,14 @@ func (a *API) triggerJob(c *gin.Context) {
 	respond.OK(c, runs.ViewOf(run))
 }
 
-// GET /api/v1/runs?jobId=&app=&jobName=&status=&trigger=&page=&pageSize=：执行记录，新的在前。
+// GET /api/v1/runs?jobId=&app=&jobName=&status=&trigger=&from=&to=&page=&pageSize=：执行记录，新的在前。
+// from、to 限定触发时刻的范围（RFC 3339：from 含、to 不含），可以只给一个。
 func (a *API) listRuns(c *gin.Context) {
 	page, size, ok := paging(c)
 	if !ok {
 		return
 	}
-	f, ok := a.runsFilter(c, false)
+	f, ok := a.runsFilter(c)
 	if !ok {
 		return
 	}
