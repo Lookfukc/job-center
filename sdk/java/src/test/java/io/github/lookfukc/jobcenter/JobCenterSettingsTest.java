@@ -271,9 +271,11 @@ class JobCenterSettingsTest {
         assertEquals("serial", BlockStrategy.SERIAL.wire());
         assertEquals("discard", BlockStrategy.DISCARD.wire());
         assertEquals("cover", BlockStrategy.COVER.wire());
+        assertEquals("merge", BlockStrategy.MERGE.wire());
         assertEquals("first", RouteStrategy.FIRST.wire());
         assertEquals("round", RouteStrategy.ROUND.wire());
         assertEquals("failover", RouteStrategy.FAILOVER.wire());
+        assertEquals("shard", RouteStrategy.SHARD.wire());
         for (BlockStrategy b : BlockStrategy.values()) {
             assertEquals(b, BlockStrategy.fromWire(b.wire()));
         }

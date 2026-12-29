@@ -19,7 +19,7 @@
 <dependency>
     <groupId>io.github.lookfukc</groupId>
     <artifactId>job-center-spring-boot-starter</artifactId>
-    <version>0.3.0</version>
+    <version>0.4.0</version>
 </dependency>
 ```
 
@@ -86,12 +86,38 @@ public class ReportJobs {
 | `cron` | 空 | 6 位的定时表达式（带秒）。空表示只能手工触发 |
 | `param` | 空 | 默认参数 |
 | `timeoutSec` | `0` | 超时秒数，`0` 不限 |
-| `blockStrategy` | `SERIAL` | 上一次还没跑完时又到点了怎么办：`SERIAL` 排队、`DISCARD` 丢弃、`COVER` 终止上一次再跑 |
-| `routeStrategy` | `FIRST` | 多个实例时给谁：`FIRST` 固定给第一个、`ROUND` 轮流、`FAILOVER` 一直给上次成功的那个，它失败了才换 |
+| `blockStrategy` | `SERIAL` | 上一次还没跑完时又到点了怎么办：`SERIAL` 排队、`DISCARD` 丢弃、`COVER` 终止上一次再跑、`MERGE` 合并（见下面） |
+| `routeStrategy` | `FIRST` | 多个实例时给谁：`FIRST` 固定给第一个、`ROUND` 轮流、`FAILOVER` 优先给上次成功的那个、`SHARD` 分片广播（见下面） |
 | `retryCount` | `0` | 失败后重试几次，最多 10 |
 | `retryIntervalSec` | `0` | 重试间隔秒数，最多 3600 |
 
 两个任务重名，程序启动失败。
+
+**`MERGE`（合并）**：最多留一次在等。已经有一次在等着跑时，新的触发不另排一条，而是并进那一条，按最新的一次算（触发时间、参数、操作人都是最新那次触发的）。适合「跑一次就把所有积压的处理掉」的任务：连续触发三次，最后只多跑一次。
+
+**`SHARD`（分片广播）**：每次触发，上报了这个任务的在线实例每个跑一份，各带一个分片号。每一次执行在控制台上是一条普通的执行记录，各自记日志和结果；其中一片失败只重试这一片，片号不变。任务按分片号把数据分开，每个实例只处理落在自己这一片上的：
+
+```java
+@JobCenterJob(name = "rebuild-index", title = "重建索引", routeStrategy = RouteStrategy.SHARD)
+String rebuildIndex(JobContext ctx) throws Exception {
+    int index = ctx.shardIndex(); // 第几片，从 0 起
+    int total = ctx.shardTotal(); // 这次分成了几片
+    ctx.logger().info("处理自己这一片", "分片", index + "/" + total);
+
+    int n = 0;
+    for (int i = 0; i < ids.size(); i++) {
+        if (i % total != index) {
+            continue; // 别的实例那一片
+        }
+        ctx.throwIfCancelled();
+        service.rebuild(ids.get(i));
+        n++;
+    }
+    return "重建了 " + n + " 条";
+}
+```
+
+实例上线、下线之后，下一次触发按当时的实例数重新分片，所以 `shardTotal()` 每次执行都可能不一样，不要存起来。只有一个实例在线时它分到唯一的一片（`0/1`）。
 
 `cron` 不想手写时用 `Crons` 里的常量：`Crons.HOURLY` 每小时整点、`Crons.DAILY` 每天 0 点、`Crons.WEEKLY` 每周一 0 点、`Crons.MONTHLY` 每月 1 号 0 点、`Crons.YEARLY` 每年 1 月 1 日 0 点，例如 `cron = Crons.DAILY`。时刻要自己定的用 `Crons` 的方法：`Crons.every(10, TimeUnit.MINUTES)`、`Crons.hourly(30)`、`Crons.daily(3, 0)`、`Crons.weekly(DayOfWeek.FRIDAY, 18, 0)`、`Crons.monthly(1, 9, 30)`。注解里放不了方法调用，所以这些方法只能用在下面 `JobDefinition` 的写法里。数超出范围会抛 `IllegalArgumentException`。
 
@@ -126,6 +152,7 @@ JobDefinition cleanupJob(CleanupService service) {
 | `jobName()` | 任务名 |
 | `param()` | 这次执行的参数 |
 | `attempt()` | 第几次尝试，`0` 是第一次 |
+| `shardIndex()` / `shardTotal()` | 分片广播时是第几片（从 `0` 起）、这次分成几片；不是分片广播的执行都是 `0` |
 | `runId()` | 中心生成的这次执行的 id，拿它去控制台查日志 |
 | `logger()` | 往控制台推日志，`info` / `warn` / `error` / `debug`，写法是先消息、后面跟一串「键, 值」 |
 | `isCancelled()` | 这次执行是不是已经被取消（超时、被终止、执行器正在关闭） |

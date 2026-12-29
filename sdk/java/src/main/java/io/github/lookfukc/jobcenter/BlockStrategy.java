@@ -7,7 +7,12 @@ public enum BlockStrategy {
     /** 丢弃这一次。 */
     DISCARD("discard"),
     /** 终止上一次，跑这一次。 */
-    COVER("cover");
+    COVER("cover"),
+    /**
+     * 合并：最多留一次在等。已经有一次在等时，新的触发不另排一条，而是并进那一条，按最新的一次算。
+     * 适合「跑一次就把所有积压的处理掉」的任务：连续触发三次，最后只多跑一次。
+     */
+    MERGE("merge");
 
     private final String wire;
 

@@ -6,8 +6,13 @@ public enum RouteStrategy {
     FIRST("first"),
     /** 轮流。 */
     ROUND("round"),
-    /** 第一个不行换下一个。 */
-    FAILOVER("failover");
+    /** 优先发最近成功过的；自那次成功之后失败过或结果不明的实例靠后。 */
+    FAILOVER("failover"),
+    /**
+     * 分片广播：每次触发，上报了这个任务的在线实例每个跑一份，各带一个分片号，
+     * 任务用 {@link JobContext#shardIndex()} 和 {@link JobContext#shardTotal()} 把数据分开。
+     */
+    SHARD("shard");
 
     private final String wire;
 

@@ -33,6 +33,9 @@ final class Run {
     final int attempt;
     /** 记的最低日志级别。 */
     private final int minLevel;
+    /** 分片广播时是第几片、一共几片；不是分片广播的执行都是 0。 */
+    private final int shardIndex;
+    private final int shardTotal;
     final RegisteredJob job;
     final RunContext ctx = new RunContext();
 
@@ -65,11 +68,15 @@ final class Run {
 
     /** 最低级别是 info 的执行。 */
     Run(String runId, String app, RegisteredJob job, String jobName, String param, long timeoutSec, int attempt) {
-        this(runId, app, job, jobName, param, timeoutSec, attempt, JobCenterSettings.levelRank("info"));
+        this(runId, app, job, jobName, param, timeoutSec, attempt, JobCenterSettings.levelRank("info"), 0, 0);
     }
 
-    /** minLevel 是记的最低日志级别，见 {@link JobCenterSettings#levelRank(String)}：低于它的日志不记、不报。 */
-    Run(String runId, String app, RegisteredJob job, String jobName, String param, long timeoutSec, int attempt, int minLevel) {
+    /**
+     * minLevel 是记的最低日志级别，见 {@link JobCenterSettings#levelRank(String)}：低于它的日志不记、不报。
+     * shardIndex、shardTotal 是分片广播的分片号，见 {@link JobContext#shardIndex()}。
+     */
+    Run(String runId, String app, RegisteredJob job, String jobName, String param, long timeoutSec, int attempt, int minLevel,
+            int shardIndex, int shardTotal) {
         this.runId = runId;
         this.app = app;
         this.job = job;
@@ -78,6 +85,8 @@ final class Run {
         this.timeoutSec = timeoutSec;
         this.attempt = attempt;
         this.minLevel = minLevel;
+        this.shardIndex = shardIndex;
+        this.shardTotal = shardTotal;
     }
 
     /** 记下开始时间。 */
@@ -315,6 +324,16 @@ final class Run {
         @Override
         public int attempt() {
             return attempt;
+        }
+
+        @Override
+        public int shardIndex() {
+            return shardIndex;
+        }
+
+        @Override
+        public int shardTotal() {
+            return shardTotal;
         }
 
         @Override

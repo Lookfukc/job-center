@@ -95,10 +95,10 @@ final class RegisteredJob {
             throw new IllegalArgumentException(what + "的超时（timeoutSec）要在 0 到 24 小时之间，现在是 " + timeoutSec);
         }
         if (block == null) {
-            throw new IllegalArgumentException(what + "的阻塞策略不认识（可选 serial、discard、cover）");
+            throw new IllegalArgumentException(what + "的阻塞策略不认识（可选 serial、discard、cover、merge）");
         }
         if (route == null) {
-            throw new IllegalArgumentException(what + "的路由策略不认识（可选 first、round、failover）");
+            throw new IllegalArgumentException(what + "的路由策略不认识（可选 first、round、failover、shard）");
         }
         if (retryCount < 0 || retryCount > MAX_RETRY_COUNT) {
             throw new IllegalArgumentException(what + "的重试次数（retryCount）要在 0 到 " + MAX_RETRY_COUNT + " 之间，现在是 " + retryCount);

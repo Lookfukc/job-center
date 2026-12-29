@@ -54,6 +54,18 @@ class RunTest {
     }
 
     @Test
+    void theContextCarriesTheShardNumbers() {
+        JobContext plain = new Run("r-45", "demo", job("sync.orders"), "sync.orders", "", 0, 0).ctx;
+        assertEquals(0, plain.shardIndex());
+        assertEquals(0, plain.shardTotal());
+
+        JobContext piece = new Run("r-46", "demo", job("sync.orders"), "sync.orders", "", 0, 1,
+                JobCenterSettings.levelRank("info"), 1, 3).ctx;
+        assertEquals(1, piece.shardIndex());
+        assertEquals(3, piece.shardTotal());
+    }
+
+    @Test
     void theContextCarriesWhatTheCenterSent() {
         Run r = new Run("r-42", "demo", job("sync.orders"), "sync.orders", "2026-12-24", 600, 3);
         r.started();
@@ -71,7 +83,7 @@ class RunTest {
             ctx.throwIfCancelled();
         });
         // 上下文里打的日志走同一本账；这次执行把最低级别设成了 debug，debug 也记
-        Run free = new Run("r-43", "demo", job("sync.orders"), "sync.orders", "", 0, 0, JobCenterSettings.levelRank("debug"));
+        Run free = new Run("r-43", "demo", job("sync.orders"), "sync.orders", "", 0, 0, JobCenterSettings.levelRank("debug"), 0, 0);
         assertEquals(0L, free.ctx.deadlineMillis());
         free.started();
         assertEquals(0L, free.ctx.deadlineMillis());

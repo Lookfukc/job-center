@@ -638,6 +638,29 @@ class ExecutorTest {
     }
 
     @Test
+    void shardNumbersReachTheJobAndNegativeOnesAreClamped() throws Exception {
+        JobCenterExecutor e = newExecutor();
+        e.register(job("piece", ctx -> "shard=" + ctx.shardIndex() + "/" + ctx.shardTotal()));
+        e.start();
+
+        // 分片广播：中心下发时带着分片号
+        Map<String, Object> req = runRequest("r-shard", "demo", "piece", "", 0, 0);
+        req.put("shardIndex", 1);
+        req.put("shardTotal", 3);
+        assertEquals("200", call("POST", "/run", Json.write(req))[0]);
+        assertEquals("shard=1/3", awaitReport("r-shard").get("result"));
+
+        // 不带分片号、或者写了负数：都是 0/0，任务按不分片处理
+        assertEquals("200", dispatch("r-plain", "piece")[0]);
+        assertEquals("shard=0/0", awaitReport("r-plain").get("result"));
+        Map<String, Object> negative = runRequest("r-neg", "demo", "piece", "", 0, 0);
+        negative.put("shardIndex", -2);
+        negative.put("shardTotal", -9);
+        assertEquals("200", call("POST", "/run", Json.write(negative))[0]);
+        assertEquals("shard=0/0", awaitReport("r-neg").get("result"));
+    }
+
+    @Test
     void oldFinishedRunsAreForgottenAfterAWhile() throws Exception {
         JobCenterExecutor e = newExecutor();
         exe.setMaxKept(3);

@@ -775,9 +775,13 @@ public final class JobCenterExecutor {
         String param = orEmpty(Json.string(req, "param"));
         long timeoutSec;
         int attempt;
+        int shardIndex;
+        int shardTotal;
         try {
             timeoutSec = Math.max(0, Json.integral(req, "timeoutSec", 0));
             attempt = (int) Math.min(Integer.MAX_VALUE, Math.max(0, Json.integral(req, "attempt", 0)));
+            shardIndex = (int) Math.min(Integer.MAX_VALUE, Math.max(0, Json.integral(req, "shardIndex", 0)));
+            shardTotal = (int) Math.min(Integer.MAX_VALUE, Math.max(0, Json.integral(req, "shardTotal", 0)));
         } catch (RuntimeException e) {
             reply(ex, 400, Json.write(errorBody(400, "请求内容读不出来: " + e.getMessage())));
             return;
@@ -787,7 +791,7 @@ public final class JobCenterExecutor {
             return;
         }
         prune();
-        Run r = new Run(runId, app, lookup(jobName), jobName, param, timeoutSec, attempt, settings.minLevel());
+        Run r = new Run(runId, app, lookup(jobName), jobName, param, timeoutSec, attempt, settings.minLevel(), shardIndex, shardTotal);
         Run previous = runs.putIfAbsent(runId, r);
         if (previous != null) {
             // 同一个 runId 来了第二次：按已收下处理，不跑两遍（协议 3.2）
