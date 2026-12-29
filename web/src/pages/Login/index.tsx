@@ -123,8 +123,6 @@ function Login() {
             <br />
             <span>每一次都有据可查。</span>
           </h1>
-          <p className="login-lead">任务在代码里声明，在页面上管理。定时、重试、路由、日志，都记在同一处。</p>
-
           <div className="login-rail" aria-hidden="true">
             <div className="login-rail-grid">
               {HOURS.slice(0, -1).map((h) => (
@@ -180,8 +178,6 @@ function Login() {
       <section className="login-paper">
         <div className="login-box">
           <h2 className="login-h2">登录</h2>
-          <p className="login-h2sub">用管理员账号进入调度中心</p>
-
           {error && <Alert className="login-error" type="error" showIcon message={error} role="alert" />}
 
           <Form layout="vertical" requiredMark={false} onFinish={onFinish} disabled={loading} autoComplete="on">
@@ -195,8 +191,6 @@ function Login() {
               登录
             </Button>
           </Form>
-
-          <p className="login-note">只有管理员能登录。登录状态只保留到关掉这个标签页。</p>
         </div>
       </section>
     </div>
