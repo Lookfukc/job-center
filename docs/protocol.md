@@ -169,7 +169,9 @@ Java Starter 的 `job-center.auto-create`、`job-center.timezone`、`job-center.
   "param": "from-code",
   "timeoutSec": 30,
   "attempt": 0,
-  "triggeredAt": "2026-12-24T08:52:00.123456789Z"
+  "triggeredAt": "2026-12-24T08:52:00.123456789Z",
+  "shardIndex": 0,
+  "shardTotal": 3
 }
 ```
 
@@ -181,6 +183,7 @@ Java Starter 的 `job-center.auto-create`、`job-center.timezone`、`job-center.
 | `timeoutSec` | 单次执行的最长秒数；`0` 是不限制。 |
 | `attempt` | `0` 是第一次，`1`、`2`… 是第几次重试。 |
 | `triggeredAt` | 中心登记这次执行的时刻 |
+| `shardIndex` / `shardTotal` | 只在分片广播时带（见第 4 节）：这是第几片（从 `0` 起）、这次分成了几片。原样交给任务，任务自己决定每一片处理哪一部分数据。别的路由策略没有这两个字段 |
 
 执行器的本分：**校验令牌 → 收下这次执行、马上回 2xx → 在后台跑 → 报结果**。不要在应答里等任务跑完。
 响应体可以没有；有就得是 JSON。同一个 `runId` 重复收到（网络重试不会发生，但要防）按已收下处理，不要跑两遍。
@@ -218,10 +221,19 @@ Java Starter 的 `job-center.auto-create`、`job-center.timezone`、`job-center.
 | `cron` | string | 最多 127 字符 | 定时表达式，见下。**空表示不定时，只能手动执行。** |
 | `param` | string | — | 任务参数，执行时原样下发 |
 | `timeoutSec` | int | 0–86400 | 单次执行的最长秒数；0 是不限制 |
-| `blockStrategy` | string | `serial` / `discard` / `cover`，默认 `serial` | 上一次还没跑完、下一次触发时间又到了时：排在后面等 / 丢掉这一次 / 终止上一次马上跑 |
-| `routeStrategy` | string | `first` / `round` / `failover`，默认 `first` | 多个实例在线时发给谁：每次都发排在最前的 / 轮流 / 优先发最近成功过的，自那次成功之后失败过或结果不明的实例靠后 |
+| `blockStrategy` | string | `serial` / `discard` / `cover` / `merge`，默认 `serial` | 上一次还没跑完、下一次触发时间又到了时：排在后面等 / 丢掉这一次 / 终止上一次马上跑 / 合并（见下） |
+| `routeStrategy` | string | `first` / `round` / `failover` / `shard`，默认 `first` | 多个实例在线时发给谁：每次都发排在最前的 / 轮流 / 优先发最近成功过的，自那次成功之后失败过或结果不明的实例靠后 / 分片广播，每个实例各跑一片（见下） |
 | `retryCount` | int | 0–10，默认 0 | 失败后重试几次 |
 | `retryIntervalSec` | int | 0–3600 | 每次重试前等几秒 |
+
+**合并（`merge`）**：在等的那一次最多留一条。已经有执行在排队时，新的触发不另记一条，而是并进排队的那一条，按最新的一次算：
+触发时间、参数、操作人都换成最新那次触发的，不产生新的执行记录（`POST /jobs/:id/run` 把并进去的那一条原样返回，带 `merged: true`）。
+正在跑的那一条不受影响，跑完后只补跑一次。重试的触发不参与合并，总是单独记一条。
+
+**分片广播（`shard`）**：每次触发，上报了这个任务的每个在线实例各执行一份。每一份是一条普通的执行记录（触发方式相同，
+各有自己的状态、日志和结果），下发时带 `shardIndex`、`shardTotal`。片号按在线实例的顺序分。重试保持原来的片号和片数，
+只重试失败的那一片，到派发时发给当时还在的实例。实例数变了，下一次触发按新的实例数重新分。
+一个在线实例都没有时记成 `failed`，原因写「应用没有在线的执行器」。阻塞策略按整个任务算：串行的任务上一批还有片在跑时，新的触发照样排队。
 
 **定时表达式**的写法和 Spring 的 `@Scheduled`、xxl-job 是同一路：5 段（分 时 日 月 周）或 6 段（秒 分 时 日 月 周），
 也认 `@every 30s`、`@hourly`、`@daily`。按这个应用的时区算（心跳里的 `settings.timezone`，没写是 UTC）；
@@ -239,7 +251,8 @@ Java Starter 的 `job-center.auto-create`、`job-center.timezone`、`job-center.
                      │    └────► failed ──► （按设置重试：新的执行，attempt+1）
                      └────► killed          （超时终止、人工终止、cover 策略）
                      └────► lost            （结果不明；迟到的结果会被采纳）
-        └──► skipped                       （discard 策略；排队中任务被删除、停用或代码里删掉）
+        ├──► skipped                       （discard 策略；排队中任务被删除、停用或代码里删掉）
+        └──► 并进已经在等的那一条           （merge 策略：不新增记录，按最新的一次算）
 ```
 
 | 状态 | 含义 | 还会变吗 |
@@ -252,10 +265,12 @@ Java Starter 的 `job-center.auto-create`、`job-center.timezone`、`job-center.
 | `skipped` | 这次触发没有执行 | 不会 |
 
 **触发方式**（`trigger`）：`cron` 定时触发；`manual` 页面上点的（带操作人 `operator`，可以带一次性的参数，不改任务设置）；`retry` 重试。
+分片广播的一次触发会分成多份执行，它们的 `trigger` 相同，靠 `shardIndex` 区分。
 
 中心的行为，执行器不需要配合，但写 SDK 时要知道：
 
-- 触发先落库：`queued` 的记录先写进库，再下发给执行器。中心同一时刻最多下发 32 次执行，多出来的排队。
+- 触发先落库：`queued` 的记录先写进库，再下发给执行器。中心每一拍（1 秒）最多登记 500 次到点的触发、下发 200 次执行，
+  剩下的下一拍接着来；同时执行的数量不设上限。
 - 排队中的执行在任务被删除、停用，或者在线的执行器都不再上报这个任务时，记成 `skipped`。
 - 应用没有在线的执行器，或者在线的实例都没有上报这个任务（代码里删了、或者新旧版本并存时旧实例还没重启）：
   这次执行记成 `failed`，原因写明是哪一种；任务设了重试就按重试设置再试，届时实例回来了就能跑。
@@ -348,13 +363,15 @@ Java Starter 的 `job-center.auto-create`、`job-center.timezone`、`job-center.
 {
   "id": "50d37236ba29b4f6efc635a5032bcd22", "jobId": "1", "app": "smoke", "jobName": "hello",
   "trigger": "cron", "attempt": 0, "status": "success", "address": "127.0.0.1:19181",
-  "param": "from-code", "timeoutSec": 30, "operator": "",
+  "param": "from-code", "timeoutSec": 30, "operator": "", "shardIndex": 0,
   "triggered": "2026-12-24T08:52:00Z", "started": "2026-12-24T08:52:01Z", "finished": "2026-12-24T08:52:01Z",
   "result": "ok", "error": "", "logLines": 1
 }
 ```
 
-重试的那一次带 `retryOf`（上一执行的编号）。失败原因在 `error` 里；`killed`、`lost`、`skipped` 的 `error` 是中心写的原因。
+重试的那一次带 `retryOf`（上一执行的编号）。`shardIndex` 是第几片（从 `0` 起），`shardTotal` 是这次分成几片，
+不是分片广播的执行没有 `shardTotal`。`merged` 只在「立即执行」的返回里出现：这一次触发并进了已经在等的那一条。
+失败原因在 `error` 里；`killed`、`lost`、`skipped` 的 `error` 是中心写的原因。
 
 ## 7. 状态码
 
@@ -376,6 +393,7 @@ Java Starter 的 `job-center.auto-create`、`job-center.timezone`、`job-center.
 1. 启动时在配置的端口上提供 `/run`、`/kill`、`/run/:runId/status` 三个接口，核对 `X-Job-Center-Token`。
 2. 按建议的间隔（`heartbeatSec`）报心跳，带上**这个实例承载的任务清单**、它自己的地址和这个应用的设置（`settings`，可以不带）；进程退出前不必特意告别，中心 90 秒后自动当下线。
 3. 收到 `/run`：校验令牌 → 记下这次执行 → 马上回 2xx → 后台跑任务。任务按 `app` + `jobName` 找；找不到对应的任务方法也回 2xx，然后报 `failed`。
+   请求里的 `shardIndex`、`shardTotal` 要能让任务取到（分片广播时每个实例处理一部分数据，靠它来分）。
 4. 执行过程中分批推日志（一行最多 8 KB，一次执行最多存 20000 行），结束时报结果。推送失败就重试几次，仍失败就放弃，不要阻塞任务。
 5. `timeoutSec` 大于 0 时，执行器自己也可以在到点时取消任务并报 `failed`；即使不取消，中心也会在宽限期之后来终止。
 6. 收到 `/kill`：取消这次执行的上下文。收住之后不必再报结果。

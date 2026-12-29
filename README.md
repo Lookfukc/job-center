@@ -11,7 +11,8 @@
 
 - **代码即配置**：任务和设置一起声明在代码里，不用在页面上一个个建。想调 cron、加超时，在页面上改完立即生效，不用发版。
 - **两种语言的接入方式**：Spring Boot 用 starter，`@JobCenterJob` 标在方法上；Go 用 SDK，一个结构体登记一个函数。两边功能对等。
-- **一个可执行文件**：控制台、管理接口、执行器接口在同一个端口。部署时只有执行器接入令牌是必填的，其余都有默认值。数据可以放 SQLite、MySQL 或 PostgreSQL，换一种只要改一行。
+- **实例多、任务多也够用**：应用有多个实例时，任务可以轮流发、优先发给上次成功的那个，也可以一次让每个实例各跑一片（分片广播）。上一次还没跑完又到点了，可以排队、丢弃、覆盖，或者只留最后一次（合并）。中心自己也能跑多份。
+- **一个可执行文件**：控制台、管理接口、执行器接口在同一个端口。部署时必须给的只有执行器接入令牌，其余都有默认值。数据可以放 SQLite、MySQL 或 PostgreSQL，换一种只要改一行。
 - **中心不依赖任何中间件**：没有 MQ、没有 etcd，数据库之外什么都不用装。
 
 ```
@@ -46,7 +47,7 @@
 
 设置在两个地方都能写：代码里是默认值，页面上改过的项优先，随时能在页面上撤掉回到代码里的值。
 
-中心可以同时跑多个实例（共用一个数据库），调度只由其中一个来做，它挂了别的实例自动接上。
+中心可以同时跑多份（共用一个数据库），调度只由其中一份来做，它挂了别的在 30 秒内自动接上。这时数据库要用 MySQL 或 PostgreSQL，SQLite 只能给一份中心用。各台机器的时钟要保持同步（走 NTP）：谁当主实例、同一次到点登记几遍，都是按各台机器自己的时钟和数据库一起判的。
 
 ## 部署
 
@@ -58,7 +59,7 @@
 | --- | --- |
 | 端口 | 把容器的 `8080` 映射出来。控制台页面、管理接口、执行器接入接口都在这一个端口上，业务程序也要能访问到它 |
 | 数据目录 | 挂一个卷到 `/data`。任务档案、执行记录、日志、管理员账号都在里面，换版本、重建容器不会丢。换成 MySQL、PostgreSQL 之后这些都在那个库里，这个卷里就没什么东西了 |
-| 配置项 | 用环境变量给（`docker run` 的 `-e`，或者 compose 的 `environment`）。**只有执行器接入令牌是必填的**，其余不写就用默认值 |
+| 配置项 | 用环境变量给（`docker run` 的 `-e`，或者 compose 的 `environment`）。**执行器接入令牌是必填的**，其余不写就用默认值 |
 
 机器上装好 Docker 就行。
 
@@ -67,17 +68,18 @@
 | 环境变量 | 默认值 | 说明 |
 | --- | --- | --- |
 | `JOB_CENTER_EXECUTOR_TOKEN` | **没有，必填** | 执行器接入令牌，至少 16 位的随机字符。业务程序连中心时要带同一个值。生成一个：`openssl rand -hex 16` |
+| `JOB_CENTER_DATABASE` | `sqlite:///data/job-center.db` | 数据库地址。不写就是 SQLite，文件在上面挂的数据目录里，不用另外装数据库。用 MySQL、PostgreSQL 时的写法见[数据库](#数据库) |
 | `JOB_CENTER_ADMIN_USER` | `admin` | 管理员用户名。数据库里还没有管理员时（第一次启动），用它创建第一个 |
 | `JOB_CENTER_ADMIN_PASSWORD` | `admin` | 管理员密码。不能为空、不能带空白字符 |
-| `JOB_CENTER_DATABASE` | `sqlite:///data/job-center.db` | 数据库地址。不写就是 SQLite，文件在上面挂的数据目录里。MySQL、PostgreSQL 的写法见[数据库](#数据库) |
 | `JOB_CENTER_ADDRESS` | `:8080` | 容器里的监听地址，固定 8080。想换个端口访问，改端口映射就行，不用动它 |
+| `JOB_CENTER_PUBLIC_URL` | 空 | 中心对外的访问地址，比如 `http://192.168.1.10:1080`。设了之后启动日志里「控制台」那一行打印的就是它。容器里的中心不知道宿主机的地址和映射过去的端口，不设就只打印地址怎么拼 |
 
 全部配置项和它们的意思见[配置](#配置)。
 
 ### 用 docker run
 
 ```sh
-docker pull ghcr.io/lookfukc/job-center:0.3.1
+docker pull ghcr.io/lookfukc/job-center:0.4.0
 
 docker run -d \
   --name job-center \
@@ -85,14 +87,17 @@ docker run -d \
   -p 8080:8080 \
   -e JOB_CENTER_EXECUTOR_TOKEN='<至少 16 位的令牌>' \
   -v job-center-data:/data \
-  ghcr.io/lookfukc/job-center:0.3.1
+  ghcr.io/lookfukc/job-center:0.4.0
 ```
 
-要多给一项配置就多加一行 `-e`。不打算用默认的 SQLite 的话，可以通过 `JOB_CENTER_DATABASE` 配置 MySQL 或 PostgreSQL（要先建库，地址里的主机怎么写见[数据库](#数据库)），多加的就是这一行：
+`-e` 那一行是必须给的。数据库不用给：默认是 SQLite，文件在数据卷里，不用另外装数据库。想用 MySQL 或 PostgreSQL，多加一行 `-e JOB_CENTER_DATABASE`，值写成对应的地址（要先建库，地址里的主机怎么写见[数据库](#数据库)）。下面两种各写一行，按用的那个写：
 
 ```sh
   -e JOB_CENTER_DATABASE='mysql://job_center:密码@host.docker.internal:3306/job_center?charset=utf8mb4' \
+  -e JOB_CENTER_DATABASE='postgres://job_center:密码@host.docker.internal:5432/job_center?sslmode=disable' \
 ```
+
+其余配置项都是可选的，要多给一项就多加一行 `-e`。
 
 ### 写进自己的 compose 文件
 
@@ -101,17 +106,18 @@ docker run -d \
 ```yaml
 services:
   job-center:
-    image: ghcr.io/lookfukc/job-center:0.3.1
+    image: ghcr.io/lookfukc/job-center:0.4.0
     container_name: job-center
     restart: unless-stopped
     ports:
       - "8080:8080"
     environment:
       JOB_CENTER_EXECUTOR_TOKEN: "<至少 16 位的令牌>"
+      # 数据库地址，可不写。不写就是下面这个地址：SQLite，文件在下面的数据卷里。
+      # 用 MySQL、PostgreSQL 时把值换成对应的地址，主机写数据库的服务名或容器名，见「数据库」一节
+      JOB_CENTER_DATABASE: "sqlite:///data/job-center.db"
       # 下面两项可选，不写用默认值
       # JOB_CENTER_ADMIN_PASSWORD: "<自己的密码>"
-      # 用 MySQL、PostgreSQL 时写数据库地址。主机写数据库的服务名或容器名，见「数据库」一节
-      # JOB_CENTER_DATABASE: "mysql://job_center:密码@mysql:3306/job_center?charset=utf8mb4"
     volumes:
       - job-center-data:/data
 
@@ -127,8 +133,11 @@ volumes:
 
 ### 启动之后
 
-1. **确认起来了**：`docker logs job-center`（compose 启动的用 `docker compose logs`）。能看到 `job-center 启动` 和 `开始监听` 两行就是正常的。容器一直在重启，就是配置项有问题，日志的最后一行写着原因，最常见的是令牌没给、或者不够 16 位。
-2. **登录**：浏览器打开 `http://机器的地址:8080`，账号 `admin`，密码 `admin`。
+1. **确认起来了**：`docker logs job-center`（compose 启动的用 `docker compose logs`）。能看到 `job-center 启动` 和 `开始监听` 两行就是正常的。容器一直在重启，就是配置项有问题，日志的最后一行写着原因，最常见的是令牌没给、令牌不够 16 位。
+
+   日志里「控制台」那一行：容器里的中心只知道自己的 8080 端口，不知道宿主机的地址和映射过去的端口，所以默认打印的是地址怎么拼。想让它直接打印能用的地址，启动时加 `-e JOB_CENTER_PUBLIC_URL='http://机器的地址:端口'`。
+
+2. **登录**：浏览器打开 `http://机器的地址:端口映射前面的端口`。映射是 `8080:8080` 就是 `http://机器的地址:8080`；是 `1080:8080` 就是 `http://机器的地址:1080`。账号 `admin`，密码 `admin`。
 3. **接入业务程序**：在业务程序的配置文件里写上中心地址、应用名、令牌，见[接入业务程序](#接入业务程序)。想先看一眼效果，可以在自己电脑上跑[中心自带的示例执行器](#运行中心自带的示例执行器)。
 
 ### 改了配置之后
@@ -184,11 +193,11 @@ docker volume rm job-center-data        # 连数据一起删，所有记录清�
 到 [Releases](https://github.com/Lookfukc/job-center/releases) 下载对应平台的压缩包，解开后只有一个可执行文件，里面已经带着控制台页面：
 
 ```sh
-tar xzf job-center_0.3.1_linux_amd64.tar.gz
+tar xzf job-center_0.4.0_linux_amd64.tar.gz
 JOB_CENTER_EXECUTOR_TOKEN='<至少 16 位的令牌>' ./job-center
 ```
 
-数据默认写在启动目录下的 `data/` 里。要长期运行，把启动命令交给 systemd 之类的进程管理器，环境变量写在它的配置里。
+令牌必须给。数据库不用给：默认是 SQLite，地址里写的是相对路径时，文件按启动目录算，上面这条命令的库文件在启动目录下的 `data/job-center.db`。用 MySQL、PostgreSQL 时再加上 `JOB_CENTER_DATABASE`，写法见[数据库](#数据库)。要长期运行，把启动命令交给 systemd 之类的进程管理器，环境变量写在它的配置里。
 
 <details>
 <summary>配置写在文件里，而不是环境变量</summary>
@@ -206,8 +215,8 @@ JOB_CENTER_EXECUTOR_TOKEN='<至少 16 位的令牌>' ./job-center
 `ghcr.io` 访问不了时，在能访问的机器上拉取后搬过来：
 
 ```sh
-docker pull ghcr.io/lookfukc/job-center:0.3.1
-docker save ghcr.io/lookfukc/job-center:0.3.1 | gzip > job-center.tar.gz
+docker pull ghcr.io/lookfukc/job-center:0.4.0
+docker save ghcr.io/lookfukc/job-center:0.4.0 | gzip > job-center.tar.gz
 # 拷到服务器上之后
 docker load < job-center.tar.gz
 ```
@@ -278,12 +287,13 @@ docker load < job-center.tar.gz
 | 项（环境变量） | 配置文件里 | 默认值 | 说明 |
 | --- | --- | --- | --- |
 | `JOB_CENTER_EXECUTOR_TOKEN` | `executor_token` | **没有默认值** | 执行器接入令牌，至少 16 位。执行器连中心、中心回调执行器，都要带上它 |
+| `JOB_CENTER_DATABASE` | `database` | `sqlite://data/job-center.db` | 数据库地址。不写就是启动目录下的 SQLite 文件，要跑多份中心时换成 MySQL 或 PostgreSQL。写法见[数据库](#数据库) |
 | `JOB_CENTER_ADMIN_USER` | `admin_user` | `admin` | 管理员用户名。库里一个管理员都没有时（第一次启动），用它创建第一个 |
 | `JOB_CENTER_ADMIN_PASSWORD` | `admin_password` | `admin` | 管理员密码。不能为空、不能带空白字符 |
-| `JOB_CENTER_DATABASE` | `database` | `sqlite:///data/job-center.db` | 数据库地址，写法见[数据库](#数据库) |
 | `JOB_CENTER_ADDRESS` | `address` | `:8080` | 监听地址。容器里固定 8080，换端口改 Compose 的端口映射就行 |
+| `JOB_CENTER_PUBLIC_URL` | `public_url` | 空 | 中心对外的访问地址，只在启动日志里打印。端口映射不是 8080、或者前面有反向代理时写上 |
 
-**只有执行器接入令牌是必填的**，其余四项不写就用默认值。配置写在环境变量或者配置文件里都行，两样都给时环境变量优先。
+**执行器接入令牌是必填的**，其余五项不写就用默认值。配置写在环境变量或者配置文件里都行，两样都给时环境变量优先。
 
 中心自己的日志固定是 info 级别的文本，用 `docker compose logs` 看。访问令牌 2 小时过期，页面会自动续，不用管。
 
@@ -303,12 +313,14 @@ docker load < job-center.tar.gz
 
 ### 数据库
 
-不写 `database`（`JOB_CENTER_DATABASE`）就是 SQLite，文件在数据卷里，不用准备任何东西。要换成 MySQL 或 PostgreSQL，做两件事：先把地址写对，再建一个库和账号。
+`database`（`JOB_CENTER_DATABASE`）不写就是 SQLite：库文件在启动目录下的 `data/job-center.db`（容器里就是数据卷里的 `/data/job-center.db`），什么都不用准备。只跑一份中心时这样就够用，任务照样可以分给多台机器上的执行器去跑。
+
+要跑多份调度中心（一份停了，别的接着调度），这几份中心**必须共用同一个数据库**，这时换成 MySQL 或 PostgreSQL：每份中心各用一个 SQLite 文件的话，它们互相不知道对方，同一个任务会被每一份各触发一遍。用 MySQL 或 PostgreSQL 要做两件事：先把地址写对，再建一个库和账号。
 
 #### 地址怎么写
 
 ```text
-sqlite:///data/job-center.db                                   SQLite，默认值。也可以写相对路径：sqlite://data/job-center.db
+sqlite:///data/job-center.db                                   SQLite，不用另装数据库，文件在上面挂的数据目录里。也可以写相对路径：sqlite://data/job-center.db
 mysql://用户:密码@主机:3306/job_center?charset=utf8mb4          MySQL，库名后面可以带驱动的参数
 postgres://用户:密码@主机:5432/job_center?sslmode=disable        PostgreSQL
 ```
@@ -361,7 +373,7 @@ Windows、macOS 上的 Docker Desktop 自带 `host.docker.internal` 这个名字
 ```yaml
 services:
   job-center:
-    image: ghcr.io/lookfukc/job-center:0.3.1
+    image: ghcr.io/lookfukc/job-center:0.4.0
     environment:
       JOB_CENTER_EXECUTOR_TOKEN: "<至少 16 位的令牌>"
       JOB_CENTER_DATABASE: "mysql://job_center:密码@mysql:3306/job_center?charset=utf8mb4"
@@ -454,7 +466,7 @@ MySQL 5.6 及以下不能用：有一张表的唯一索引在 utf8mb4 下超过�
 <dependency>
     <groupId>io.github.lookfukc</groupId>
     <artifactId>job-center-spring-boot-starter</artifactId>
-    <version>0.3.0</version>
+    <version>0.4.0</version>
 </dependency>
 ```
 
