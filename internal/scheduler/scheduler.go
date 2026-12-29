@@ -33,6 +33,15 @@ const (
 	timeoutGrace   = 30 * time.Second // 超时之后再留多久给执行器报结果，过了才去终止
 	deliverTimeout = 10 * time.Second
 	writeTimeout   = 5 * time.Second
+	checkWorkers   = 32              // 看门狗同时问几个执行器
+	statusTimeout  = 3 * time.Second // 问一次执行器的下落最多等多久
+
+	// batch 是一拍里每一类最多处理多少条：到点的任务、等着下发的执行、租约到期要问的执行。多出来的下一拍接着处理。
+	batch = 500
+	// triggerWorkers 是一拍里同时登记到点任务的上限，claimWorkers 是同时认领、下发的上限。
+	// 每一个都是要提交的事务，几个一起做才不被提交的耗时卡住；再多的排在这两个上限后面等。
+	triggerWorkers = 8
+	claimWorkers   = 16
 )
 
 // Scheduler 是调度循环。
@@ -135,25 +144,52 @@ func (s *Scheduler) stepDown() {
 }
 
 // triggerDue 把到点的任务登记成执行。
+//
+// 每个登记都是一个要提交的事务，一个一个来会被提交的耗时卡住（一秒只能登记几十个），到点的任务多了会越积越晚。
+// 所以几个一起登记：这一批里同一个任务只出现一次，不同任务各改各的行，互不影响。
 func (s *Scheduler) triggerDue(ctx context.Context, now time.Time) {
 	var due []model.Job
 	err := s.db.WithContext(ctx).
 		Where("enabled = ? AND missing = ? AND next_trigger > 0 AND next_trigger <= ?", true, false, model.FromTime(now)).
-		Order("next_trigger").Limit(500).Find(&due).Error
+		Order("next_trigger").Limit(batch).Find(&due).Error
 	if err != nil {
 		s.log.Warn("查到点的任务失败", "err", err)
 		return
 	}
+	var wg sync.WaitGroup
+	sem := make(chan struct{}, triggerWorkers)
 	for i := range due {
-		if _, err := s.jobs.TriggerCron(ctx, due[i].ID, due[i].NextTrigger.Time); err != nil {
-			s.log.Warn("登记定时执行失败", "app", due[i].App, "name", due[i].Name, "err", err)
-		}
+		wg.Add(1)
+		sem <- struct{}{}
+		go func(job model.Job) {
+			defer wg.Done()
+			defer func() { <-sem }()
+			if _, err := s.jobs.TriggerCron(ctx, job.ID, job.NextTrigger.Time); err != nil {
+				s.log.Warn("登记定时执行失败", "app", job.App, "name", job.Name, "err", err)
+			}
+		}(due[i])
 	}
+	wg.Wait()
 }
 
-// dispatch 把排着队、到该发的时候的执行发给在线的实例。同一个任务有正在执行的执行时，串行的任务要等它跑完。
+// planned 是这一拍里要对一次排队的执行做的事：发给某个实例；或者不发了，直接把它结束掉。
+type planned struct {
+	run     *model.JobRun
+	address string // 发给谁。空串是不发，按 skip、why 结束它
+	skip    string // 不发时结束成什么状态（跳过、失败）
+	why     string // 不发的原因
+	lease   time.Time
+	// exclusive：「排队」的任务，认领的时候再确认一次这个任务上没有在执行的
+	exclusive bool
+}
+
+// dispatch 把排着队、到该发的时候的执行发给在线的实例。
+// 串行、合并的任务要等前一次跑完；分片广播的任务按上报了它的在线实例数分成几片，一片发一个。
+//
+// 先把这一批挨个看一遍、定下来每次执行发给谁（只读库），再几个一起认领、下发：认领是要提交的事务，
+// 一个一个来会被提交的耗时卡住，一拍发不了几个。
 func (s *Scheduler) dispatch(ctx context.Context, now time.Time) {
-	due, err := s.runs.Due(ctx, now, 200)
+	due, err := s.runs.Due(ctx, now, batch)
 	if err != nil || len(due) == 0 {
 		if err != nil {
 			s.log.Warn("查排队的执行失败", "err", err)
@@ -175,23 +211,24 @@ func (s *Scheduler) dispatch(ctx context.Context, now time.Time) {
 	}
 	live := map[string][]model.Instance{}     // 每个应用在线的实例，用到才查
 	carriers := map[string][]model.Instance{} // 每个应用里上报了某个任务的在线实例，用到才算
-	started := map[uint64]bool{}              // 这一拍已经发了的串行任务
+	started := map[uint64]bool{}              // 这一拍已经安排发出去的、要等前一次跑完的任务
+	var plan []planned
 	for i := range due {
 		run := &due[i]
 		job := byID[run.JobID]
-		if job == nil {
-			s.finish(ctx, run.ID, model.RunSkipped, "", "任务已删除")
+		switch {
+		case job == nil:
+			plan = append(plan, planned{run: run, skip: model.RunSkipped, why: "任务已删除"})
+			continue
+		case !job.Enabled:
+			plan = append(plan, planned{run: run, skip: model.RunSkipped, why: "任务已停用"})
+			continue
+		case job.Missing:
+			plan = append(plan, planned{run: run, skip: model.RunSkipped, why: "代码里已经没有这个任务"})
 			continue
 		}
-		if !job.Enabled {
-			s.finish(ctx, run.ID, model.RunSkipped, "", "任务已停用")
-			continue
-		}
-		if job.Missing {
-			s.finish(ctx, run.ID, model.RunSkipped, "", "代码里已经没有这个任务")
-			continue
-		}
-		if serial(job) && (started[run.JobID] || s.hasRunning(ctx, run.JobID)) {
+		// 串行、合并：等前一次跑完再发。分片广播里的某一片（重试）是一次执行里的一份，不用等
+		if !run.Sharded() && waits(job) && (started[run.JobID] || s.hasRunning(ctx, run.JobID)) {
 			continue // 等前一次跑完，下一拍再看
 		}
 		instances, ok := live[run.App]
@@ -208,36 +245,86 @@ func (s *Scheduler) dispatch(ctx context.Context, now time.Time) {
 			fit = reporting(instances, run.JobName)
 			carriers[key] = fit
 		}
-		address := s.route(ctx, job, run.App, fit)
-		if address == "" {
+		if len(fit) == 0 {
 			why := "应用没有在线的执行器"
 			if len(instances) > 0 {
 				why = "没有在线的实例承载这个任务（执行器没有上报它）"
 			}
-			s.finish(ctx, run.ID, model.RunFailed, "", why)
+			plan = append(plan, planned{run: run, skip: model.RunFailed, why: why})
 			continue
 		}
 		lease := now.Add(defaultLease)
 		if run.TimeoutSec > 0 {
 			lease = now.Add(time.Duration(run.TimeoutSec)*time.Second + timeoutGrace)
 		}
-		ok, err := s.runs.Claim(ctx, run.ID, address, now, lease)
-		if err != nil || !ok {
-			continue // 没抢到：别的路径已经结束了它，或者库里出错了（下一拍还会看到）
+		switch {
+		case run.Sharded():
+			// 分片广播里的某一片（重试）：分片号不变，挑一个实例重跑
+			plan = append(plan, planned{run: run, address: fit[run.ShardIndex%len(fit)].Address, lease: lease})
+		case job.RouteStrategy == model.RouteShard:
+			// 展开出来的几片算一次执行：这个任务这一拍不再发别的
+			started[run.JobID] = true
+			shards, err := s.runs.Split(ctx, run, len(fit))
+			if err != nil {
+				s.log.Warn("展开分片失败", "runId", run.ID, "shards", len(fit), "err", err)
+				continue
+			}
+			for j := range shards {
+				plan = append(plan, planned{run: &shards[j], address: fit[j].Address, lease: lease})
+			}
+			s.log.Info("分片广播", "app", run.App, "name", run.JobName, "shards", len(shards))
+		default:
+			plan = append(plan, planned{run: run, address: s.route(ctx, job, run.App, fit), lease: lease, exclusive: oneAtATime(job)})
 		}
-		started[run.JobID] = true
-		s.wg.Add(1)
-		go s.deliver(run, address)
 	}
+
+	var wg sync.WaitGroup
+	sem := make(chan struct{}, claimWorkers)
+	for i := range plan {
+		wg.Add(1)
+		sem <- struct{}{}
+		go func(p planned) {
+			defer wg.Done()
+			defer func() { <-sem }()
+			if p.address == "" {
+				s.finish(ctx, p.run.ID, p.skip, "", p.why)
+				return
+			}
+			s.start(ctx, p.run, p.address, now, p.lease, p.exclusive)
+		}(plan[i])
+	}
+	wg.Wait()
 }
 
-// serial 说明任务是不是「等前一次跑完再跑」。
-func serial(job *model.Job) bool {
+// start 把一次排队的执行标成正在执行、发给 address。没抢到（别的路径已经结束了它，或者库里出错了）就算了，下一拍还会看到它。
+//
+// exclusive 为真时，「排队」的任务上还有在执行的就不发：认领的时候在库里再确认一次，
+// 两份中心同时当主实例时各自前面看到的那一眼都不算数，只认这一次。
+func (s *Scheduler) start(ctx context.Context, run *model.JobRun, address string, now, lease time.Time, exclusive bool) {
+	ok, err := s.runs.Claim(ctx, run.JobID, run.ID, address, now, lease, exclusive)
+	if err != nil || !ok {
+		return
+	}
+	s.wg.Add(1)
+	go s.deliver(run, address)
+}
+
+// oneAtATime 说明任务是不是「排队」：前一次跑完之前不发下一次。合并不是：它允许一条在跑、一条在等。
+func oneAtATime(job *model.Job) bool {
 	block := job.BlockStrategy
 	if block == "" {
 		block = model.DefaultBlockStrategy
 	}
 	return block == model.BlockSerial
+}
+
+// waits 说明任务发一次之前要不要等前一次跑完：串行和合并都是。
+func waits(job *model.Job) bool {
+	block := job.BlockStrategy
+	if block == "" {
+		block = model.DefaultBlockStrategy
+	}
+	return block == model.BlockSerial || block == model.BlockMerge
 }
 
 // route 按任务的路由策略，从上报了这个任务的在线实例里挑一个。没有可选的返回空。
@@ -324,6 +411,7 @@ func (s *Scheduler) deliver(run *model.JobRun, address string) {
 	req := executor.RunRequest{
 		RunID: run.ID, App: run.App, JobName: run.JobName, Param: run.Param, TimeoutSec: run.TimeoutSec,
 		Attempt: run.Attempt, Triggered: run.Triggered.Time.UTC().Format(time.RFC3339Nano),
+		ShardIndex: run.ShardIndex, ShardTotal: run.ShardTotal,
 	}
 	err := s.client.Run(ctx, address, req)
 	if err == nil {
@@ -338,20 +426,32 @@ func (s *Scheduler) deliver(run *model.JobRun, address string) {
 }
 
 // watchdog 过一遍租约到期的执行：去执行器那儿问一句，按回答续租、落结果或者终止。
+// 问是并行的：执行器连不上时每一次都要等到超时，一个一个问会把这一拍拖得很长，到点的任务跟着晚触发。
 func (s *Scheduler) watchdog(ctx context.Context, now time.Time) {
-	expired, err := s.runs.Expired(ctx, now, 100)
+	expired, err := s.runs.Expired(ctx, now, batch)
 	if err != nil {
 		s.log.Warn("查租约到期的执行失败", "err", err)
 		return
 	}
+	free := make(chan struct{}, checkWorkers)
+	var wg sync.WaitGroup
 	for i := range expired {
-		s.check(ctx, &expired[i], now)
+		free <- struct{}{}
+		wg.Add(1)
+		go func(run *model.JobRun) {
+			defer wg.Done()
+			defer func() { <-free }()
+			s.check(ctx, run, now)
+		}(&expired[i])
 	}
+	wg.Wait()
 }
 
 // check 问一次执行的下落。
 func (s *Scheduler) check(ctx context.Context, run *model.JobRun, now time.Time) {
-	status, err := s.client.Status(ctx, run.Address, run.ID)
+	ask, cancel := context.WithTimeout(ctx, statusTimeout)
+	defer cancel()
+	status, err := s.client.Status(ask, run.Address, run.ID)
 	switch {
 	case errors.Is(err, executor.ErrUnknown):
 		s.finish(ctx, run.ID, model.RunLost, "", "执行器不认识这次执行（多半是重启过），结果不明")

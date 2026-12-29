@@ -32,7 +32,10 @@ func TryLock(ctx context.Context, db *gorm.DB, name, holder string, ttl time.Dur
 		return true, nil
 	}
 	// 没有这一行：插一行。主键冲突说明别的实例刚好插进去并持有着。
-	err := db.WithContext(ctx).Create(&model.Lock{Name: name, Holder: holder, Expires: expires}).Error
+	// 三份以上中心同时来抢时，MySQL 可能判其中一份死锁让它重来：重来时撞上主键冲突，一样按没抢到算
+	err := RetryContention(ctx, func() error {
+		return db.WithContext(ctx).Create(&model.Lock{Name: name, Holder: holder, Expires: expires}).Error
+	})
 	if errors.Is(err, gorm.ErrDuplicatedKey) {
 		return false, nil
 	}
@@ -70,11 +73,13 @@ func AcquireLock(ctx context.Context, db *gorm.DB, name, holder string, ttl, pol
 
 // Migrate 建出全部表，并补上旧库里缺的列和索引。可以反复执行。
 //
-// 锁表先建：后面的建表改动靠它排队，两个中心同时启动时不会同时改同一张表。
+// 后面的建表改动靠锁表里的一把锁排队，两个中心同时启动时不会同时改同一张表。
 func Migrate(ctx context.Context, db *gorm.DB, holder string) error {
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
-	if err := db.WithContext(ctx).AutoMigrate(&model.Lock{}); err != nil {
+	// 锁表自己没法靠锁排队：两个中心在空库上同时启动时可能都去建它，后到的那个会撞上「表已经存在」。
+	// 这时表其实已经在了（先到的那个建好的），照常往下走。
+	if err := db.WithContext(ctx).AutoMigrate(&model.Lock{}); err != nil && !db.WithContext(ctx).Migrator().HasTable(&model.Lock{}) {
 		return fmt.Errorf("建表失败: %w", err)
 	}
 	release, err := AcquireLock(ctx, db, LockMigrate, holder, time.Minute, 500*time.Millisecond)

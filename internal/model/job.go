@@ -11,6 +11,7 @@ const (
 	BlockSerial  = "serial"  // 排在它后面，等它跑完再跑
 	BlockDiscard = "discard" // 丢掉这一次，不执行
 	BlockCover   = "cover"   // 终止上一次，马上跑这一次
+	BlockMerge   = "merge"   // 最多留一条在等：已经有一条在等，这一次就并进去，按最新的一次算
 )
 
 // 同一个应用有多个实例在线时，这一次发给谁。
@@ -18,6 +19,7 @@ const (
 	RouteFirst    = "first"    // 每次都发排在最前面的那个实例
 	RouteRound    = "round"    // 轮流发
 	RouteFailover = "failover" // 优先发上一次成功执行的那个实例
+	RouteShard    = "shard"    // 分片广播：上报了这个任务的在线实例每个跑一份，各拿一个分片号
 )
 
 // 阻塞策略、路由策略的默认值：代码和页面都没有指定时用它们。
@@ -28,12 +30,12 @@ const (
 
 // ValidBlockStrategy 说明 s 是不是一个阻塞策略。
 func ValidBlockStrategy(s string) bool {
-	return s == BlockSerial || s == BlockDiscard || s == BlockCover
+	return s == BlockSerial || s == BlockDiscard || s == BlockCover || s == BlockMerge
 }
 
 // ValidRouteStrategy 说明 s 是不是一个路由策略。
 func ValidRouteStrategy(s string) bool {
-	return s == RouteFirst || s == RouteRound || s == RouteFailover
+	return s == RouteFirst || s == RouteRound || s == RouteFailover || s == RouteShard
 }
 
 // JobDecl 是一项任务的设置：代码里声明的是它，任务实际生效的设置也是它。
@@ -231,10 +233,10 @@ func (d JobDecl) Validate() error {
 		return fmt.Errorf("超时时间取值范围是 0–86400 秒；0 是不限制")
 	}
 	if d.BlockStrategy != "" && !ValidBlockStrategy(d.BlockStrategy) {
-		return fmt.Errorf("阻塞策略取值非法: %q（可选 %s、%s、%s）", d.BlockStrategy, BlockSerial, BlockDiscard, BlockCover)
+		return fmt.Errorf("阻塞策略取值非法: %q（可选 %s、%s、%s、%s）", d.BlockStrategy, BlockSerial, BlockDiscard, BlockCover, BlockMerge)
 	}
 	if d.RouteStrategy != "" && !ValidRouteStrategy(d.RouteStrategy) {
-		return fmt.Errorf("路由策略取值非法: %q（可选 %s、%s、%s）", d.RouteStrategy, RouteFirst, RouteRound, RouteFailover)
+		return fmt.Errorf("路由策略取值非法: %q（可选 %s、%s、%s、%s）", d.RouteStrategy, RouteFirst, RouteRound, RouteFailover, RouteShard)
 	}
 	if d.RetryCount < 0 || d.RetryCount > 10 {
 		return fmt.Errorf("重试次数取值范围是 0–10")

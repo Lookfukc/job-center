@@ -13,7 +13,7 @@ services:
   job-center:
     # 发布出来的镜像。升级时把版本号改成新的。所在的网络拉不下来时，先在能访问的机器上拉取、
     # 用 docker save / docker load 搬过来，或者推到自己的仓库后把这里换成自己的地址
-    image: ghcr.io/lookfukc/job-center:0.3.1
+    image: ghcr.io/lookfukc/job-center:0.4.0
     container_name: job-center
     restart: unless-stopped
     # 收到退出信号后先把在途请求做完、放掉调度主实例的锁，最多等 15 秒
@@ -31,10 +31,15 @@ services:
       # 改密码在控制台的「修改密码」里
       JOB_CENTER_ADMIN_USER: "admin"
       JOB_CENTER_ADMIN_PASSWORD: "admin"
-      # 数据库。不写就是 SQLite，文件在下面挂进来的数据卷里。换 MySQL、PostgreSQL 时把地址写在这里：
+      # 可选，不写就是下面这个地址。这里是 SQLite，文件在下面挂进来的数据卷里，不用另外装数据库。
+      # 要跑多份中心就换成 MySQL、PostgreSQL（多份中心必须共用同一个数据库），换的时候把地址写在这里
+      # （主机写数据库的服务名或容器名，见 README 的「数据库」一节）：
       #   mysql://用户:密码@主机:3306/job_center?charset=utf8mb4
       #   postgres://用户:密码@主机:5432/job_center?sslmode=disable
-      # JOB_CENTER_DATABASE: "sqlite:///data/job-center.db"
+      JOB_CENTER_DATABASE: "sqlite:///data/job-center.db"
+      # 可选。中心对外的访问地址：设了之后启动日志里「控制台」那一行打印的就是它。
+      # 端口映射不是 8080:8080 时写上，比如映射成 1080:8080 就写 http://这台机器的地址:1080
+      # JOB_CENTER_PUBLIC_URL: "http://192.168.1.10:1080"
     volumes:
       # 任务档案、执行记录、日志、管理员账号都在这个数据卷里，换版本、重建容器都不会丢
       - job-center-data:/data

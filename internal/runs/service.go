@@ -10,6 +10,7 @@ import (
 	"unicode/utf8"
 
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 
 	"github.com/Lookfukc/job-center/internal/apperr"
 	"github.com/Lookfukc/job-center/internal/executor"
@@ -23,8 +24,6 @@ var ErrNotFound = apperr.NotFound("执行记录不存在")
 const (
 	// MaxLogLines 是一次执行最多保存的日志行数，超出的部分不再保存。
 	MaxLogLines = 20000
-	// MaxInflight 是中心同时下发执行的上限。
-	MaxInflight = 32
 
 	maxResult  = 64 << 10 // 结果摘要最多存这么多字节
 	maxError   = 4 << 10  // 失败原因最多存这么多字节
@@ -55,12 +54,11 @@ type Service struct {
 	log    *slog.Logger
 	client *executor.Client
 	now    func() time.Time
-	sem    chan struct{} // 限制同时下发执行的数量
 }
 
 // New 建管执行记录的服务。client 用来下发执行、通知终止；没有（测试）时下发会直接失败。
 func New(db *gorm.DB, log *slog.Logger, client *executor.Client) *Service {
-	return &Service{db: db, log: log, client: client, now: time.Now, sem: make(chan struct{}, MaxInflight)}
+	return &Service{db: db, log: log, client: client, now: time.Now}
 }
 
 // SetClock 换掉看时间的地方。测试用。
@@ -106,28 +104,38 @@ func (s *Service) Finish(ctx context.Context, runID, status, result, errMsg stri
 }
 
 // finish 把 run 标成 status。只改还没结束的那一行，改不到说明别处已经结束了它。
-// 失败的执行按任务的重试设置登记下一次重试（迟到的结果不重试：早就错过了重试的时候）。
+// 结果不明（lost）的那一行也改：迟到的结果就是答案，但不再重试——早就错过了重试的时候。
+//
+// run 可能是刚才读到的旧样子：这一行现在的状态以事务里锁住之后读到的为准（看门狗可能刚好在这一下之前把它记成了结果不明）。
+// 失败的执行按任务的重试设置登记下一次重试。
 func (s *Service) finish(ctx context.Context, run *model.JobRun, status, result, errMsg string, started, finished model.Time) (*model.JobRun, error) {
 	now := model.FromTime(s.now())
 	if finished.IsZero() {
 		finished = now
 	}
-	late := run.Status == model.RunLost
+	late := false
 	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var cur model.JobRun
+		err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Select("status").Where("id = ?", run.ID).First(&cur).Error
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		switch cur.Status {
+		case model.RunQueued, model.RunRunning:
+		case model.RunLost:
+			late = true
+		default:
+			return nil // 已经结束了：谁先到算谁
+		}
 		cols := map[string]any{"status": status, "result": result, "error": errMsg, "finished": finished, "lease": 0}
 		if !started.IsZero() {
 			cols["started"] = started
 		}
-		live := []string{model.RunQueued, model.RunRunning}
-		if late {
-			live = []string{model.RunLost}
-		}
-		res := tx.Model(&model.JobRun{}).Where("id = ? AND status IN ?", run.ID, live).Updates(cols)
-		if res.Error != nil {
-			return res.Error
-		}
-		if res.RowsAffected == 0 {
-			return nil
+		if err := tx.Model(&model.JobRun{}).Where("id = ?", run.ID).Updates(cols).Error; err != nil {
+			return err
 		}
 		if status != model.RunFailed || late {
 			return nil
@@ -137,7 +145,7 @@ func (s *Service) finish(ctx context.Context, run *model.JobRun, status, result,
 	if err != nil {
 		return nil, err
 	}
-	if late {
+	if late && (status == model.RunSuccess || status == model.RunFailed) {
 		s.log.Info("结果不明的那一次执行迟到的结果到了", "runId", run.ID, "status", status)
 	}
 	return s.Get(ctx, run.ID)
@@ -160,6 +168,7 @@ func (s *Service) scheduleRetry(tx *gorm.DB, run *model.JobRun, now model.Time) 
 		ID: jobs.NewRunID(), JobID: run.JobID, App: run.App, JobName: run.JobName, Trigger: model.TriggerRetry,
 		Attempt: run.Attempt + 1, RetryOf: run.ID, Status: model.RunQueued, Param: run.Param, TimeoutSec: run.TimeoutSec,
 		Operator: run.Operator, Triggered: now.Add(time.Duration(job.RetryIntervalSec) * time.Second),
+		ShardIndex: run.ShardIndex, ShardTotal: run.ShardTotal, // 分片广播的那一片重试，分片号不变
 	}
 	if err := tx.Create(retry).Error; err != nil {
 		return err
@@ -335,7 +344,7 @@ func (s *Service) List(ctx context.Context, f Filter) ([]View, int64, error) {
 	var rows []View
 	q := filtered(base(), f).Select(
 		"job_runs.*, (SELECT COUNT(*) FROM run_logs WHERE run_logs.run_id = job_runs.id) AS log_lines")
-	if err := q.Order("triggered DESC, id").Limit(f.PageSize).Offset((f.Page - 1) * f.PageSize).Scan(&rows).Error; err != nil {
+	if err := q.Order("triggered DESC, shard_index, id").Limit(f.PageSize).Offset((f.Page - 1) * f.PageSize).Scan(&rows).Error; err != nil {
 		return nil, 0, err
 	}
 	return rows, total, nil
@@ -449,14 +458,36 @@ func (s *Service) Expired(ctx context.Context, now time.Time, limit int) ([]mode
 }
 
 // Claim 把一次排队的执行标成正在执行、记下发给哪个实例，并给出看门狗的租约到期时刻。返回有没有抢到（别的实例可能已经发过了）。
-func (s *Service) Claim(ctx context.Context, runID, address string, now, lease time.Time) (bool, error) {
-	res := s.db.WithContext(ctx).Model(&model.JobRun{}).
-		Where("id = ? AND status = ?", runID, model.RunQueued).
-		Updates(map[string]any{
-			"status": model.RunRunning, "address": address,
-			"started": model.FromTime(now), "lease": model.FromTime(lease),
-		})
-	return res.RowsAffected == 1, res.Error
+//
+// exclusive 为真时（「排队」的任务），同一个任务上还有在执行的就不抢。判断和认领在同一个事务里，并且先锁住任务那一行：
+// 两份中心同时当主实例、各自看到这个任务还没有在跑时，也只能有一份认领成功，排队的任务不会被两次触发叠着跑。
+func (s *Service) Claim(ctx context.Context, jobID uint64, runID, address string, now, lease time.Time, exclusive bool) (bool, error) {
+	claimed := false
+	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if exclusive {
+			// 锁住任务这一行：别的一份中心要认领同一个任务的执行时，会等到这个事务结束再判断
+			var lock model.Job
+			if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Select("id").Where("id = ?", jobID).Limit(1).Find(&lock).Error; err != nil {
+				return err
+			}
+			var n int64
+			if err := tx.Model(&model.JobRun{}).Where("job_id = ? AND status = ?", jobID, model.RunRunning).Count(&n).Error; err != nil {
+				return err
+			}
+			if n > 0 {
+				return nil
+			}
+		}
+		res := tx.Model(&model.JobRun{}).
+			Where("id = ? AND status = ?", runID, model.RunQueued).
+			Updates(map[string]any{
+				"status": model.RunRunning, "address": address,
+				"started": model.FromTime(now), "lease": model.FromTime(lease),
+			})
+		claimed = res.RowsAffected == 1
+		return res.Error
+	})
+	return claimed, err
 }
 
 // Extend 给一次执行续租约。
@@ -472,6 +503,47 @@ func (s *Service) HasRunning(ctx context.Context, jobID uint64) (bool, error) {
 	err := s.db.WithContext(ctx).Model(&model.JobRun{}).
 		Where("job_id = ? AND status = ?", jobID, model.RunRunning).Count(&n).Error
 	return n > 0, err
+}
+
+// Split 把一次排队中的执行按「分片广播」展开成 n 片：它自己改成第 0 片，再照它复制出其余 n-1 片，一片一条执行记录。
+// 返回这几片（下标就是片号）。只对还没展开过、还在排队的执行起作用：改不到（已经被别的路径结束了，
+// 或者两份中心同时当主实例、另一份刚刚展开过）返回空。
+func (s *Service) Split(ctx context.Context, run *model.JobRun, n int) ([]model.JobRun, error) {
+	if n < 1 {
+		return nil, nil
+	}
+	var out []model.JobRun
+	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		res := tx.Model(&model.JobRun{}).Where("id = ? AND status = ? AND shard_total = 0", run.ID, model.RunQueued).
+			Updates(map[string]any{"shard_index": 0, "shard_total": n})
+		if res.Error != nil {
+			return res.Error
+		}
+		if res.RowsAffected == 0 {
+			return nil
+		}
+		shards := make([]model.JobRun, 0, n)
+		for i := 1; i < n; i++ {
+			shards = append(shards, model.JobRun{
+				ID: jobs.NewRunID(), JobID: run.JobID, App: run.App, JobName: run.JobName, Trigger: run.Trigger,
+				Attempt: run.Attempt, RetryOf: run.RetryOf, Status: model.RunQueued, Param: run.Param, TimeoutSec: run.TimeoutSec,
+				Operator: run.Operator, Triggered: run.Triggered, ShardIndex: i, ShardTotal: n,
+			})
+		}
+		if len(shards) > 0 {
+			if err := tx.Create(&shards).Error; err != nil {
+				return err
+			}
+		}
+		first := *run
+		first.ShardIndex, first.ShardTotal = 0, n
+		out = append([]model.JobRun{first}, shards...)
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 // Clean 删掉应用 app 里在 before 之前结束的执行记录和它们的日志。返回删掉的执行数。
@@ -514,6 +586,11 @@ type View struct {
 	Result     string     `json:"result,omitempty"`
 	Error      string     `json:"error,omitempty"`
 	LogLines   int64      `json:"logLines"`
+	// 分片广播时：ShardIndex 是这一片的编号（从 0 数），ShardTotal 是一共几片。不分片的执行两项都是 0。
+	ShardIndex int `json:"shardIndex"`
+	ShardTotal int `json:"shardTotal,omitempty"`
+	// Merged：这次触发并进了已经在等的那一次执行（阻塞策略是「合并」），没有新建。
+	Merged bool `json:"merged,omitempty"`
 }
 
 // ViewOf 把一条执行记录转成页面上的样子。
@@ -522,6 +599,7 @@ func ViewOf(run *model.JobRun) View {
 		ID: run.ID, App: run.App, JobName: run.JobName, Trigger: run.Trigger, Attempt: run.Attempt, RetryOf: run.RetryOf,
 		Status: run.Status, Address: run.Address, Param: run.Param, TimeoutSec: run.TimeoutSec, Operator: run.Operator,
 		Triggered: run.Triggered, Started: run.Started, Finished: run.Finished, Result: run.Result, Error: run.Error,
+		ShardIndex: run.ShardIndex, ShardTotal: run.ShardTotal, Merged: run.Merged,
 	}
 	if run.JobID != 0 {
 		v.JobID = jobs.JobID(run.JobID)

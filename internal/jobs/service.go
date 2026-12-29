@@ -10,9 +10,11 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 
 	"github.com/Lookfukc/job-center/internal/apperr"
 	"github.com/Lookfukc/job-center/internal/apps"
@@ -34,16 +36,16 @@ type Service struct {
 	instance string
 	now      func() time.Time
 
+	syncMu  sync.Mutex             // 保护 syncing
+	syncing map[string]*sync.Mutex // 每个应用一把：这个进程里同一时刻只有一个请求在给这个应用做对账
+
 	// Killer 用来通知执行器终止一次正在执行的执行（「顶掉上一次」的阻塞策略用）。可以不设。
 	Killer func(ctx context.Context, run *model.JobRun, reason string) error
-
-	// kills 收着要通知执行器终止的执行（事务里登记，提交后由 flushKills 发出去）。
-	kills chan *model.JobRun
 }
 
 // New 建管任务档案的服务。instance 是这个中心自己的名字，用在任务清单对账的锁上。
 func New(db *gorm.DB, log *slog.Logger, settings *apps.Service, instance string) *Service {
-	return &Service{db: db, log: log, settings: settings, instance: instance, now: time.Now, kills: make(chan *model.JobRun, 256)}
+	return &Service{db: db, log: log, settings: settings, instance: instance, now: time.Now, syncing: map[string]*sync.Mutex{}}
 }
 
 // SetClock 换掉看时间的地方。测试用。
@@ -457,29 +459,39 @@ func (s *Service) TriggerNow(ctx context.Context, id uint64, operator string, pa
 		p = *param
 	}
 	var run *model.JobRun
+	var killed []*model.JobRun
 	err = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		var killed []*model.JobRun
 		var err error
 		if run, killed, err = s.trigger(tx, job, model.TriggerManual, operator, p, s.now()); err != nil {
 			return err
 		}
-		s.queueKills(killed) // 事务提交后再通知执行器
 		return nil
 	})
 	if err != nil {
 		return nil, err
 	}
-	s.flushKills(ctx)
+	s.notifyKills(killed)
 	return run, nil
 }
 
 // TriggerCron 给到点的任务登记一次定时执行，并把下一次触发的时刻推到 triggerAt 之后。
 // 中心停机期间错过的触发不补。返回这次登记下来的执行；任务已经停用、删掉了或者不再定时执行时返回 nil。
+//
+// 同一次到点只登记一遍：先把任务上的 next_trigger 推过去，推过去了才登记。主实例的锁按各台机器自己的时钟判过期，
+// 两台时钟差得多时会有一小会儿两份中心都是主实例，后到的那一份推不动 next_trigger，就不登记。
 func (s *Service) TriggerCron(ctx context.Context, id uint64, triggerAt time.Time) (*model.JobRun, error) {
 	job, err := s.get(ctx, id)
 	if err != nil {
 		return nil, err
 	}
+	return s.cronOnce(ctx, job, triggerAt)
+}
+
+// errTriggered：读到的任务已经被别处登记过这一次了，next_trigger 推不动。
+var errTriggered = errors.New("这一次触发已经登记过了")
+
+// cronOnce 是 TriggerCron 的本体，job 是刚读到的任务。job 上的 next_trigger 已经不是库里的值时什么都不登记。
+func (s *Service) cronOnce(ctx context.Context, job *model.Job, triggerAt time.Time) (*model.JobRun, error) {
 	if !job.Enabled || job.Missing || job.Cron == "" {
 		return nil, nil
 	}
@@ -489,20 +501,29 @@ func (s *Service) TriggerCron(ctx context.Context, id uint64, triggerAt time.Tim
 		s.log.Warn("定时表达式解析不了，停止这个任务的定时触发", "app", job.App, "name", job.Name, "cron", job.Cron, "err", err)
 	}
 	var run *model.JobRun
+	var killed []*model.JobRun
 	err = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		var killed []*model.JobRun
+		res := tx.Model(&model.Job{}).Where("id = ? AND next_trigger = ?", job.ID, job.NextTrigger).
+			Updates(map[string]any{"next_trigger": model.FromTime(next), "updated": model.FromTime(now)})
+		if res.Error != nil {
+			return res.Error
+		}
+		if res.RowsAffected == 0 {
+			return errTriggered
+		}
 		var err error
 		if run, killed, err = s.trigger(tx, job, model.TriggerCron, "", job.Param, now); err != nil {
 			return err
 		}
-		s.queueKills(killed) // 事务提交后再通知执行器
-		return tx.Model(&model.Job{}).Where("id = ?", id).
-			Updates(map[string]any{"next_trigger": model.FromTime(next), "updated": model.FromTime(now)}).Error
+		return nil
 	})
+	if errors.Is(err, errTriggered) {
+		return nil, nil
+	}
 	if err != nil {
 		return nil, err
 	}
-	s.flushKills(ctx)
+	s.notifyKills(killed)
 	return run, nil
 }
 
@@ -524,9 +545,17 @@ func nextAfter(cron string, triggerAt, now time.Time, loc *time.Location) (time.
 }
 
 // trigger 按阻塞策略登记一次执行，并记下任务的最近触发时刻。
-// 第二个返回值是被「顶掉」的、需要通知执行器终止的执行；调用方在事务提交后交给 flushKills。
+// 第二个返回值是被「顶掉」的、需要通知执行器终止的执行；调用方在事务提交后再去通知。
+// 阻塞策略是「合并」、而且已经有一条在等着时，不新建执行，返回的那一条就是已经在等的（它的 Merged 为真）。
+//
+// 一进来先锁住任务这一行：同一个任务的登记和下发认领都先拿这一把锁、再动执行记录，拿锁的顺序一样，
+// 撞在一起只是一先一后，不会互相等着成死锁。
 func (s *Service) trigger(tx *gorm.DB, job *model.Job, trigger, operator, param string, now time.Time) (*model.JobRun, []*model.JobRun, error) {
 	at := model.FromTime(now)
+	var locked model.Job
+	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Select("id").Where("id = ?", job.ID).Limit(1).Find(&locked).Error; err != nil {
+		return nil, nil, err
+	}
 	run := &model.JobRun{
 		ID: NewRunID(), JobID: job.ID, App: job.App, JobName: job.Name, Trigger: trigger,
 		Param: param, TimeoutSec: job.TimeoutSec, Operator: operator, Triggered: at, Status: model.RunQueued,
@@ -535,9 +564,7 @@ func (s *Service) trigger(tx *gorm.DB, job *model.Job, trigger, operator, param 
 	if block == "" {
 		block = model.DefaultBlockStrategy
 	}
-	var active []model.JobRun
-	err := tx.Where("job_id = ? AND status IN ?", job.ID, []string{model.RunQueued, model.RunRunning}).
-		Order("triggered").Limit(50).Find(&active).Error
+	active, err := activeRuns(tx, job.ID)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -557,6 +584,30 @@ func (s *Service) trigger(tx *gorm.DB, job *model.Job, trigger, operator, param 
 				killed = append(killed, &active[i])
 			}
 		}
+	case block == model.BlockMerge:
+		// 合并：已经有一条在等的，这一次就并进去，时间、参数、操作人换成这一次的；只有正在跑的，才另排一条在后面等
+		if i := waiting(active); i >= 0 {
+			// 先锁住在等的这一条再改：判断它还在不在等、改它，这两步之间它不会被发出去。
+			// 也不拿「改到了几行」下结论：新值和旧值一模一样时，MySQL 算 0 行
+			var current model.JobRun
+			if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ? AND status = ?", active[i].ID, model.RunQueued).
+				Limit(1).Find(&current).Error; err != nil {
+				return nil, nil, err
+			}
+			if current.ID != "" {
+				if err := tx.Model(&model.JobRun{}).Where("id = ?", current.ID).
+					Updates(map[string]any{"triggered": at, "param": param, "operator": operator, "timeout_sec": job.TimeoutSec}).Error; err != nil {
+					return nil, nil, err
+				}
+				current.Triggered, current.Param, current.Operator, current.TimeoutSec, current.Merged = at, param, operator, job.TimeoutSec, true
+				if err := tx.Model(&model.Job{}).Where("id = ?", job.ID).Update("last_trigger", at).Error; err != nil {
+					return nil, nil, err
+				}
+				s.log.Info("这一次触发并进了已经在等的那一次执行", "app", job.App, "name", job.Name, "runId", current.ID, "trigger", trigger)
+				return &current, nil, nil
+			}
+			// 没锁到：那一条刚好发出去了，按新的一次登记
+		}
 	}
 	if err := tx.Create(run).Error; err != nil {
 		return nil, nil, err
@@ -567,32 +618,44 @@ func (s *Service) trigger(tx *gorm.DB, job *model.Job, trigger, operator, param 
 	return run, killed, nil
 }
 
-// queueKills 记下要通知执行器终止的执行。
-func (s *Service) queueKills(runs []*model.JobRun) {
-	for _, run := range runs {
-		select {
-		case s.kills <- run:
-		default:
-			s.log.Warn("待通知的终止太多，丢了一个", "runId", run.ID)
-		}
-	}
+// activeRuns 取任务 jobID 此刻在等的和正在执行的执行，先触发的在前。「覆盖」要把它们全部顶掉，「合并」要找到在等的那一条。
+// 一条语句取完，结果是一个一致的快照；分片广播的任务一次就有几十片在跑，所以不按页取。超过 5 万条的只取前 5 万条。
+func activeRuns(tx *gorm.DB, jobID uint64) ([]model.JobRun, error) {
+	var active []model.JobRun
+	err := tx.Where("job_id = ? AND status IN ?", jobID, []string{model.RunQueued, model.RunRunning}).
+		Order("triggered, id").Limit(50000).Find(&active).Error
+	return active, err
 }
 
-// flushKills 把被顶掉的执行通知给执行器（终止正在跑的那一次）。通知失败不影响结果，只记日志。
-func (s *Service) flushKills(ctx context.Context) {
-	for {
-		var run *model.JobRun
-		select {
-		case run = <-s.kills:
-		default:
-			return
+// waiting 是 active 里排在最前面的那一条在等的执行的下标。重试的不算（重试是上一次执行的收尾，不和别的触发合并），
+// 分片广播展开出来的那几片也不算（它们各跑各的）；没有返回 -1。
+func waiting(active []model.JobRun) int {
+	for i := range active {
+		if active[i].Status == model.RunQueued && active[i].Trigger != model.TriggerRetry && active[i].ShardTotal == 0 {
+			return i
 		}
-		if s.Killer == nil {
-			continue
-		}
-		if err := s.Killer(ctx, run, "被后一次执行顶掉了"); err != nil {
-			s.log.Warn("通知执行器终止执行失败", "runId", run.ID, "address", run.Address, "err", err)
-		}
+	}
+	return -1
+}
+
+// killTimeout 是通知执行器终止一次执行最多等多久。
+const killTimeout = 5 * time.Second
+
+// notifyKills 把被顶掉的执行通知给执行器（终止正在跑的那一次），事务提交之后才调用。
+// 每一个各发各的、不等结果：执行器连不上时一次要等到超时，几十片一起被顶掉时不该让触发的人等这么久。
+// 通知失败不影响结果（库里的状态已经改成终止），只记日志。
+func (s *Service) notifyKills(killed []*model.JobRun) {
+	if s.Killer == nil {
+		return
+	}
+	for _, run := range killed {
+		go func(run *model.JobRun) {
+			ctx, cancel := context.WithTimeout(context.Background(), killTimeout)
+			defer cancel()
+			if err := s.Killer(ctx, run, "被后一次执行顶掉了"); err != nil {
+				s.log.Warn("通知执行器终止执行失败", "runId", run.ID, "address", run.Address, "err", err)
+			}
+		}(run)
 	}
 }
 

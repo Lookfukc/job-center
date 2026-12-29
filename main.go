@@ -39,7 +39,7 @@ import (
 	"github.com/Lookfukc/job-center/internal/store"
 )
 
-var version = "0.3.1"
+var version = "0.4.0"
 
 // usage 是命令行的用法，-h 和参数写错时打印。
 const usage = `用法：
@@ -188,11 +188,22 @@ func logStartup(log *slog.Logger, cfg *config.Config) {
 	if database.Driver == config.DriverSQLite {
 		log.Info("数据库文件", "path", database.DSN)
 	}
-	log.Info("控制台： http://" + displayAddr(cfg.Address))
-	// 容器里的网卡地址在宿主机外面访问不到，端口映射由编排工具决定，所以不打印这一行
-	if host, _, err := net.SplitHostPort(cfg.Address); err == nil && (host == "" || host == "0.0.0.0" || host == "::") && !inDocker() {
-		if ip := nicIPv4(); ip != "" {
-			log.Info("局域网： http://" + net.JoinHostPort(ip, portOf(cfg.Address)))
+	port := portOf(cfg.Address)
+	switch {
+	case cfg.PublicURL != "":
+		// 对外的地址是人告诉中心的：在容器里、或者前面有反向代理时，中心自己推不出来
+		log.Info("控制台： " + cfg.PublicURL)
+	case inDocker():
+		// 容器里的网卡地址在宿主机外面访问不到，端口映射也是 docker run 定的，中心都不知道，只能把拼法说清楚
+		log.Info("控制台： 容器里监听的是 " + port + " 端口，在外面用「http://宿主机的IP:端口映射前面的端口」打开，比如映射写成 1080:" + port + " 就是 http://宿主机的IP:1080")
+		log.Info("想让这里直接打印能用的地址：启动时设置 JOB_CENTER_PUBLIC_URL，比如 http://192.168.1.10:1080")
+	default:
+		log.Info("控制台： http://" + displayAddr(cfg.Address))
+		// 只监听某个网卡地址时，别的地址打不开，所以只在对所有网卡开放时打印这一行
+		if host, _, err := net.SplitHostPort(cfg.Address); err == nil && (host == "" || host == "0.0.0.0" || host == "::") {
+			for _, ip := range nicIPv4s() {
+				log.Info("局域网： http://" + net.JoinHostPort(ip, port))
+			}
 		}
 	}
 	log.Info("job-center 文档： https://github.com/Lookfukc/job-center")
@@ -312,14 +323,29 @@ func portOf(addr string) string {
 	return port
 }
 
-// nicIPv4 找一个本机网卡上的 IPv4 地址；找不到返回空串。
-func nicIPv4() string {
+// virtualNicMarks 是虚拟网卡的名字里常见的字样。虚拟机、WSL、Docker、VPN 这些网卡上的地址，别的机器访问不到，不算数。
+var virtualNicMarks = []string{"virtual", "vethernet", "vmnet", "vbox", "docker", "veth", "virbr", "cni", "wsl", "hyper-v", "tun", "tap"}
+
+func virtualNic(name string) bool {
+	name = strings.ToLower(name)
+	for _, mark := range virtualNicMarks {
+		if strings.Contains(name, mark) {
+			return true
+		}
+	}
+	return false
+}
+
+// nicIPv4s 列出本机每张在用的物理网卡上的 IPv4 地址（回环地址和虚拟网卡不算），去重；一张都没有返回空。
+func nicIPv4s() []string {
 	ifaces, err := net.Interfaces()
 	if err != nil {
-		return ""
+		return nil
 	}
+	var out []string
+	seen := map[string]bool{}
 	for _, iface := range ifaces {
-		if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 {
+		if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 || virtualNic(iface.Name) {
 			continue
 		}
 		addrs, err := iface.Addrs()
@@ -334,12 +360,13 @@ func nicIPv4() string {
 			case *net.IPAddr:
 				ip = v.IP
 			}
-			if ip4 := ip.To4(); ip4 != nil {
-				return ip4.String()
+			if ip4 := ip.To4(); ip4 != nil && !seen[ip4.String()] {
+				seen[ip4.String()] = true
+				out = append(out, ip4.String())
 			}
 		}
 	}
-	return ""
+	return out
 }
 
 // healthcheckCommand 处理 healthcheck 子命令：不带监听地址时，用配置里的那个（配置文件或者环境变量，找法和启动时一样）。

@@ -29,6 +29,10 @@ type RunRequest struct {
 	TimeoutSec int    `json:"timeoutSec"`  // 单次执行的最长秒数；0 是不限制
 	Attempt    int    `json:"attempt"`     // 0 是第一次，1、2… 是第几次重试
 	Triggered  string `json:"triggeredAt"` // 中心登记这次执行的时刻，RFC 3339
+
+	// 分片广播时带上：ShardIndex 是这一片的编号（从 0 数），ShardTotal 是一共几片。不分片的执行两项都是 0。
+	ShardIndex int `json:"shardIndex,omitempty"`
+	ShardTotal int `json:"shardTotal,omitempty"`
 }
 
 // RunStatus 是执行器所知的某一次执行的状态。

@@ -28,7 +28,7 @@ COPY --from=web /src/internal/console/dist ./internal/console/dist
 # 目标平台由 docker build / buildx 自动给出；不用 buildx 直接构建时是本机的平台，两个值留空也一样。
 ARG TARGETOS
 ARG TARGETARCH
-ARG VERSION=0.3.1
+ARG VERSION=0.4.0
 ARG VCS_REF=unknown
 RUN GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath \
         -ldflags "-s -w -X main.version=${VERSION}" -o /out/job-center . \
@@ -38,7 +38,7 @@ RUN GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath \
 # 没有 shell、没有包管理器：除了 job-center 自己，没有任何能被执行的东西。
 FROM scratch
 # 镜像信息，docker inspect 和镜像仓库都会显示
-ARG VERSION=0.3.1
+ARG VERSION=0.4.0
 ARG VCS_REF=unknown
 LABEL org.opencontainers.image.title="job-center" \
       org.opencontainers.image.description="定时任务调度中心：按时间表把任务派给执行器，记下每次执行的结果和日志" \
@@ -61,7 +61,9 @@ VOLUME /data
 EXPOSE 8080
 # 配置用环境变量给（JOB_CENTER_ADMIN_USER、JOB_CENTER_ADMIN_PASSWORD、JOB_CENTER_EXECUTOR_TOKEN 这些），
 # 或者从宿主机把配置文件挂到 /etc/job-center/config.yaml：不带参数启动时会找到它。两样都给时环境变量优先。
-# 不写数据库时用 SQLite，文件在 /data 卷里。镜像里不带配置：密码、令牌不能打进镜像。
+# 不写数据库时用 SQLite，库文件是相对于工作目录的 data/job-center.db。这个镜像没有设 WORKDIR，工作目录是根目录，
+# 所以它正好落在卷里的 /data/job-center.db。要加 WORKDIR 的话，同时给 ENV JOB_CENTER_DATABASE=sqlite:///data/job-center.db，
+# 不然库文件会被挪到卷外面。镜像里不带配置：密码、令牌不能打进镜像。
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
     CMD ["/job-center", "healthcheck"]
 ENTRYPOINT ["/job-center"]

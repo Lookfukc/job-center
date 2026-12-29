@@ -7,10 +7,12 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -36,6 +38,10 @@ type fakeExecutor struct {
 	kills    []string              // 收到的终止
 	runMode  string                // ok：收下；error：回 500；hang：不回，等中心超时
 	statuses map[string]string     // runId → running、success、failed；没有的回 404
+	// statusGate 不是 nil 时，状态查询都等到它关掉再回（测看门狗是不是同时问的）；statusPeak 是同时在处理的状态查询最多到过几个
+	statusGate chan struct{}
+	statusLive atomic.Int32
+	statusPeak atomic.Int32
 }
 
 func newFakeExecutor(t *testing.T, token string) *fakeExecutor {
@@ -72,9 +78,20 @@ func newFakeExecutor(t *testing.T, token string) *fakeExecutor {
 		if !guard(w, r) {
 			return
 		}
+		live := f.statusLive.Add(1)
+		for peak := f.statusPeak.Load(); live > peak && !f.statusPeak.CompareAndSwap(peak, live); peak = f.statusPeak.Load() {
+		}
+		defer f.statusLive.Add(-1)
 		f.mu.Lock()
+		gate := f.statusGate
 		st, ok := f.statuses[r.PathValue("id")]
 		f.mu.Unlock()
+		if gate != nil {
+			select {
+			case <-gate:
+			case <-r.Context().Done():
+			}
+		}
 		if !ok {
 			w.WriteHeader(http.StatusNotFound)
 			return
@@ -116,6 +133,13 @@ func (f *fakeExecutor) setRunMode(mode string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.runMode = mode
+}
+
+// gateStatus 让之后的状态查询都等到 gate 关掉再回。
+func (f *fakeExecutor) gateStatus(gate chan struct{}) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.statusGate = gate
 }
 
 func (f *fakeExecutor) delivered() []executor.RunRequest {
@@ -162,13 +186,14 @@ type env struct {
 
 func newEnv(t *testing.T, autoCreate bool) *env {
 	t.Helper()
-	cfg := &config.Config{Database: config.SQLiteURL(filepath.Join(t.TempDir(), "job-center.db"))}
+	cfg := &config.Config{Database: testDatabase(t)}
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	db, err := store.Open(cfg, log)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = store.Close(db) })
+	empty(t, db)
 	ctx := context.Background()
 	if err := store.Migrate(ctx, db, "test"); err != nil {
 		t.Fatal(err)
@@ -185,6 +210,26 @@ func newEnv(t *testing.T, autoCreate bool) *env {
 	sched.now = c.Now
 	jobsSvc.Killer = runsSvc.KillRemote
 	return &env{t: t, ctx: ctx, db: db, clock: c, jobs: jobsSvc, runs: runsSvc, sched: sched, exec: exec, setting: apps.Settings{AutoCreate: autoCreate}}
+}
+
+// testDatabase 是这套测试要连的数据库。设了 JOB_CENTER_TEST_DATABASE（mysql://… 或 postgres://…）就连那一个库，
+// 并且每个用例开始前把库里的表全部删掉重建，所以要指向一个专门用来跑测试的库。没设就用临时目录里的 SQLite。
+func testDatabase(t *testing.T) string {
+	if v := strings.TrimSpace(os.Getenv("JOB_CENTER_TEST_DATABASE")); v != "" {
+		return v
+	}
+	return config.SQLiteURL(filepath.Join(t.TempDir(), "job-center.db"))
+}
+
+// empty 清空库里的全部表。只对 JOB_CENTER_TEST_DATABASE 指过去的测试库用。
+func empty(t *testing.T, db *gorm.DB) {
+	t.Helper()
+	if strings.TrimSpace(os.Getenv("JOB_CENTER_TEST_DATABASE")) == "" {
+		return
+	}
+	if err := db.Exec("DROP TABLE IF EXISTS run_logs, job_runs, jobs, instances, app_settings, sessions, admins, locks").Error; err != nil {
+		t.Fatal(err)
+	}
 }
 
 // settings 是假执行器在心跳里报的应用设置。

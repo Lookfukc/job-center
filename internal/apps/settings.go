@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 
 	"github.com/Lookfukc/job-center/internal/model"
 )
@@ -104,10 +105,18 @@ func (s *Service) Save(ctx context.Context, app string, v Settings, now model.Ti
 	var row model.AppSetting
 	err = s.db.WithContext(ctx).First(&row, "app = ?", app).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
-		err = s.db.WithContext(ctx).Create(&model.AppSetting{
+		// 还没有这个应用：建一行。几份中心同时收到它的第一次心跳时可能都在建，
+		// 后到的那份撞上了就接着按「已经有了」往下走
+		res := s.db.WithContext(ctx).Clauses(clause.OnConflict{DoNothing: true}).Create(&model.AppSetting{
 			App: app, AutoCreate: v.AutoCreate, Timezone: v.Timezone, RetentionDays: v.RetentionDays, Updated: now,
-		}).Error
-		return Default(), err == nil, err
+		})
+		if res.Error != nil {
+			return Settings{}, false, res.Error
+		}
+		if res.RowsAffected > 0 {
+			return Default(), true, nil
+		}
+		err = s.db.WithContext(ctx).First(&row, "app = ?", app).Error
 	}
 	if err != nil {
 		return Settings{}, false, err

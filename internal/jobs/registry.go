@@ -5,9 +5,10 @@ import (
 	"encoding/json"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
-	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 
 	"github.com/Lookfukc/job-center/internal/apperr"
 	"github.com/Lookfukc/job-center/internal/apps"
@@ -69,24 +70,28 @@ func (s *Service) Heartbeat(ctx context.Context, req HeartbeatRequest) error {
 		}
 	}
 
-	err = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		res := tx.Model(&model.Instance{}).
-			Where("app = ? AND address = ?", app, address).
-			Updates(map[string]any{"name": req.Name, "version": req.Version, "jobs": string(raw), "last_beat": at})
-		if res.Error != nil {
-			return res.Error
-		}
-		if res.RowsAffected == 0 {
-			return tx.Create(&model.Instance{
-				App: app, Address: address, Name: req.Name, Version: req.Version, Jobs: string(raw),
-				Registered: at, LastBeat: at,
-			}).Error
-		}
-		return nil
+	// 实例的登记：有这一行就更新，没有就建一行，一句写完。
+	// 同一份心跳的另一次请求（上一次超时后执行器重发的）、或者另一份中心，可能刚好同时在处理，都交给这一句自己解决。
+	// 不用「先改、改不到再建」：MySQL 上改不到的那一句会给这一段索引加间隙锁，几十个实例同时第一次报心跳时互相等着，就死锁了
+	err = store.RetryContention(ctx, func() error {
+		return s.db.WithContext(ctx).Clauses(clause.OnConflict{
+			Columns:   []clause.Column{{Name: "app"}, {Name: "address"}},
+			DoUpdates: clause.AssignmentColumns([]string{"name", "version", "jobs", "last_beat"}),
+		}).Create(&model.Instance{
+			App: app, Address: address, Name: req.Name, Version: req.Version, Jobs: string(raw),
+			Registered: at, LastBeat: at,
+		}).Error
 	})
 	if err != nil {
 		return err
 	}
+
+	// 这个进程里已经有别的请求在给这个应用做对账：这一个只更新自己那一行就够了。
+	// 库里那把锁按中心实例区分，挡不住同一个进程里同时进来的几个请求
+	if !s.beginSync(app) {
+		return nil
+	}
+	defer s.endSync(app)
 
 	lock := "jobs-sync:" + app
 	held, err := store.TryLock(ctx, s.db, lock, s.instance, 30*time.Second)
@@ -125,6 +130,25 @@ func cleanSpecs(specs []model.JobSpec) ([]model.JobSpec, error) {
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out, nil
+}
+
+// beginSync 试着拿到这个应用在进程内的对账锁：拿到了返回 true，用完调 endSync；这个进程里已经有请求在做返回 false。
+func (s *Service) beginSync(app string) bool {
+	s.syncMu.Lock()
+	mu, ok := s.syncing[app]
+	if !ok {
+		mu = &sync.Mutex{}
+		s.syncing[app] = mu
+	}
+	s.syncMu.Unlock()
+	return mu.TryLock()
+}
+
+// endSync 放掉进程内的对账锁。
+func (s *Service) endSync(app string) {
+	s.syncMu.Lock()
+	s.syncing[app].Unlock()
+	s.syncMu.Unlock()
 }
 
 // syncApp 把应用 app 的在线实例上报的任务清单合起来，和库里的档案对一遍：

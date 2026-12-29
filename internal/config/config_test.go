@@ -8,10 +8,12 @@ import (
 	"testing"
 )
 
-// token 是必填的执行器接入令牌；tokenLine 是只写了这一项的配置，每份测试配置都从它拼起来。
+// token 是必填的执行器接入令牌，sqlite 是最简单的数据库地址。
+// minimal 是只写了执行器接入令牌和数据库地址的配置，每份测试配置都从它拼起来。
 const (
-	token     = "0123456789abcdef"
-	tokenLine = "executor_token: " + token + "\n"
+	token   = "0123456789abcdef"
+	sqlite  = "sqlite:///data/job-center.db"
+	minimal = "executor_token: " + token + "\ndatabase: " + sqlite + "\n"
 )
 
 // everyKey 是五项都写了的配置。
@@ -74,9 +76,9 @@ func fromMap(m map[string]string) lookup {
 
 var quiet = fromMap(nil)
 
-// onlyToken 是只给了执行器接入令牌的环境。
-func onlyToken() map[string]string {
-	return map[string]string{EnvPrefix + "EXECUTOR_TOKEN": token}
+// required 是执行器接入令牌和数据库地址都给了的环境。
+func required() map[string]string {
+	return map[string]string{EnvPrefix + "EXECUTOR_TOKEN": token, EnvPrefix + "DATABASE": sqlite}
 }
 
 // clearEnv 把中心的配置项对应的环境变量都置空（空值当作没设），免得开发机上设了的变量串进用例。
@@ -97,10 +99,10 @@ func mustParse(t *testing.T, text string) *Config {
 }
 
 func TestParseDefaults(t *testing.T) {
-	c := mustParse(t, tokenLine)
+	c := mustParse(t, minimal)
 	want := Config{
 		Address:       ":8080",
-		Database:      "sqlite://data/job-center.db",
+		Database:      sqlite,
 		AdminUser:     "admin",
 		AdminPassword: DefaultAdminPassword,
 		ExecutorToken: token,
@@ -124,7 +126,7 @@ func TestParseEveryKey(t *testing.T) {
 		}
 	}
 	db, err := c.DB()
-	if err != nil || db.Driver != DriverMySQL || db.DSN != "root:s3cret@tcp(db:3306)/job_center" {
+	if err != nil || db.Driver != DriverMySQL || db.DSN != "root:s3cret@tcp(db:3306)/job_center?clientFoundRows=true" {
 		t.Errorf("MySQL 地址应换成驱动要的连接串: %+v, %v", db, err)
 	}
 }
@@ -137,11 +139,12 @@ func TestParseInvalid(t *testing.T) {
 		{"admin_user", `admin_user: "a b"`, "admin_user"},
 		{"admin_user", `admin_user: " admin"`, "admin_user"},
 		{"admin_password", `admin_password: "pass word"`, "admin_password"},
+		{"database", `database: "oracle://x"`, "database"},
 		{"executor_token", `executor_token: "short"`, "至少 16 位"},
-		{"executor_token", `executor_token: [a, b]`, "第 1 行"},
+		{"executor_token", `executor_token: [a, b]`, "第 2 行写错了"},
 	}
 	for _, c := range cases {
-		_, err := Parse([]byte(replace(tokenLine, c.key, c.text)))
+		_, err := Parse([]byte(replace(minimal, c.key, c.text)))
 		if err == nil || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("%s: err = %v，应包含 %q", c.text, err, c.want)
 		}
@@ -149,34 +152,68 @@ func TestParseInvalid(t *testing.T) {
 
 	// 不认识的项：说明在第几行
 	for _, text := range []string{"auto_create: true\n", "timezone: Asia/Shanghai\n", "foo: 1\n"} {
-		_, err := Parse([]byte(tokenLine + text))
-		if err == nil || !strings.Contains(err.Error(), "第 2 行") || !strings.Contains(err.Error(), "不认识") {
-			t.Errorf("%s: err = %v，应说明第 2 行有一项不认识", text, err)
+		_, err := Parse([]byte(minimal + text))
+		if err == nil || !strings.Contains(err.Error(), "第 3 行") || !strings.Contains(err.Error(), "不认识") {
+			t.Errorf("%s: err = %v，应说明第 3 行有一项不认识", text, err)
 		}
 	}
-	for _, text := range []string{"", "# 只有注释\n", "- a\n- b\n", tokenLine + "executor_token: x\n"} {
+	for _, text := range []string{"", "# 只有注释\n", "- a\n- b\n", minimal + "executor_token: x\n"} {
 		if _, err := Parse([]byte(text)); err == nil {
 			t.Errorf("%q 不该是合法的配置", text)
 		}
 	}
 }
 
+// 执行器接入令牌没有默认值：缺了拒绝启动，并说明用哪个环境变量给。
 func TestParseRequired(t *testing.T) {
-	_, err := Parse([]byte("executor_token: \"\"\n"))
+	onlyDB := "database: " + sqlite + "\n"
+	_, err := Parse([]byte(onlyDB))
 	if err == nil || !strings.Contains(err.Error(), "executor_token") || !strings.Contains(err.Error(), EnvPrefix+"EXECUTOR_TOKEN") {
 		t.Fatalf("令牌留空时应拒绝启动，并说明用哪个环境变量给: %v", err)
 	}
-	if _, err := Parse(nil); err == nil {
-		t.Fatal("空文件不应通过")
+	for _, text := range []string{"", "# 只有注释\n"} {
+		if _, err := Parse([]byte(text)); err == nil {
+			t.Errorf("%q 不该是合法的配置", text)
+		}
 	}
 }
 
+// 数据库地址不写（或者写成空的）就是启动目录下的 SQLite 文件；写了别的就用别的。
 func TestDefaultDatabase(t *testing.T) {
 	chdir(t, t.TempDir())
-	c := mustParse(t, tokenLine) // 不写数据库
-	db, err := c.DB()
-	if err != nil || db.Driver != DriverSQLite || db.DSN != abs(t, "data/job-center.db") {
-		t.Fatalf("不写数据库时应是启动目录下的 SQLite 文件: %+v, %v", db, err)
+	for _, text := range []string{"executor_token: " + token + "\n", "executor_token: " + token + "\ndatabase: \"\"\n", "executor_token: " + token + "\ndatabase: \"   \"\n"} {
+		c := mustParse(t, text)
+		db, err := c.DB()
+		if err != nil || db.Driver != DriverSQLite || db.DSN != abs(t, "data/job-center.db") {
+			t.Errorf("不写数据库时应是启动目录下的 SQLite 文件: %+v, %v\n%s", db, err, text)
+		}
+	}
+	if db, err := mustParse(t, everyKey).DB(); err != nil || db.Driver != DriverMySQL {
+		t.Errorf("写了 MySQL 就用 MySQL: %+v, %v", db, err)
+	}
+}
+
+// 对外访问地址是可选的：写了就在启动时打印它。两头的空白和结尾的斜杠去掉，不合法的拒绝启动。
+func TestPublicURL(t *testing.T) {
+	c := mustParse(t, "executor_token: "+token+"\npublic_url: \" http://192.168.1.10:1080/ \"\n")
+	if c.PublicURL != "http://192.168.1.10:1080" {
+		t.Errorf("配置文件里的 public_url: %q", c.PublicURL)
+	}
+	env := map[string]string{EnvPrefix + "EXECUTOR_TOKEN": token, EnvPrefix + "PUBLIC_URL": "https://jc.example.com/"}
+	c, err := load("", fromMap(env))
+	if err != nil || c.PublicURL != "https://jc.example.com" || c.Env != EnvPrefix+"PUBLIC_URL,"+EnvPrefix+"EXECUTOR_TOKEN" {
+		t.Fatalf("环境变量给的 public_url: %+v, %v", c, err)
+	}
+	for text, want := range map[string]string{
+		"192.168.1.10:1080": "http://",
+		"ftp://x":           "public_url",
+		"http://":           "public_url",
+		"http://a b":        "public_url",
+	} {
+		_, err := Parse([]byte("executor_token: " + token + "\npublic_url: \"" + text + "\"\n"))
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("public_url %q: err = %v，应包含 %q", text, err, want)
+		}
 	}
 }
 
@@ -187,10 +224,10 @@ func TestParseDatabase(t *testing.T) {
 		{"sqlite:///data/job-center.db", DriverSQLite, abs(t, "/data/job-center.db")},
 		{"  sqlite://data/job-center.db  ", DriverSQLite, abs(t, "data/job-center.db")},
 		{"sqlite://./data/job-center.db", DriverSQLite, abs(t, "data/job-center.db")},
-		{"MySQL://root:p@ss:w/d@db/job_center", DriverMySQL, "root:p@ss:w/d@tcp(db)/job_center"},
-		{"mysql://root:pw@db:3306/job_center?charset=utf8mb4&parseTime=True&loc=Local", DriverMySQL, "root:pw@tcp(db:3306)/job_center?charset=utf8mb4&parseTime=True&loc=Local"},
-		{"mysql://root@db/job_center", DriverMySQL, "root@tcp(db)/job_center"},
-		{"mysql://root:pw@[::1]:3306/job_center", DriverMySQL, "root:pw@tcp([::1]:3306)/job_center"},
+		{"MySQL://root:p@ss:w/d@db/job_center", DriverMySQL, "root:p@ss:w/d@tcp(db)/job_center?clientFoundRows=true"},
+		{"mysql://root:pw@db:3306/job_center?charset=utf8mb4&parseTime=True&loc=Local", DriverMySQL, "root:pw@tcp(db:3306)/job_center?charset=utf8mb4&parseTime=True&loc=Local&clientFoundRows=true"},
+		{"mysql://root@db/job_center", DriverMySQL, "root@tcp(db)/job_center?clientFoundRows=true"},
+		{"mysql://root:pw@[::1]:3306/job_center", DriverMySQL, "root:pw@tcp([::1]:3306)/job_center?clientFoundRows=true"},
 		{"postgres://u:p@h:5432/db?sslmode=disable", DriverPostgres, "postgres://u:p@h:5432/db?sslmode=disable"},
 		{"postgresql://u@h/db", DriverPostgres, "postgresql://u@h/db"},
 	}
@@ -232,44 +269,49 @@ func TestParseDatabase(t *testing.T) {
 	}
 }
 
-// load 是 Load 的本体：只用环境变量也能启动，缺的只有执行器接入令牌这一项。
+// load 是 Load 的本体：只用环境变量也能启动，缺的必填项会点名。
 func TestLoadEnvOnly(t *testing.T) {
-	chdir(t, t.TempDir())
 	_, err := load("", quiet)
 	if err == nil || !strings.Contains(err.Error(), EnvPrefix+"EXECUTOR_TOKEN") {
 		t.Fatalf("什么都没给时应点名缺执行器接入令牌: %v", err)
 	}
-	c, err := load("", fromMap(onlyToken()))
-	if err != nil {
-		t.Fatalf("只给执行器接入令牌应当能启动: %v", err)
+	// 只给了令牌：数据库用默认的 SQLite，照常启动
+	env := map[string]string{EnvPrefix + "EXECUTOR_TOKEN": token}
+	c, err := load("", fromMap(env))
+	if err != nil || c.Database != defaultDatabase || c.Env != EnvPrefix+"EXECUTOR_TOKEN" {
+		t.Fatalf("只给令牌应能用默认的 SQLite 启动: %+v, %v", c, err)
 	}
-	want := Config{Address: ":8080", Database: "sqlite://data/job-center.db", AdminUser: "admin", AdminPassword: DefaultAdminPassword, ExecutorToken: token, Env: EnvPrefix + "EXECUTOR_TOKEN"}
+	c, err = load("", fromMap(required()))
+	if err != nil {
+		t.Fatalf("令牌和数据库地址都给了应当能启动: %v", err)
+	}
+	want := Config{Address: ":8080", Database: sqlite, AdminUser: "admin", AdminPassword: DefaultAdminPassword, ExecutorToken: token,
+		Env: EnvPrefix + "DATABASE," + EnvPrefix + "EXECUTOR_TOKEN"}
 	if *c != want {
 		t.Fatalf("load = %+v\nwant %+v", *c, want)
 	}
-	db, err := c.DB()
-	if err != nil || db.DSN != abs(t, "data/job-center.db") {
-		t.Errorf("数据库默认值不对: %+v, %v", db, err)
+	if c.File != "" {
+		t.Errorf("没有配置文件时 File 应是空串，得到 %q", c.File)
 	}
 }
 
 // 找配置文件的顺序：-c 指定的没有就报错；不带 -c 先找启动目录下的 config.yaml；都没有就只用环境变量。
 func TestLoadFindsFile(t *testing.T) {
 	chdir(t, t.TempDir())
-	if c, err := load("", fromMap(onlyToken())); err != nil || c.File != "" {
+	if c, err := load("", fromMap(required())); err != nil || c.File != "" {
 		t.Fatalf("没有配置文件时应只用环境变量: %+v, %v", c, err)
 	}
-	writeFile(t, DefaultFile, tokenLine+`admin_password: "from-file-1"`+"\n")
+	writeFile(t, DefaultFile, minimal+`admin_password: "from-file-1"`+"\n")
 	c, err := load("", quiet)
 	if err != nil || c.File != DefaultFile || c.AdminPassword != "from-file-1" || c.Env != "" {
 		t.Fatalf("应读到启动目录下的 %s: %+v, %v", DefaultFile, c, err)
 	}
-	_, err = load(filepath.Join(t.TempDir(), "nope.yaml"), fromMap(onlyToken()))
+	_, err = load(filepath.Join(t.TempDir(), "nope.yaml"), fromMap(required()))
 	if err == nil || !strings.Contains(err.Error(), "找不到配置文件") {
 		t.Fatalf("-c 指定的文件没有时应直说: %v", err)
 	}
 	// 文件写坏了：报错带上文件路径
-	writeFile(t, DefaultFile, tokenLine+"admin_user: \"a b\"\n")
+	writeFile(t, DefaultFile, minimal+"admin_user: \"a b\"\n")
 	if _, err := load("", quiet); err == nil || !strings.Contains(err.Error(), DefaultFile) || !strings.Contains(err.Error(), "admin_user") {
 		t.Fatalf("内容有问题时应带上文件路径和出错的项: %v", err)
 	}
@@ -313,7 +355,7 @@ func TestLoadEnvInvalid(t *testing.T) {
 		{"DATABASE", "oracle://x", "database"},
 	}
 	for _, c := range cases {
-		env := onlyToken()
+		env := required()
 		env[EnvPrefix+c.name] = c.value
 		_, err := load("", fromMap(env))
 		if err == nil || !strings.Contains(err.Error(), c.want) {
@@ -321,7 +363,7 @@ func TestLoadEnvInvalid(t *testing.T) {
 		}
 	}
 	// 别的 JOB_CENTER_ 开头的变量中心不读，设了也不影响启动
-	env := onlyToken()
+	env := required()
 	env[EnvPrefix+"RETENTION_DAYS"] = "7"
 	if _, err := load("", fromMap(env)); err != nil {
 		t.Errorf("不读的变量不应影响启动: %v", err)
@@ -339,7 +381,7 @@ func TestLoad(t *testing.T) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	writeFile(t, path, tokenLine)
+	writeFile(t, path, minimal)
 	if _, err := Load(path); err != nil {
 		t.Fatalf("Load: %v", err)
 	}
@@ -349,7 +391,7 @@ func TestLoad(t *testing.T) {
 		t.Fatalf("环境变量应盖过文件: %+v, %v", c, err)
 	}
 	t.Setenv(EnvPrefix+"EXECUTOR_TOKEN", "")
-	writeFile(t, path, tokenLine+"foo: 1\n")
+	writeFile(t, path, minimal+"foo: 1\n")
 	if _, err := Load(path); err == nil || !strings.Contains(err.Error(), path) || !strings.Contains(err.Error(), "不认识") {
 		t.Errorf("内容有问题时应带上文件路径，并说明是哪一项: %v", err)
 	}

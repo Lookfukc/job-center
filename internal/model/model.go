@@ -166,7 +166,15 @@ type JobRun struct {
 	Lease      Time   `gorm:"type:bigint;index"`                                                    // 看门狗的租约到期时刻：过了它还没有结果，就要去问执行器
 	Result     string `gorm:"type:text"`                                                            // 执行器报的结果摘要
 	Error      string `gorm:"type:text"`                                                            // 失败原因
+	ShardIndex int    `gorm:"not null;default:0"`                                                   // 分片广播时这一片是第几片，从 0 数；不是分片的执行是 0
+	ShardTotal int    `gorm:"not null;default:0"`                                                   // 分片广播时一共分成几片；不是分片的执行是 0
+
+	// Merged 说明这一次触发没有新建执行，而是并进了已经在等的那一次（阻塞策略是「合并」）。不存库。
+	Merged bool `gorm:"-" json:"merged,omitempty"`
 }
+
+// Sharded 说明这次执行是不是分片广播里的一片。
+func (r *JobRun) Sharded() bool { return r.ShardTotal > 0 }
 
 // TableName 是存执行记录的表。
 func (JobRun) TableName() string { return "job_runs" }

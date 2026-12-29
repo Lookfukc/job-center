@@ -90,6 +90,9 @@ func logText(run *model.JobRun, rows []model.RunLog, loc *time.Location) string 
 	head("执行 %s", run.ID)
 	head("任务 %s / %s", run.App, run.JobName)
 	head("触发 %s，第 %d 次尝试", label(triggerLabels, run.Trigger), run.Attempt+1)
+	if run.Sharded() {
+		head("分片 %d / %d", run.ShardIndex+1, run.ShardTotal)
+	}
 	if run.RetryOf != "" {
 		head("重试自 %s", run.RetryOf)
 	}

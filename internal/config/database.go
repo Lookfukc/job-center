@@ -31,7 +31,7 @@ type Database struct {
 func ParseDatabase(raw string) (Database, error) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
-		return Database{}, errors.New("必须设置 database：数据库地址，写成 sqlite:///…、mysql://… 或 postgres://…")
+		return Database{}, errors.New("database 是空的：数据库地址写成 sqlite:///…、mysql://… 或 postgres://…，写进配置文件，或者用环境变量 " + EnvPrefix + "DATABASE 给")
 	}
 	kind, rest, ok := strings.Cut(raw, "://")
 	if !ok {
@@ -120,7 +120,14 @@ func mysqlDSN(rest string) (Database, error) {
 	if password != "" {
 		auth = user + ":" + password
 	}
-	return Database{Driver: DriverMySQL, DSN: auth + "@tcp(" + host + ")/" + name}, nil
+	// clientFoundRows：让驱动把「条件匹配到的行数」当作影响到的行数报上来，PostgreSQL 和 SQLite 本来就是这样。
+	// 中心好几处靠它判断「这一行改到了没有」（同一次到点只登记一遍、执行器心跳先改后建）；
+	// MySQL 默认只数值变了的行，值没变的行匹配到了也报 0，会被误判成没改到。
+	sep := "?"
+	if strings.Contains(name, "?") {
+		sep = "&"
+	}
+	return Database{Driver: DriverMySQL, DSN: auth + "@tcp(" + host + ")/" + name + sep + "clientFoundRows=true"}, nil
 }
 
 // mask 把地址里 @ 前面的密码换成 ***，报错时可以放心带上地址。
