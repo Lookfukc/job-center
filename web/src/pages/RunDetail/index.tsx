@@ -255,6 +255,14 @@ export default function RunDetail() {
             <TriggerTag trigger={r.trigger} short={false} />
           </div>
         </div>
+        {(r.shardTotal ?? 0) > 0 && (
+          <div>
+            <div className="fact-label">分片</div>
+            <div className="fact-value num">
+              第 {(r.shardIndex ?? 0) + 1} 片<span className="faint"> · 共 {r.shardTotal} 片</span>
+            </div>
+          </div>
+        )}
         <div>
           <div className="fact-label">开始</div>
           <div className="fact-value num">{r.started ? fmtTime(r.started) : r.status === "queued" ? "排队中" : "—"}</div>

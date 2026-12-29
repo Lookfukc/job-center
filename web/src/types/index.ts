@@ -14,19 +14,21 @@ export interface JobDecl {
 // 页面上改过的设置项：提交时只带改过的项，带 null 表示把这一项清空。
 export type JobOverrides = { [K in keyof JobDecl]?: JobDecl[K] | null };
 
-export type BlockStrategy = "serial" | "discard" | "cover";
-export type RouteStrategy = "first" | "round" | "failover";
+export type BlockStrategy = "serial" | "discard" | "cover" | "merge";
+export type RouteStrategy = "first" | "round" | "failover" | "shard";
 
 export const BLOCK_STRATEGIES: { value: BlockStrategy; label: string; hint: string }[] = [
   { value: "serial", label: "排队", hint: "等上一次跑完再跑这一次" },
   { value: "discard", label: "丢弃", hint: "丢掉这一次，不执行" },
   { value: "cover", label: "覆盖", hint: "终止上一次，马上跑这一次" },
+  { value: "merge", label: "合并", hint: "最多留一次在等，已经在等的按最新的一次算" },
 ];
 
 export const ROUTE_STRATEGIES: { value: RouteStrategy; label: string; hint: string }[] = [
   { value: "first", label: "固定第一个", hint: "每次都发给排在最前面的实例" },
   { value: "round", label: "轮询", hint: "在线的实例轮流执行" },
   { value: "failover", label: "故障转移", hint: "优先发给上一次执行成功的实例" },
+  { value: "shard", label: "分片广播", hint: "每个在线实例跑一份，各带一个分片号" },
 ];
 
 // 任务列表里的一行：任务档案，加上最近一次执行的结果。
@@ -102,6 +104,11 @@ export interface RunView {
   attempt: number;
   /** 重试的那一次指向它重试的执行 */
   retryOf?: string;
+  /** 分片广播时是第几片（从 0 起）、这次分成几片；不是分片广播的执行 total 是 0 */
+  shardIndex?: number;
+  shardTotal?: number;
+  /** 这一次触发并进了已经在等的那一次执行（阻塞策略是「合并」时会出现） */
+  merged?: boolean;
   status: RunStatus;
   /** 执行它的实例 */
   address?: string;

@@ -91,11 +91,12 @@ export default function Runs() {
         {
             title: "触发",
             dataIndex: "trigger",
-            width: 124,
+            width: 176,
             render: (_, run) => (
                 <span className="cell-inline">
                     <TriggerTag trigger={run.trigger}/>
                     {run.attempt > 0 && <span className="cell-note">第 {run.attempt + 1} 次</span>}
+                    {(run.shardTotal ?? 0) > 0 && <span className="cell-note">分片 {(run.shardIndex ?? 0) + 1}/{run.shardTotal}</span>}
                 </span>
             ),
         },

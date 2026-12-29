@@ -646,10 +646,9 @@ $mono: ui-monospace, "SF Mono", "Cascadia Code", Consolas, "Liberation Mono", mo
 }
 
 // ===== 详情 =====
-// 一横条最重要的事实：状态、触发、开始、耗时
+// 一横条最重要的事实：状态、触发、开始、耗时……有几项摆几项，平均分
 .fact-strip {
-  display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
+  display: flex;
   margin-bottom: 12px;
   overflow: hidden;
   background: var(--tl-card-bg);
@@ -658,6 +657,8 @@ $mono: ui-monospace, "SF Mono", "Cascadia Code", Consolas, "Liberation Mono", mo
   box-shadow: var(--tl-card-shadow);
 
   > div {
+    flex: 1 1 0;
+    min-width: 0;
     padding: 14px 20px;
     border-left: 1px solid var(--tl-border);
 
