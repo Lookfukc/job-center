@@ -20,6 +20,7 @@ const (
 	BlockSerial  = "serial"  // 排队：等上一次跑完再跑（默认）
 	BlockDiscard = "discard" // 丢弃：跳过这一次
 	BlockCover   = "cover"   // 覆盖：终止上一次，立刻跑这一次
+	BlockMerge   = "merge"   // 合并：最多留一次在等，已经有在等的就并进去、按最新的这一次算
 )
 
 // 路由策略：同一个应用有多个实例在线时，交给哪个实例跑。
@@ -27,6 +28,7 @@ const (
 	RouteFirst    = "first"    // 每次都发排在最前的一个（默认）
 	RouteRound    = "round"    // 轮流
 	RouteFailover = "failover" // 优先发最近成功过的；自那次成功之后失败过或结果不明的实例靠后
+	RouteShard    = "shard"    // 分片广播：每个在线实例跑一份，各带一个分片号，见 Shard
 )
 
 // Job 是写在代码里的一个任务：叫什么、什么时候跑、怎么跑。
@@ -69,14 +71,14 @@ func (j *Job) validate() error {
 		return fmt.Errorf("任务 %s 的超时（Timeout）要在 0 到 24 小时之间，现在是 %s", j.Name, j.Timeout)
 	}
 	switch j.BlockStrategy {
-	case "", BlockSerial, BlockDiscard, BlockCover:
+	case "", BlockSerial, BlockDiscard, BlockCover, BlockMerge:
 	default:
-		return fmt.Errorf("任务 %s 的阻塞策略 %q 不认识（可选 serial、discard、cover）", j.Name, j.BlockStrategy)
+		return fmt.Errorf("任务 %s 的阻塞策略 %q 不认识（可选 serial、discard、cover、merge）", j.Name, j.BlockStrategy)
 	}
 	switch j.RouteStrategy {
-	case "", RouteFirst, RouteRound, RouteFailover:
+	case "", RouteFirst, RouteRound, RouteFailover, RouteShard:
 	default:
-		return fmt.Errorf("任务 %s 的路由策略 %q 不认识（可选 first、round、failover）", j.Name, j.RouteStrategy)
+		return fmt.Errorf("任务 %s 的路由策略 %q 不认识（可选 first、round、failover、shard）", j.Name, j.RouteStrategy)
 	}
 	if j.RetryCount < 0 || j.RetryCount > 10 {
 		return fmt.Errorf("任务 %s 的重试次数（RetryCount）要在 0 到 10 之间，现在是 %d", j.Name, j.RetryCount)
@@ -158,6 +160,25 @@ func JobName(ctx context.Context) string {
 		return r.jobName
 	}
 	return ""
+}
+
+// Shard 返回这次执行是分片广播里的第几片：index 从 0 起，total 是这一次分成了几片。
+// 任务按这两个数把一批数据分开，每个实例处理自己那一份，例如：
+//
+//	index, total := jobcenter.Shard(ctx)
+//	for i, row := range rows {
+//		if i%total == index {
+//			process(ctx, row)
+//		}
+//	}
+//
+// 路由策略不是分片广播的执行返回 0, 0。total 是这一次触发时在线的实例数：实例上线、下线之后的
+// 下一次触发按当时的实例数重新分，所以每次执行都要重新取，不要存起来。某一片失败后的重试还是同一片。
+func Shard(ctx context.Context) (index, total int) {
+	if r := current(ctx); r != nil {
+		return r.shardIndex, r.shardTotal
+	}
+	return 0, 0
 }
 
 // Logger 返回把日志写进这次执行的日志器，页面上看执行详情时能看到。

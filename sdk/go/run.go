@@ -55,6 +55,9 @@ type runRequest struct {
 	TimeoutSec  int    `json:"timeoutSec"`
 	Attempt     int    `json:"attempt"`
 	TriggeredAt string `json:"triggeredAt"`
+	// 分片广播：这是第几片（从 0 起）、一共几片。不是分片广播的执行两项都是 0
+	ShardIndex int `json:"shardIndex"`
+	ShardTotal int `json:"shardTotal"`
 }
 
 type logLine struct {
@@ -86,11 +89,13 @@ type runStatus struct {
 
 // run 是执行器这一侧的一次执行：它的上下文、日志、结果。
 type run struct {
-	id      string
-	jobName string
-	param   string
-	attempt int
-	timeout time.Duration
+	id         string
+	jobName    string
+	param      string
+	attempt    int
+	timeout    time.Duration
+	shardIndex int
+	shardTotal int
 
 	startedAt time.Time
 	ctx       context.Context
@@ -115,13 +120,15 @@ type run struct {
 // newRun 建一次执行。min 是报给中心的最低日志级别（Config.LogLevel）。
 func newRun(base context.Context, req runRequest, min slog.Level) *run {
 	r := &run{
-		id:        req.RunID,
-		jobName:   req.JobName,
-		param:     req.Param,
-		attempt:   req.Attempt,
-		timeout:   time.Duration(max(req.TimeoutSec, 0)) * time.Second,
-		startedAt: time.Now(),
-		kick:      make(chan struct{}, 1),
+		id:         req.RunID,
+		jobName:    req.JobName,
+		param:      req.Param,
+		attempt:    req.Attempt,
+		timeout:    time.Duration(max(req.TimeoutSec, 0)) * time.Second,
+		shardIndex: req.ShardIndex,
+		shardTotal: req.ShardTotal,
+		startedAt:  time.Now(),
+		kick:       make(chan struct{}, 1),
 	}
 	r.ctx, r.cancel = context.WithCancel(context.WithValue(base, runKey{}, r))
 	r.logger = slog.New(&runLogHandler{r: r, min: min})

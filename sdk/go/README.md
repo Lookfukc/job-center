@@ -263,6 +263,7 @@ Cron: jobcenter.Monthly(1, 9, 30),          // 每月 1 号 9:30；写 31 号的
 | `BlockSerial` | `serial` | 排队，等上一次跑完再跑（默认） |
 | `BlockDiscard` | `discard` | 丢弃这一次 |
 | `BlockCover` | `cover` | 终止上一次，立刻跑这一次 |
+| `BlockMerge` | `merge` | 合并：最多留一次在等。已经有一次在等时，新的触发不另排一条，而是并进那一条，按最新的一次算（触发时间、参数、操作人都是最新那次触发的）。适合「跑一次就把所有积压的处理掉」的任务：连续触发三次，最后只多跑一次 |
 
 **路由策略**（同一个应用有多个实例在线时交给哪个）：
 
@@ -271,6 +272,10 @@ Cron: jobcenter.Monthly(1, 9, 30),          // 每月 1 号 9:30；写 31 号的
 | `RouteFirst` | `first` | 每次都发排在最前的一个（默认） |
 | `RouteRound` | `round` | 轮流 |
 | `RouteFailover` | `failover` | 优先发最近成功过的；自那次成功之后失败过或结果不明的实例靠后 |
+| `RouteShard` | `shard` | 分片广播：每次触发，上报了这个任务的在线实例每个跑一份，各带一个分片号（见 `Shard`）。适合把一大批数据分给几个实例一起处理 |
+
+分片广播的每一次执行在页面上是一条普通的执行记录，各自记日志和结果；其中一片失败只重试这一片，片号不变。
+实例上线、下线之后，下一次触发按当时的实例数重新分片。
 
 定时表达式写没写对由中心检查：写错了第一次心跳会被退回来，SDK 的日志里有原因，任务不会建档。
 
@@ -283,6 +288,42 @@ Cron: jobcenter.Monthly(1, 9, 30),          // 每月 1 号 9:30；写 31 号的
 | `jobcenter.Attempt(ctx)` | 第几次执行：0 是第一次，1、2… 是第几次重试 |
 | `jobcenter.RunID(ctx)` | 这次执行在中心的编号，页面上按它找到记录和日志 |
 | `jobcenter.JobName(ctx)` | 跑的是哪个任务 |
+| `jobcenter.Shard(ctx)` | 分片广播时是第几片：`index, total := jobcenter.Shard(ctx)`，index 从 0 起、total 是这次分成几片。不是分片广播的执行返回 `0, 0` |
+
+分片广播的任务按分片号把数据分开，每个实例只处理落在自己这一片上的：
+
+```go
+jobcenter.MustRegister(jobcenter.Job{
+	Name:          "rebuild-index",
+	Title:         "重建索引",
+	RouteStrategy: jobcenter.RouteShard,
+	Run: func(ctx context.Context) (string, error) {
+		index, total := jobcenter.Shard(ctx)
+		jobcenter.Logger(ctx).Info("处理自己这一片", "分片", fmt.Sprintf("%d/%d", index, total))
+
+		ids, err := allIDs(ctx)
+		if err != nil {
+			return "", err
+		}
+		n := 0
+		for i, id := range ids {
+			if i%total != index {
+				continue // 别的实例那一片
+			}
+			if err := ctx.Err(); err != nil {
+				return "", err // 被终止了
+			}
+			if err := rebuild(ctx, id); err != nil {
+				return "", fmt.Errorf("重建 %s: %w", id, err)
+			}
+			n++
+		}
+		return fmt.Sprintf("重建了 %d 条", n), nil
+	},
+})
+```
+
+只有一个实例在线时它分到唯一的一片（`0/1`），整批都是它的。
 
 把 ctx 传给下一层后，下一层用同一个 ctx 取到的还是同一个日志器和参数。在任务之外调用它们不报错：日志器是 `slog.Default()`，参数是空串。
 
