@@ -10,11 +10,12 @@ type Admin struct {
 	Username     string `gorm:"size:63;uniqueIndex;not null"` // 一律小写
 	PasswordHash string `gorm:"size:100;not null"`            // bcrypt
 	Role         string `gorm:"size:16;not null;default:''"`
-	Permissions  string `gorm:"type:text;not null;default:''"`
-	Apps         string `gorm:"type:text;not null;default:''"`
-	Enabled      bool   `gorm:"not null;default:true"`
-	Created      Time   `gorm:"type:bigint;not null"`
-	Updated      Time   `gorm:"type:bigint;not null"`
+	// 下面两栏存的是 JSON 数组。允许为空、不带默认值：MySQL 不允许 text 列有默认值，带上的话建表和补列都会失败；读出来空值就是空串
+	Permissions string `gorm:"type:text"`
+	Apps        string `gorm:"type:text"`
+	Enabled     bool   `gorm:"not null;default:true"`
+	Created     Time   `gorm:"type:bigint;not null"`
+	Updated     Time   `gorm:"type:bigint;not null"`
 }
 
 // TableName 是存账号的表。
