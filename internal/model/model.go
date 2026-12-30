@@ -1,16 +1,23 @@
 // Package model 定义 job-center 存进数据库的对象、任务设置的写法，以及各处的取值范围。
 package model
 
-// Admin 是能登录控制台的管理员。
+// Admin 是能登录控制台的账号。
+//
+// 角色是管理员的什么都能做；普通用户按勾了的功能（Permissions）和勾了的应用（Apps）来，两栏里存的是 JSON 数组。
+// Role 为空的是老版本升级上来的账号，按管理员算，启动时会给它补上。
 type Admin struct {
 	ID           uint64 `gorm:"primaryKey"`
 	Username     string `gorm:"size:63;uniqueIndex;not null"` // 一律小写
 	PasswordHash string `gorm:"size:100;not null"`            // bcrypt
+	Role         string `gorm:"size:16;not null;default:''"`
+	Permissions  string `gorm:"type:text;not null;default:''"`
+	Apps         string `gorm:"type:text;not null;default:''"`
+	Enabled      bool   `gorm:"not null;default:true"`
 	Created      Time   `gorm:"type:bigint;not null"`
 	Updated      Time   `gorm:"type:bigint;not null"`
 }
 
-// TableName 是存管理员的表。
+// TableName 是存账号的表。
 func (Admin) TableName() string { return "admins" }
 
 // 会话的种类：访问令牌用来调接口，刷新令牌只用来换一对新的令牌。

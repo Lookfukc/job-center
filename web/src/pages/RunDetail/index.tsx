@@ -3,6 +3,8 @@ import { Link, useParams } from "react-router-dom";
 import { Alert, App, Button, Segmented, Spin, Switch, Tooltip } from "antd";
 import { ArrowLeftOutlined, CopyOutlined, DownloadOutlined, FileUnknownOutlined, PauseCircleOutlined, ReloadOutlined } from "@ant-design/icons";
 import { runsApi } from "@/api";
+import { useCan } from "@/hooks/useCan";
+import { P } from "@/perms";
 import { errorMessage, saveFile } from "@/api/request";
 import { KillModal } from "@/components/KillModal";
 import { RunStatusTag, TRIGGER_LABEL, TriggerTag } from "@/components/StatusTag";
@@ -21,6 +23,7 @@ function logText(lines: LogLine[]): string {
 }
 
 export default function RunDetail() {
+  const { can } = useCan();
   const { runId = "" } = useParams();
   const idRef = useRef(runId);
   idRef.current = runId;
@@ -228,7 +231,7 @@ export default function RunDetail() {
           </p>
         </div>
         <div className="page-actions">
-          {active && (
+          {active && can(P.runsKill) && (
             <Button danger icon={<PauseCircleOutlined />} onClick={() => setKilling(true)}>
               终止
             </Button>
@@ -336,9 +339,11 @@ export default function RunDetail() {
                 <Button size="small" icon={<CopyOutlined />} disabled={lines.length === 0} onClick={() => copy(logText(lines), "日志")}>
                   复制
                 </Button>
-                <Button size="small" icon={<DownloadOutlined />} loading={downloading} onClick={download}>
-                  下载
-                </Button>
+                {can(P.runsDownloadLog) && (
+                  <Button size="small" icon={<DownloadOutlined />} loading={downloading} onClick={download}>
+                    下载
+                  </Button>
+                )}
               </div>
             </div>
             <div className="panel-body panel-body-flush">

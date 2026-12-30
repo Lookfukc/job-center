@@ -80,7 +80,8 @@ type View struct {
 // Filter 是页面上查任务的条件。零值表示不限。
 type Filter struct {
 	App      string
-	Keyword  string // 名称或标题里包含的字
+	Apps     []string // 只看这几个应用里的；nil 是不限
+	Keyword  string   // 名称或标题里包含的字
 	Enabled  *bool
 	Page     int // 从 1 数
 	PageSize int
@@ -113,6 +114,9 @@ func (s *Service) List(ctx context.Context, f Filter) ([]View, int64, error) {
 	q := s.db.WithContext(ctx).Model(&model.Job{})
 	if f.App != "" {
 		q = q.Where("app = ?", f.App)
+	}
+	if f.Apps != nil {
+		q = q.Where("app IN ?", f.Apps) // 空清单一条都查不到（IN (NULL)）
 	}
 	if f.Enabled != nil {
 		q = q.Where("enabled = ?", *f.Enabled)

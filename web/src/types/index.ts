@@ -223,3 +223,60 @@ export interface SystemInfo {
   dbDriver: string;
   leader: boolean;
 }
+
+/** 一个群机器人渠道：企业微信、飞书、钉钉 */
+export interface AlertBot {
+  enabled: boolean;
+  webhook: string;
+  /** 签名密钥。接口不回真值：secret 是空的，secretSet 说明库里有没有存 */
+  secret: string;
+  secretSet: boolean;
+}
+
+export interface AlertEmail {
+  enabled: boolean;
+  host: string;
+  port: number;
+  /** ssl：一连上就是 TLS（一般是 465）；starttls：连上之后再升级（一般是 587）；none：不加密 */
+  encryption: string;
+  user: string;
+  /** 密码或者授权码。接口不回真值：password 是空的，passwordSet 说明库里有没有存 */
+  password: string;
+  passwordSet: boolean;
+  /** 发件人地址，不写就是登录账号 */
+  from: string;
+  recipients: string[];
+}
+
+export interface AlertSettings {
+  /** 总开关 */
+  enabled: boolean;
+  /** 任务连续失败几次才通知：1 是第一次失败就通知，0 是任务失败不通知 */
+  failStreak: number;
+  /** 应用的执行器全部掉线时通知 */
+  executorOffline: boolean;
+  /** 同一件事通知过之后，多少分钟内不再重复通知 */
+  silenceMinutes: number;
+  wecom: AlertBot;
+  feishu: AlertBot;
+  dingtalk: AlertBot;
+  email: AlertEmail;
+  /** 最近一次保存的时刻 */
+  updatedAt?: string | null;
+}
+
+export interface AlertEvent {
+  id: number;
+  /** fail：任务失败；recover：任务恢复；offline：执行器全部离线；online：执行器恢复在线 */
+  kind: string;
+  title: string;
+  /** 正文，几行文字 */
+  text: string;
+  /** pending：待发送；sent：已发送；failed：发送失败 */
+  status: string;
+  /** 最近一次发送失败的原因 */
+  error: string;
+  attempts: number;
+  created: string | null;
+  sent: string | null;
+}

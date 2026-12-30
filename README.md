@@ -14,6 +14,7 @@
 - **实例多、任务多也够用**：应用有多个实例时，任务可以轮流发、优先发给上次成功的那个，也可以一次让每个实例各跑一片（分片广播）。上一次还没跑完又到点了，可以排队、丢弃、覆盖，或者只留最后一次（合并）。中心自己也能跑多份。
 - **一个可执行文件**：控制台、管理接口、执行器接口在同一个端口。部署时必须给的只有执行器接入令牌，其余都有默认值。数据可以放 SQLite、MySQL 或 PostgreSQL，换一种只要改一行。
 - **中心不依赖任何中间件**：没有 MQ、没有 etcd，数据库之外什么都不用装。
+- **自带告警和指标**：任务连续失败、执行器全部掉线，发到企业微信、飞书、钉钉或者邮箱；`/metrics` 给出执行、排队、耗时、告警的数字，接进 Prometheus 就能画图和报警。
 
 ```
         ┌────────────┐  心跳（任务清单、应用设置）  ┌──────────────────┐
@@ -30,6 +31,8 @@
 - [配置](#配置)
 - [接入业务程序](#接入业务程序)
 - [时区](#时区)
+- [告警](#告警)
+- [指标](#指标)
 - [控制台](#控制台)
 - [本地测试](#本地测试)
 - [反向代理](#反向代理)
@@ -78,7 +81,7 @@
 ### 用 docker run
 
 ```sh
-docker pull ghcr.io/lookfukc/job-center:0.5.0
+docker pull ghcr.io/lookfukc/job-center:0.6.0
 
 docker run -d \
   --name job-center \
@@ -86,7 +89,7 @@ docker run -d \
   -p 8080:8080 \
   -e JOB_CENTER_EXECUTOR_TOKEN='<至少 16 位的令牌>' \
   -v job-center-data:/data \
-  ghcr.io/lookfukc/job-center:0.5.0
+  ghcr.io/lookfukc/job-center:0.6.0
 ```
 
 `-e` 那一行是必须给的。数据库不用给：默认是 SQLite，文件在数据卷里，不用另外装数据库。想用 MySQL 或 PostgreSQL，多加一行 `-e JOB_CENTER_DATABASE`，值写成对应的地址（要先建库，地址里的主机怎么写见[数据库](#数据库)）。下面两种各写一行，按用的那个写：
@@ -105,7 +108,7 @@ docker run -d \
 ```yaml
 services:
   job-center:
-    image: ghcr.io/lookfukc/job-center:0.5.0
+    image: ghcr.io/lookfukc/job-center:0.6.0
     container_name: job-center
     restart: unless-stopped
     ports:
@@ -190,7 +193,7 @@ docker volume rm job-center-data        # 连数据一起删，所有记录清�
 到 [Releases](https://github.com/Lookfukc/job-center/releases) 下载对应平台的压缩包，解开后只有一个可执行文件，里面已经带着控制台页面：
 
 ```sh
-tar xzf job-center_0.5.0_linux_amd64.tar.gz
+tar xzf job-center_0.6.0_linux_amd64.tar.gz
 JOB_CENTER_EXECUTOR_TOKEN='<至少 16 位的令牌>' ./job-center
 ```
 
@@ -212,8 +215,8 @@ JOB_CENTER_EXECUTOR_TOKEN='<至少 16 位的令牌>' ./job-center
 `ghcr.io` 访问不了时，在能访问的机器上拉取后搬过来：
 
 ```sh
-docker pull ghcr.io/lookfukc/job-center:0.5.0
-docker save ghcr.io/lookfukc/job-center:0.5.0 | gzip > job-center.tar.gz
+docker pull ghcr.io/lookfukc/job-center:0.6.0
+docker save ghcr.io/lookfukc/job-center:0.6.0 | gzip > job-center.tar.gz
 # 拷到服务器上之后
 docker load < job-center.tar.gz
 ```
@@ -369,7 +372,7 @@ Windows、macOS 上的 Docker Desktop 自带 `host.docker.internal` 这个名字
 ```yaml
 services:
   job-center:
-    image: ghcr.io/lookfukc/job-center:0.5.0
+    image: ghcr.io/lookfukc/job-center:0.6.0
     environment:
       JOB_CENTER_EXECUTOR_TOKEN: "<至少 16 位的令牌>"
       JOB_CENTER_DATABASE: "mysql://job_center:密码@mysql:3306/job_center?charset=utf8mb4"
@@ -603,9 +606,120 @@ go run ./sdk/go/example
 
 页面上的时间（执行记录的触发时刻、日志的时间这些）按浏览器自己的时区显示。下载的日志文件和导出的包里，时间按这个应用的时区写。
 
+## 告警
+
+任务出事了发到群里，或者发到邮箱：企业微信、飞书、钉钉的群机器人，还有邮件。
+设置在控制台的「告警设置」页里，存在中心的数据库里，整个中心一份，不用改配置、不用重启，保存之后立刻生效。
+
+会通知这几件事：
+
+| 什么时候通知 | 说明 |
+| --- | --- |
+| 任务连续失败 | 连续失败到设定的次数才通知，默认第一次失败就通知。任务设了重试时，还会重试的那一次不算，重试也失败了才算一次；结果一直没报回来的（失联）也按失败算 |
+| 任务恢复 | 通知过失败的任务之后跑成功了，再通知一声「恢复了」 |
+| 执行器全部离线 | 一个应用的执行器一个都不在线时通知，恢复在线时再通知一声。可以关掉 |
+
+同一件事通知过之后，默认 30 分钟里不重复；过了这段时间还在失败，会再通知一次。一个钟头里最多记 50 条，「告警记录」页里留着 30 天。
+
+### 群机器人
+
+在群里加一个机器人，把它的 Webhook 地址填到对应的渠道里：
+
+| 渠道 | 地址长什么样 | 在哪里拿 |
+| --- | --- | --- |
+| 企业微信 | `https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=…` | 群聊的设置里 → 群机器人 → 添加 |
+| 飞书 | `https://open.feishu.cn/open-apis/bot/v2/hook/…` | 群设置 → 群机器人 → 添加机器人 |
+| 钉钉 | `https://oapi.dingtalk.com/robot/send?access_token=…` | 群设置 → 智能群助手 → 添加机器人 |
+
+飞书、钉钉的机器人可以开「签名校验」：开了就把密钥填到「签名密钥」里，中心发消息时会带上时间戳和签名。
+
+### 邮件
+
+只要填三样：发信邮箱、密码（授权码）、收件人。常见邮箱的 SMTP 服务器、端口、加密方式按发信邮箱自动填好；
+自己公司搭的邮箱，点「高级设置」把服务器和端口填上。
+
+QQ 邮箱、163 邮箱这些要先在邮箱的设置里打开 SMTP 服务，拿到的是授权码（不是登录密码），填到「密码（授权码）」里；
+企业邮箱一般直接用登录密码。自己填端口时注意：SSL 用 465，其余用 587。
+
+| 邮箱 | SMTP 服务器 | 端口 | 加密方式 |
+| --- | --- | --- | --- |
+| QQ 邮箱 | `smtp.qq.com` | 465 | SSL |
+| 腾讯企业邮 | `smtp.exmail.qq.com` | 465 | SSL |
+| 163 邮箱 | `smtp.163.com` | 465 | SSL |
+| 126 邮箱 | `smtp.126.com` | 465 | SSL |
+| 阿里云邮箱 | `smtp.aliyun.com` | 465 | SSL |
+| 阿里企业邮 | `smtp.qiye.aliyun.com` | 465 | SSL |
+| Gmail | `smtp.gmail.com` | 587 | STARTTLS |
+
+每个渠道的卡片上都有「发送测试」：按页面上填的值发一条，不用先保存。
+密钥和密码保存之后页面上不再显示，留空就是不改。
+
+发送失败的告警（机器人被删了、密码错了）按 10 秒、30 秒、1 分钟、5 分钟各重试一次，都失败就记在「告警记录」里，状态是「发送失败」，鼠标放上去能看到原因。
+
+## 指标
+
+中心在 `/metrics` 上给出 Prometheus 格式的指标，接进 Prometheus 就能画图和报警。这个地址**不用登录**，和页面、接口在同一个端口上。
+
+**要准备什么**：一个 Prometheus。在它的配置里加一段抓取：
+
+```yaml
+scrape_configs:
+  - job_name: job-center
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["10.0.0.5:8080"] # 中心的地址和端口
+```
+
+改完重启 Prometheus，打开它的 Status → Targets，`job-center` 是 UP 就是接上了。
+跑了几份中心的话，每一份都写进 `targets` 里：执行次数、告警数这些是每个进程各数各的，Prometheus 加起来才是全部；任务数、排队数这些直接查库，哪一份看到的都一样。
+
+**Grafana**：仓库里带了一份现成的面板 [`docs/grafana-dashboard.json`](docs/grafana-dashboard.json)。在 Grafana 里 Dashboards → New → Import，把这个文件拖进去，数据源选 Prometheus。上面有：每分钟执行次数、成功率、此刻没跑完的执行、执行耗时（P50 / P95 / P99）、任务数、执行器、告警、调度主实例、请求、进程内存。
+
+### 给了哪些
+
+| 指标 | 说明 |
+| --- | --- |
+| `job_center_runs_total{app, status, trigger}` | 结束的执行次数，按应用、状态、触发方式分 |
+| `job_center_run_duration_seconds` | 一次执行用了多久的分布，按应用。分位数用 `histogram_quantile` 算 |
+| `job_center_runs_active{app, status}` | 此刻还没跑完的执行：排队中、执行中 |
+| `job_center_runs_overdue{app}` | 登记了超过一分钟还没发出去的执行数。一直不是 0，说明执行器接不过来了 |
+| `job_center_jobs{app, state}` | 任务数：启用（enabled）、停用（disabled）、代码里已经没有了（missing） |
+| `job_center_executors{app, state}` | 执行器实例数：在线（live）、离线（offline） |
+| `job_center_alerts_total{kind, status}` | 记下来的告警数，按类型和状态。一条告警记下来时数一次 `pending`，每发完一次再数一次最后的状态 |
+| `job_center_alerts_pending`、`job_center_alerts_failed_last_day` | 待发送的告警数；最近 24 小时发送失败的告警数 |
+| `job_center_scheduler_leader` | 这个实例是不是调度主实例（1 是）。几份中心加起来应该正好是 1 |
+| `job_center_scheduler_last_tick_seconds` | 主实例最近一拍离现在多久。一直涨说明调度卡住了 |
+| `job_center_http_requests_total{route, status}` | 处理过的请求数，按路由和状态码类别（2xx、4xx、5xx） |
+| `job_center_http_request_duration_seconds` | 请求耗时的分布，按路由 |
+| `job_center_db_up`、`job_center_db_connections` | 取指标时能不能查到库；连着数据库的连接数 |
+| `job_center_build_info`、`job_center_uptime_seconds` | 版本和 Go 版本；启动了多久 |
+| `go_goroutines`、`go_memstats_*`、`go_gc_runs_total` | Go 运行时自己的数字 |
+
+指标里只带应用名，不带任务名：任务有成千上万个，带进去指标的数量就跟着任务数走了。要按任务看成功率、耗时，用控制台的「报表」页。
+
+**两条常用的报警规则**（写在 Prometheus 的规则文件里）：
+
+```yaml
+groups:
+  - name: job-center
+    rules:
+      - alert: JobCenterSchedulerStuck
+        expr: max(job_center_scheduler_last_tick_seconds) > 30
+        for: 1m
+        annotations:
+          summary: 调度中心已经 30 秒没有动了
+      - alert: JobCenterNoLeader
+        expr: sum(job_center_scheduler_leader) != 1
+        for: 1m
+        annotations:
+          summary: 调度中心没有主实例在调度
+```
+
+不想把指标对外公开，在反向代理上把 `/metrics` 挡掉，或者只让 Prometheus 那台机器访问（见「反向代理」）。
+
 ## 控制台
 
-浏览器打开中心的地址，用管理员账号登录（默认 `admin` / `admin`）。
+浏览器打开中心的地址，登录后进控制台。部署后第一次启动建的那个账号是管理员（默认 `admin` / `admin`），账号和权限见下面的「账号和权限」。
 
 | 页面 | 能做什么 |
 | --- | --- |
@@ -614,7 +728,45 @@ go run ./sdk/go/example
 | 执行记录 | 按应用、任务、状态、触发方式、时间范围筛选。按筛选条件导出日志：选一个日期范围，打成 zip 下载（每次执行一个文本文件，外带一份清单） |
 | 执行详情 | 实时日志（按级别过滤、复制），下载这一次执行的全部日志，错误和结果，这次执行的详细信息（实例、参数、触发人这些） |
 | 执行器 | 应用清单（带每个应用的时区、自动建档、记录保留天数）、实例、上报的任务。没建档的任务可以直接创建；离线的实例可以移除，也可以一键清理 |
-| 报表 | 今天、近 7 天或者自选的时间范围内：执行次数、成功、失败、已终止、成功率、平均耗时，按小时或者按天的分布，每个任务跑了几次、成功率、耗时。点数字、点任务进去看对应的执行记录。「下载」把报表存成图片，「导出数据」存成 Excel（汇总、趋势、按任务三张表） |
+| 告警记录 | 每一条通知：时间、类型（任务失败、任务恢复、执行器离线、恢复在线）、内容、状态（待发送、已发送、发送失败）。发送失败的，鼠标放上去能看到原因。按类型、状态、时间范围（今天、近 7 天、近 30 天，或者自选）筛选 |
+| 告警设置 | 什么时候通知（连续失败几次、执行器全部离线、静默时间）、发到哪里（企业微信、飞书、钉钉、邮件，每个都能发一条试试） |
+| 报表 | 今天、近 7 天或者自选的时间范围内：执行次数、成功、失败、已终止、成功率、平均耗时，按小时或者按天的分布，每个任务跑了几次、成功率、耗时。点数字、点任务进去看对应的执行记录。分布图右上角的「下载」把这张图存成图片，「导出数据」把整份报表存成 Excel（汇总、趋势、按任务三张表） |
+| 用户管理 | 新建、修改、停用、删除登录账号，重置密码。只有管理员能进，在左侧菜单「报表」的下面 |
+| 操作记录 | 谁在控制台上做了什么，带着来源地址。按用户、按操作或者对象里的字、按时间范围查 |
+
+### 账号和权限
+
+角色有两种：**管理员**、**普通用户**。
+
+- 部署后第一次启动建的那个账号（配置里的 `JOB_CENTER_ADMIN_USER`，默认 `admin`）是管理员，用户名叫什么都是。已经部署过再升级的，库里原来的管理员自动是管理员，不用做任何事。
+- 管理员什么都能做，能看全部应用，还能管用户。
+- 普通用户配三样：菜单权限、应用权限、启停。
+
+**菜单权限**按页面勾，能勾到按钮：
+
+| 页面 | 除了查看，还能单独勾的操作 |
+| --- | --- |
+| 概览、告警记录、操作记录 | 只有查看 |
+| 任务 | 新建、修改、启用和停用、手动执行、删除 |
+| 执行记录 | 终止、下载日志、导出 |
+| 执行器 | 移除离线的实例 |
+| 报表 | 下载图片、导出数据 |
+| 告警设置 | 修改、发送测试 |
+
+勾了某个操作，这个页面的「查看」会一起勾上。没勾查看的页面不进菜单，直接敲地址进去看到的是「没有权限」；页面上没权限的按钮不显示。直接调接口也一样，见接口文档的「管理接口」。
+
+**应用权限**：普通用户只能看到勾给它的应用。任务、执行记录、报表、导出都按它来，页面上的应用下拉框里也只有这几个。不勾就什么应用都看不到。
+
+另外几条：
+
+- 新建的普通用户默认勾了每个页面的查看、任务和执行记录下的全部操作、报表的下载图片和导出数据；应用要自己勾。
+- 停用一个账号、重置它的密码之后，它所有的登录马上失效。改菜单权限和应用权限马上生效，对方不用重新登录。
+- 最后一个启用的管理员不能停用、不能删除，也不能改成普通用户。当前登录的账号不能停用、删除自己。
+- 用户名不区分大小写；密码只要求不为空、不含空白字符。
+
+### 操作记录
+
+保留 90 天。记下的操作：登录、修改自己的密码；任务上的新建、修改、启停、手动执行、恢复代码里的设置、删除；终止执行、下载日志、导出日志；移除和清理执行器实例；保存告警设置、发测试消息；用户的新建、修改、重置密码、删除。登录失败不记。
 
 ## 本地测试
 
@@ -648,15 +800,21 @@ location / {
 job-center/
 ├── main.go                 启动入口
 ├── internal/
+│   ├── alert/              告警：什么时候通知、发到哪个渠道
 │   ├── api/                HTTP 接口（控制台用的管理接口、执行器用的接入接口）
+│   ├── apperr/             接口回给调用方的错误
 │   ├── apps/               应用的设置（随心跳报上来的）
-│   ├── auth/               管理员账号和登录令牌
+│   ├── audit/              操作记录
+│   ├── auth/               登录账号、权限、登录令牌
 │   ├── config/             配置
 │   ├── console/            控制台页面的嵌入
 │   ├── executor/           中心调执行器的客户端
 │   ├── jobs/               任务：登记、心跳、路由
+│   ├── logging/            日志
+│   ├── metrics/            给 Prometheus 抓的指标
 │   ├── model/              数据库表
-│   ├── runs/               执行：下发、结果、日志
+│   ├── respond/            接口应答的格式
+│   ├── runs/               执行：下发、结果、日志、统计
 │   ├── schedule/           定时表达式
 │   ├── scheduler/          调度循环（只有主实例在跑）
 │   └── store/              数据库连接和建表
@@ -664,7 +822,8 @@ job-center/
 ├── sdk/go/                 Go SDK
 ├── sdk/java/               Java Starter
 ├── deploy/local-test/      本地测试用的 compose 和配置
-├── docs/protocol.md        执行器接入协议
+├── docs/protocol.md        执行器接入协议、管理接口
+├── docs/grafana-dashboard.json   现成的 Grafana 面板
 ├── Dockerfile
 ├── docker-compose.yml      部署用的
 └── config.example.yaml     配置文件的样例

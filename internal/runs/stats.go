@@ -48,20 +48,24 @@ type Stats struct {
 	Jobs     []JobStats       `json:"jobs"`  // 每个任务一行，次数多的在前
 }
 
-// Count 数出 from（含）到 to（不含）之间触发的执行有多少次。
-func (s *Service) Count(ctx context.Context, from, to time.Time) (int64, error) {
+// Count 数出 from（含）到 to（不含）之间触发的执行有多少次。apps 不是 nil 时只数这几个应用里的。
+func (s *Service) Count(ctx context.Context, from, to time.Time, apps []string) (int64, error) {
 	var n int64
-	err := s.db.WithContext(ctx).Model(&model.JobRun{}).
-		Where("triggered >= ? AND triggered < ?", model.FromTime(from), model.FromTime(to)).
-		Count(&n).Error
+	q := s.db.WithContext(ctx).Model(&model.JobRun{}).
+		Where("triggered >= ? AND triggered < ?", model.FromTime(from), model.FromTime(to))
+	if apps != nil {
+		q = q.Where("app IN ?", apps)
+	}
+	err := q.Count(&n).Error
 	return n, err
 }
 
 // Stats 统计 from（含）到 to（不含）之间触发的执行：总共多少次、各种状态多少次、每个小时多少次、每个任务多少次。
+// apps 不是 nil 时只统计这几个应用里的。
 //
 // offset 是看报表的人所在时区相对 UTC 的偏移，小时按它归：偏移是东八区时，当地的 9 点到 10 点算一个小时。
 // 记录是一条一条读出来在内存里累加的：三种数据库算时间的函数各不相同，这样写不用分方言。
-func (s *Service) Stats(ctx context.Context, from, to time.Time, offset time.Duration) (*Stats, error) {
+func (s *Service) Stats(ctx context.Context, from, to time.Time, offset time.Duration, apps []string) (*Stats, error) {
 	// 读的时候只取要用的这几列。id 得带上：分批读靠它记住读到哪儿了
 	type row struct {
 		ID        string
@@ -85,57 +89,60 @@ func (s *Service) Stats(ctx context.Context, from, to time.Time, offset time.Dur
 	var sum int64
 
 	var rows []row
-	err := s.db.WithContext(ctx).Model(&model.JobRun{}).
+	query := s.db.WithContext(ctx).Model(&model.JobRun{}).
 		Select("id", "triggered", "status", "job_id", "app", "job_name", "started", "finished").
-		Where("triggered >= ? AND triggered < ?", model.FromTime(from), model.FromTime(to)).
-		FindInBatches(&rows, statsBatch, func(_ *gorm.DB, _ int) error {
-			for i := range rows {
-				r := &rows[i]
-				st.Total++
-				st.ByStatus[r.Status]++
+		Where("triggered >= ? AND triggered < ?", model.FromTime(from), model.FromTime(to))
+	if apps != nil {
+		query = query.Where("app IN ?", apps)
+	}
+	err := query.FindInBatches(&rows, statsBatch, func(_ *gorm.DB, _ int) error {
+		for i := range rows {
+			r := &rows[i]
+			st.Total++
+			st.ByStatus[r.Status]++
 
-				h := (r.Triggered.Millis() + offsetMs) / 3_600_000
-				bucket := hours[h]
-				if bucket == nil {
-					bucket = map[string]int64{}
-					hours[h] = bucket
-				}
-				bucket[r.Status]++
+			h := (r.Triggered.Millis() + offsetMs) / 3_600_000
+			bucket := hours[h]
+			if bucket == nil {
+				bucket = map[string]int64{}
+				hours[h] = bucket
+			}
+			bucket[r.Status]++
 
-				j := jobs[r.JobID]
-				if j == nil {
-					j = &job{st: JobStats{JobID: r.JobID, App: r.App, Name: r.JobName}}
-					jobs[r.JobID] = j
-				}
-				j.st.Total++
-				switch r.Status {
-				case model.RunSuccess:
-					j.st.Success++
-				case model.RunFailed:
-					j.st.Failed++
-				case model.RunQueued, model.RunRunning:
-					j.st.Running++
-				}
+			j := jobs[r.JobID]
+			if j == nil {
+				j = &job{st: JobStats{JobID: r.JobID, App: r.App, Name: r.JobName}}
+				jobs[r.JobID] = j
+			}
+			j.st.Total++
+			switch r.Status {
+			case model.RunSuccess:
+				j.st.Success++
+			case model.RunFailed:
+				j.st.Failed++
+			case model.RunQueued, model.RunRunning:
+				j.st.Running++
+			}
 
-				if !r.Started.IsZero() && !r.Finished.IsZero() {
-					ms := r.Finished.Sub(r.Started).Milliseconds()
-					if ms < 0 {
-						ms = 0
-					}
-					sum += ms
-					st.Timed++
-					if ms > st.MaxMs {
-						st.MaxMs = ms
-					}
-					j.sum += ms
-					j.n++
-					if ms > j.st.MaxMs {
-						j.st.MaxMs = ms
-					}
+			if !r.Started.IsZero() && !r.Finished.IsZero() {
+				ms := r.Finished.Sub(r.Started).Milliseconds()
+				if ms < 0 {
+					ms = 0
+				}
+				sum += ms
+				st.Timed++
+				if ms > st.MaxMs {
+					st.MaxMs = ms
+				}
+				j.sum += ms
+				j.n++
+				if ms > j.st.MaxMs {
+					j.st.MaxMs = ms
 				}
 			}
-			return nil
-		}).Error
+		}
+		return nil
+	}).Error
 	if err != nil {
 		return nil, err
 	}

@@ -46,16 +46,21 @@ function cssVariables(node: HTMLElement): Map<string, string> {
   return vars;
 }
 
-/** 把页面上的一块内容存成图片（PNG，两倍清晰度）。页面上的分页器不画进去。 */
+/** 把页面上的一块内容存成图片（PNG，两倍清晰度）。页面上的分页器、图表的提示框、标了 capture-skip 的按钮不画进去。 */
 export async function exportNodeImage(node: HTMLElement, fileName: string): Promise<void> {
   const { toBlob } = await import("html-to-image");
+  // 鼠标正停在图上时提示框是开着的：先让图表收起提示，再等它收完
+  node.querySelectorAll("canvas").forEach((c) => c.dispatchEvent(new PointerEvent("pointerout", { relatedTarget: null })));
+  await new Promise((resolve) => setTimeout(resolve, 200));
   const vars = cssVariables(node);
   const blob = await toBlob(node, {
     backgroundColor: pageBackground(node),
     pixelRatio: 2,
     skipFonts: true,
     // 文字节点这类没有 classList 的原样保留
-    filter: (el) => !el.classList?.contains("ant-pagination"),
+    filter: (el) => !(el.classList?.contains("ant-pagination") || el.classList?.contains("chart-tooltip") || el.classList?.contains("capture-skip")),
+    // 图片是方的，卡片自己的圆角和投影不带进去
+    style: { borderRadius: "0", boxShadow: "none" },
     onClone: ({ root }) => {
       if (root instanceof HTMLElement) vars.forEach((value, name) => root.style.setProperty(name, value));
     },

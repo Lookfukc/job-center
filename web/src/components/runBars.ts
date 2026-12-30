@@ -32,6 +32,7 @@ export function barChart(labels: string[], counts: number[][], head: (label: str
     grid: { left: 8, right: 12, top: 36, bottom: 4, containLabel: true },
     legend: { top: 0, right: 0, icon: "circle", itemWidth: 8, itemHeight: 8, itemGap: 16, textStyle: { color: t.sub, fontSize: 12 } },
     tooltip: {
+      className: "chart-tooltip",
       trigger: "axis",
       axisPointer: { type: "shadow", shadowStyle: { color: t.sub, opacity: 0.08 } },
       backgroundColor: t.card,

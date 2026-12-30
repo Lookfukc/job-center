@@ -54,6 +54,9 @@ type Service struct {
 	log    *slog.Logger
 	client *executor.Client
 	now    func() time.Time
+
+	// OnFinished 在一次执行刚结束、库也改完之后被调用；retried 说明这次失败了、还会重试。用来做告警这类事后的事。没设就不调用。
+	OnFinished func(run *model.JobRun, retried bool)
 }
 
 // New 建管执行记录的服务。client 用来下发执行、通知终止；没有（测试）时下发会直接失败。
@@ -114,6 +117,8 @@ func (s *Service) finish(ctx context.Context, run *model.JobRun, status, result,
 		finished = now
 	}
 	late := false
+	applied, retried := false, false // applied：这一行是这次改掉的；retried：这次失败之后还会重试
+	var retryErr error
 	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var cur model.JobRun
 		err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Select("status").Where("id = ?", run.ID).First(&cur).Error
@@ -125,8 +130,9 @@ func (s *Service) finish(ctx context.Context, run *model.JobRun, status, result,
 		}
 		switch cur.Status {
 		case model.RunQueued, model.RunRunning:
+			applied = true
 		case model.RunLost:
-			late = true
+			late, applied = true, true
 		default:
 			return nil // 已经结束了：谁先到算谁
 		}
@@ -140,7 +146,8 @@ func (s *Service) finish(ctx context.Context, run *model.JobRun, status, result,
 		if status != model.RunFailed || late {
 			return nil
 		}
-		return s.scheduleRetry(tx, run, now)
+		retried, retryErr = s.scheduleRetry(tx, run, now)
+		return retryErr
 	})
 	if err != nil {
 		return nil, err
@@ -148,21 +155,29 @@ func (s *Service) finish(ctx context.Context, run *model.JobRun, status, result,
 	if late && (status == model.RunSuccess || status == model.RunFailed) {
 		s.log.Info("结果不明的那一次执行迟到的结果到了", "runId", run.ID, "status", status)
 	}
-	return s.Get(ctx, run.ID)
+	fresh, err := s.Get(ctx, run.ID)
+	if err != nil {
+		return nil, err
+	}
+	// 别处已经结束了的那一次不算：它结束的时候那边已经通知过
+	if s.OnFinished != nil && applied {
+		s.OnFinished(fresh, retried)
+	}
+	return fresh, nil
 }
 
-// scheduleRetry 按任务现在的重试设置，给失败的执行登记下一次重试。任务删了、停用了、代码里没了，或者次数用完了就不重试。
-func (s *Service) scheduleRetry(tx *gorm.DB, run *model.JobRun, now model.Time) error {
+// scheduleRetry 按任务现在的重试设置，给失败的执行登记下一次重试，返回有没有登记。任务删了、停用了、代码里没了，或者次数用完了就不重试。
+func (s *Service) scheduleRetry(tx *gorm.DB, run *model.JobRun, now model.Time) (bool, error) {
 	var job model.Job
 	err := tx.Select("enabled", "missing", "retry_count", "retry_interval_sec").Where("id = ?", run.JobID).First(&job).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return nil
+		return false, nil
 	}
 	if err != nil {
-		return err
+		return false, err
 	}
 	if !job.Enabled || job.Missing || job.RetryCount <= run.Attempt {
-		return nil
+		return false, nil
 	}
 	retry := &model.JobRun{
 		ID: jobs.NewRunID(), JobID: run.JobID, App: run.App, JobName: run.JobName, Trigger: model.TriggerRetry,
@@ -171,10 +186,10 @@ func (s *Service) scheduleRetry(tx *gorm.DB, run *model.JobRun, now model.Time) 
 		ShardIndex: run.ShardIndex, ShardTotal: run.ShardTotal, // 分片广播的那一片重试，分片号不变
 	}
 	if err := tx.Create(retry).Error; err != nil {
-		return err
+		return false, err
 	}
 	s.log.Info("登记了重试", "app", run.App, "name", run.JobName, "runId", retry.ID, "attempt", retry.Attempt, "retryOf", run.ID)
-	return nil
+	return true, nil
 }
 
 // AppendLogs 给一次执行追加日志，返回收下的行数和有没有因为超过上限丢掉的行。
@@ -271,6 +286,7 @@ func (s *Service) killRemote(run *model.JobRun, reason string) {
 type Filter struct {
 	JobID    uint64
 	App      string
+	Apps     []string // 只看这几个应用里的；nil 是不限
 	JobName  string
 	Status   string
 	Trigger  string
@@ -299,6 +315,9 @@ func filtered(q *gorm.DB, f Filter) *gorm.DB {
 	}
 	if f.App != "" {
 		q = q.Where("app = ?", f.App)
+	}
+	if f.Apps != nil {
+		q = q.Where("app IN ?", f.Apps) // 空清单一条都查不到（IN (NULL)）
 	}
 	if f.JobName != "" {
 		q = q.Where("job_name = ?", f.JobName)

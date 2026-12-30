@@ -7,7 +7,9 @@ import { errorMessage } from "@/api/request";
 import { Chip, RunStatusTag } from "@/components/StatusTag";
 import { useClock } from "@/hooks/useClock";
 import { useFetch } from "@/hooks/useFetch";
+import { useCan } from "@/hooks/useCan";
 import { fmtAgo, fmtTimeout, fmtUntil } from "@/utils/format";
+import { P } from "@/perms";
 import { BLOCK_STRATEGIES, ROUTE_STRATEGIES, type JobView } from "@/types";
 import { CreateJobModal, JobDrawer, RunJobModal } from "./forms";
 
@@ -20,6 +22,7 @@ export default function Jobs() {
   const navigate = useNavigate();
   const [params, setParams] = useSearchParams();
   const { message, modal } = App.useApp();
+  const { can } = useCan();
   useClock(10_000);
 
   const app = params.get("app") ?? "";
@@ -198,7 +201,12 @@ export default function Jobs() {
       dataIndex: "enabled",
       width: 60,
       align: "center",
-      render: (_, job) => <Switch size="small" checked={job.enabled} loading={toggling === job.id} onChange={(v) => toggle(job, v)} />,
+      render: (_, job) =>
+        can(P.jobsEnable) ? (
+          <Switch size="small" checked={job.enabled} loading={toggling === job.id} onChange={(v) => toggle(job, v)} />
+        ) : (
+          <span className="cell-note">{job.enabled ? "已启用" : "已停用"}</span>
+        ),
     },
     {
       title: "操作",
@@ -207,22 +215,25 @@ export default function Jobs() {
       fixed: "right",
       render: (_, job) => (
         <div className="actions" onClick={(e) => e.stopPropagation()}>
-          <Tooltip title={runDisabled(job) || undefined}>
-            <Button type="link" size="small" className="pad-none" disabled={!!runDisabled(job)} onClick={() => setRunning(job)}>
-              执行
+          {can(P.jobsRun) && (
+            <Tooltip title={runDisabled(job) || undefined}>
+              <Button type="link" size="small" className="pad-none" disabled={!!runDisabled(job)} onClick={() => setRunning(job)}>
+                执行
+              </Button>
+            </Tooltip>
+          )}
+          {can(P.jobsUpdate) && (
+            <Button type="link" size="small" className="pad-none" onClick={() => setEditing(job)}>
+              编辑
             </Button>
-          </Tooltip>
-          <Button type="link" size="small" className="pad-none" onClick={() => setEditing(job)}>
-            编辑
-          </Button>
+          )}
           <Dropdown
             trigger={["click"]}
             menu={{
               items: [
                 { key: "runs", label: "执行记录" },
-                { key: "revert", label: "恢复代码里的设置", disabled: !job.fromCode || job.changed.length === 0 },
-                { type: "divider" },
-                { key: "delete", label: "删除", danger: true },
+                ...(can(P.jobsUpdate) ? [{ key: "revert", label: "恢复代码里的设置", disabled: !job.fromCode || job.changed.length === 0 }] : []),
+                ...(can(P.jobsDelete) ? [{ type: "divider" as const }, { key: "delete", label: "删除", danger: true }] : []),
               ],
               onClick: ({ key, domEvent }) => {
                 domEvent.stopPropagation();
@@ -251,9 +262,11 @@ export default function Jobs() {
         </div>
         <div className="page-actions">
           <Button icon={<ReloadOutlined />} onClick={() => list.refresh()} />
-          <Button type="primary" icon={<PlusOutlined />} onClick={() => update({ create: "1", app: app || null })}>
-            新建任务
-          </Button>
+          {can(P.jobsCreate) && (
+            <Button type="primary" icon={<PlusOutlined />} onClick={() => update({ create: "1", app: app || null })}>
+              新建任务
+            </Button>
+          )}
         </div>
       </div>
 
@@ -312,7 +325,6 @@ export default function Jobs() {
             pageSizeOptions: [10, 20, 50],
             onChange: (p, ps) => update({ page: p === 1 ? null : p, pageSize: ps === 10 ? null : ps }),
           }}
-          onRow={(job) => ({ className: "row-link", onClick: () => navigate(`/runs?jobId=${job.id}`) })}
           locale={{
             emptyText: <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={app || keyword ? "没有符合条件的任务" : "还没有任务"} />,
           }}

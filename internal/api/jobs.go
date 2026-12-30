@@ -1,6 +1,8 @@
 package api
 
 import (
+	"context"
+	"fmt"
 	"strconv"
 	"strings"
 
@@ -22,14 +24,14 @@ type listResponse struct {
 	PageSize int   `json:"pageSize"`
 }
 
-// GET /api/v1/apps：应用一览，每个应用在线几个实例、几个任务。
+// GET /api/v1/apps：应用一览，每个应用在线几个实例、几个任务。普通用户只看到勾给它的应用。
 func (a *API) listApps(c *gin.Context) {
 	items, err := a.jobs.Apps(c.Request.Context())
 	if err != nil {
 		respond.Fail(c, a.log, err)
 		return
 	}
-	respond.OK(c, items)
+	respond.OK(c, visible(auth.Admin(c), items, func(v jobs.AppView) string { return v.App }))
 }
 
 // GET /api/v1/instances?app=&live=：执行器实例，最近有心跳的在前。app 只列那个应用的；live=true 只列在线的。
@@ -40,7 +42,7 @@ func (a *API) listInstances(c *gin.Context) {
 		respond.Fail(c, a.log, err)
 		return
 	}
-	respond.OK(c, items)
+	respond.OK(c, visible(auth.Admin(c), items, func(v jobs.InstanceView) string { return v.App }))
 }
 
 // GET /api/v1/reported?app=：应用在线的执行器上报上来的任务清单，标明哪些已经建档。
@@ -48,6 +50,9 @@ func (a *API) listReported(c *gin.Context) {
 	app := strings.TrimSpace(c.Query("app"))
 	if app == "" {
 		respond.Fail(c, nil, apperr.BadRequest("要指定 app"))
+		return
+	}
+	if !ownsApp(c, auth.Admin(c), app) {
 		return
 	}
 	items, err := a.jobs.Reported(c.Request.Context(), app)
@@ -65,6 +70,9 @@ func (a *API) removeInstance(c *gin.Context) {
 		respond.Fail(c, nil, apperr.BadRequest("要指定 app 和 address"))
 		return
 	}
+	if !ownsApp(c, auth.Admin(c), app) {
+		return
+	}
 	if err := a.jobs.RemoveInstance(c.Request.Context(), app, address); err != nil {
 		respond.Fail(c, a.log, err)
 		return
@@ -78,12 +86,21 @@ type cleanupRequest struct {
 }
 
 // POST /api/v1/instances/cleanup：移除全部离线的实例，返回 { removed: 移除了几个 }。任务档案和执行记录不受影响。
+// 普通用户要指定 app，只能清勾给它的应用。
 func (a *API) cleanupInstances(c *gin.Context) {
 	var req cleanupRequest
 	if !bindOptional(c, &req) {
 		return
 	}
 	app := strings.TrimSpace(req.App)
+	me := auth.Admin(c)
+	if app == "" && !me.IsAdmin() {
+		respond.Fail(c, nil, apperr.BadRequest("要指定 app"))
+		return
+	}
+	if app != "" && !ownsApp(c, me, app) {
+		return
+	}
 	removed, err := a.jobs.CleanupInstances(c.Request.Context(), app)
 	if err != nil {
 		respond.Fail(c, a.log, err)
@@ -93,7 +110,7 @@ func (a *API) cleanupInstances(c *gin.Context) {
 	respond.OK(c, gin.H{"removed": removed})
 }
 
-// GET /api/v1/jobs?app=&keyword=&enabled=&page=&pageSize=：任务列表。
+// GET /api/v1/jobs?app=&keyword=&enabled=&page=&pageSize=：任务列表。普通用户只看到勾给它的应用。
 func (a *API) listJobs(c *gin.Context) {
 	page, size, ok := paging(c)
 	if !ok {
@@ -101,6 +118,7 @@ func (a *API) listJobs(c *gin.Context) {
 	}
 	items, total, err := a.jobs.List(c.Request.Context(), jobs.Filter{
 		App:      strings.TrimSpace(c.Query("app")),
+		Apps:     auth.Admin(c).Scope(),
 		Keyword:  strings.TrimSpace(c.Query("keyword")),
 		Enabled:  queryBool(c, "enabled"),
 		Page:     page,
@@ -119,9 +137,8 @@ func (a *API) getJob(c *gin.Context) {
 	if !ok {
 		return
 	}
-	view, err := a.jobs.Get(c.Request.Context(), id)
-	if err != nil {
-		respond.Fail(c, a.log, err)
+	view, ok := a.ownsJob(c, id)
+	if !ok {
 		return
 	}
 	respond.OK(c, view)
@@ -131,6 +148,9 @@ func (a *API) getJob(c *gin.Context) {
 func (a *API) createJob(c *gin.Context) {
 	var req jobs.CreateRequest
 	if !respond.Bind(c, &req) {
+		return
+	}
+	if !ownsApp(c, auth.Admin(c), req.App) {
 		return
 	}
 	view, err := a.jobs.Create(c.Request.Context(), req)
@@ -153,6 +173,9 @@ func (a *API) updateJob(c *gin.Context) {
 	if !respond.Bind(c, &req) {
 		return
 	}
+	if _, ok := a.ownsJob(c, id); !ok {
+		return
+	}
 	view, err := a.jobs.Update(c.Request.Context(), id, req)
 	if err != nil {
 		respond.Fail(c, a.log, err)
@@ -168,9 +191,8 @@ func (a *API) deleteJob(c *gin.Context) {
 	if !ok {
 		return
 	}
-	view, err := a.jobs.Get(c.Request.Context(), id)
-	if err != nil {
-		respond.Fail(c, a.log, err)
+	view, ok := a.ownsJob(c, id)
+	if !ok {
 		return
 	}
 	if err := a.jobs.Delete(c.Request.Context(), id); err != nil {
@@ -195,6 +217,9 @@ func (a *API) setEnabled(c *gin.Context) {
 	if !respond.Bind(c, &req) {
 		return
 	}
+	if _, ok := a.ownsJob(c, id); !ok {
+		return
+	}
 	view, err := a.jobs.SetEnabled(c.Request.Context(), id, *req.Enabled)
 	if err != nil {
 		respond.Fail(c, a.log, err)
@@ -208,6 +233,9 @@ func (a *API) setEnabled(c *gin.Context) {
 func (a *API) revertJob(c *gin.Context) {
 	id, ok := jobIDParam(c)
 	if !ok {
+		return
+	}
+	if _, ok := a.ownsJob(c, id); !ok {
 		return
 	}
 	view, err := a.jobs.Revert(c.Request.Context(), id)
@@ -233,13 +261,16 @@ func (a *API) triggerJob(c *gin.Context) {
 	if !bindOptional(c, &req) {
 		return
 	}
-	admin := auth.Admin(c)
-	run, err := a.jobs.TriggerNow(c.Request.Context(), id, admin.Username, req.Param)
+	view, ok := a.ownsJob(c, id)
+	if !ok {
+		return
+	}
+	run, err := a.jobs.TriggerNow(c.Request.Context(), id, auth.Admin(c).Username, req.Param)
 	if err != nil {
 		respond.Fail(c, a.log, err)
 		return
 	}
-	a.audit(c, "执行了任务", "job", id, "run", run.ID)
+	a.audit(c, "执行了任务", "app", view.App, "name", view.Name, "run", run.ID)
 	respond.OK(c, runs.ViewOf(run))
 }
 
@@ -265,6 +296,9 @@ func (a *API) listRuns(c *gin.Context) {
 
 // GET /api/v1/runs/:runId：一次执行的详情。
 func (a *API) getRun(c *gin.Context) {
+	if _, ok := a.ownsRun(c); !ok {
+		return
+	}
 	view, err := a.runs.GetView(c.Request.Context(), c.Param("runId"))
 	if err != nil {
 		respond.Fail(c, a.log, err)
@@ -299,6 +333,9 @@ func (a *API) runLogs(c *gin.Context) {
 			return
 		}
 	}
+	if _, ok := a.ownsRun(c); !ok {
+		return
+	}
 	rows, err := a.runs.Logs(c.Request.Context(), c.Param("runId"), runs.LogFilter{After: after, Limit: limit})
 	if err != nil {
 		respond.Fail(c, a.log, err)
@@ -325,6 +362,9 @@ func (a *API) killRun(c *gin.Context) {
 	if !bindOptional(c, &req) {
 		return
 	}
+	if _, ok := a.ownsRun(c); !ok {
+		return
+	}
 	admin := auth.Admin(c)
 	reason := "管理员 " + admin.Username + " 终止"
 	if r := strings.TrimSpace(req.Reason); r != "" {
@@ -335,15 +375,41 @@ func (a *API) killRun(c *gin.Context) {
 		respond.Fail(c, a.log, err)
 		return
 	}
-	a.audit(c, "终止了执行", "run", run.ID, "job", run.App+"/"+run.JobName)
+	a.audit(c, "终止了执行", "app", run.App, "name", run.JobName, "run", run.ID)
 	respond.OK(c, runs.ViewOf(run))
 }
 
-// audit 记一条管理员的操作：谁、从哪个地址、做了什么。
+// auditLabels 是操作记录里补充说明各栏的名字。
+var auditLabels = map[string]string{
+	"app": "应用", "name": "任务", "address": "地址", "removed": "移除", "changed": "改了什么", "enabled": "启用",
+	"run": "执行编号", "channel": "渠道", "runs": "次数", "lines": "行数", "from": "开始", "to": "结束",
+	"jobName": "任务名", "status": "状态", "trigger": "触发方式", "userName": "用户", "role": "角色",
+}
+
+// audit 记一条操作：谁、从哪个地址、做了什么、对谁做的。写进应用日志，也写进操作记录（页面上能查到，留 90 天）。
+// kv 是成对的补充说明。
 func (a *API) audit(c *gin.Context, what string, kv ...any) {
 	admin := auth.Admin(c)
-	args := append([]any{"user", admin.Username, "ip", c.ClientIP()}, kv...)
-	a.log.Info(what, args...)
+	if admin == nil {
+		return
+	}
+	a.log.Info(what, append([]any{"user", admin.Username, "ip", c.ClientIP()}, kv...)...)
+	var detail strings.Builder
+	for i := 0; i+1 < len(kv); i += 2 {
+		if detail.Len() > 0 {
+			detail.WriteString("，")
+		}
+		key, _ := kv[i].(string)
+		fmt.Fprintf(&detail, "%s：%v", auditLabels[key], kv[i+1])
+	}
+	a.record(admin, what, detail.String(), c.ClientIP())
+}
+
+// record 把一条操作写进操作记录：登录这种还没进到接口上下文里的操作直接调它。写不进去不影响操作本身。
+func (a *API) record(admin *model.Admin, what, detail, ip string) {
+	if a.records != nil {
+		a.records.Record(context.Background(), admin.ID, admin.Username, what, detail, ip)
+	}
 }
 
 // paging 读 page 和 pageSize；不合法的直接回 400。

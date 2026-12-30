@@ -9,15 +9,35 @@ import (
 	"github.com/Lookfukc/job-center/internal/respond"
 )
 
-// adminView 是接口里管理员的写法。
+// adminView 是接口里账号的写法。
 type adminView struct {
-	ID        uint64     `json:"id"`
-	UserName  string     `json:"userName"`
-	CreatedAt model.Time `json:"createdAt"`
+	ID          uint64     `json:"id"`
+	UserName    string     `json:"userName"`
+	Role        string     `json:"role"` // admin：管理员；user：普通用户
+	Enabled     bool       `json:"enabled"`
+	Permissions []string   `json:"permissions"` // 普通用户勾了的功能；管理员是空数组
+	Apps        []string   `json:"apps"`        // 普通用户能看的应用；管理员是空数组（都能看）
+	CreatedAt   model.Time `json:"createdAt"`
+	UpdatedAt   model.Time `json:"updatedAt"`
 }
 
 func viewAdmin(a *model.Admin) adminView {
-	return adminView{ID: a.ID, UserName: a.Username, CreatedAt: a.Created}
+	perms, apps := []string{}, []string{}
+	role := model.RoleAdmin
+	if !a.IsAdmin() {
+		role = model.RoleUser
+		perms, apps = model.DecodeList(a.Permissions), model.DecodeList(a.Apps)
+		if perms == nil {
+			perms = []string{}
+		}
+		if apps == nil {
+			apps = []string{}
+		}
+	}
+	return adminView{
+		ID: a.ID, UserName: a.Username, Role: role, Enabled: a.Enabled, Permissions: perms, Apps: apps,
+		CreatedAt: a.Created, UpdatedAt: a.Updated,
+	}
 }
 
 type loginRequest struct {
@@ -54,7 +74,7 @@ func (a *API) login(c *gin.Context) {
 		respond.Fail(c, a.log, err)
 		return
 	}
-	a.log.Info("管理员登录", "user", admin.Username, "ip", c.ClientIP())
+	a.record(admin, "登录", "", c.ClientIP())
 	respond.OK(c, tokensResponse{
 		AccessToken:  tokens.AccessToken,
 		RefreshToken: tokens.RefreshToken,
@@ -95,7 +115,7 @@ func (a *API) logout(c *gin.Context) {
 	respond.OK(c, nil)
 }
 
-// GET /api/v1/auth/profile：当前登录的管理员。
+// GET /api/v1/auth/profile：当前登录的账号，带着它的角色、功能、应用范围。页面按它决定菜单和按钮。
 func (a *API) profile(c *gin.Context) {
 	respond.OK(c, viewAdmin(auth.Admin(c)))
 }
@@ -111,7 +131,7 @@ func (a *API) changePassword(c *gin.Context) {
 		respond.Fail(c, a.log, err)
 		return
 	}
-	a.log.Info("管理员修改了密码", "user", admin.Username, "ip", c.ClientIP())
+	a.record(admin, "修改了自己的密码", "", c.ClientIP())
 	respond.OK(c, nil)
 }
 

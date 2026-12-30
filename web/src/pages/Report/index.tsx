@@ -13,6 +13,8 @@ import {
 } from "@ant-design/icons";
 import dayjs, { type Dayjs } from "dayjs";
 import { runsApi } from "@/api";
+import { useCan } from "@/hooks/useCan";
+import { P } from "@/perms";
 import { errorMessage } from "@/api/request";
 import { barChart, stackCounts, statsRate } from "@/components/runBars";
 import { useFetch } from "@/hooks/useFetch";
@@ -41,7 +43,8 @@ const jobRate = (j: RunJobStats) => (j.total > j.running ? Math.round((j.success
 function Report() {
   const [params, setParams] = useSearchParams();
   const { message } = AntdApp.useApp();
-  // 标题下面的全部内容：下载图片时画的是这一块
+  const { can } = useCan();
+  // 图表那一块：下载图片时画的是它
   const captureRef = useRef<HTMLDivElement>(null);
   const [busy, setBusy] = useState<"image" | "excel" | null>(null);
 
@@ -210,19 +213,18 @@ function Report() {
               onChange={pickDays}
             />
           )}
-          <Button icon={<FileExcelOutlined />} loading={busy === "excel"} disabled={stats.loading || !s} onClick={exportExcel}>
-            导出数据
-          </Button>
-          <Button icon={<DownloadOutlined />} loading={busy === "image"} disabled={stats.loading || !s} onClick={download}>
-            下载
-          </Button>
+          {can(P.reportExportData) && (
+            <Button icon={<FileExcelOutlined />} loading={busy === "excel"} disabled={stats.loading || !s} onClick={exportExcel}>
+              导出数据
+            </Button>
+          )}
           <Button icon={<ReloadOutlined />} onClick={() => stats.refresh()} />
         </div>
       </div>
 
       {stats.error && <Alert className="notice" type="error" showIcon message={errorMessage(stats.error, "统计没取到")} />}
 
-      <div ref={captureRef}>
+      <>
         <Spin spinning={stats.loading}>
           <div className="kpi-grid kpi-grid-5">
             <Link to={runsLink()} className="kpi is-link">
@@ -276,11 +278,18 @@ function Report() {
           </div>
         </Spin>
 
-        <section className="panel gap-top">
+        <section ref={captureRef} className="panel gap-top">
           <div className="panel-head">
             <div>
               <h3 className="panel-title">{period}</h3>
               <span className="panel-sub">{byDay ? "每天一根柱子" : "每小时一根柱子"}，按状态分段</span>
+            </div>
+            <div className="panel-extra">
+                {can(P.reportDownloadImage) && (
+                  <Button className="capture-skip" size="small" icon={<DownloadOutlined />} loading={busy === "image"} disabled={stats.loading || !s} onClick={download}>
+                    下载
+                  </Button>
+                )}
             </div>
           </div>
           <div className="panel-body">
@@ -317,7 +326,7 @@ function Report() {
             locale={{ emptyText: "这段时间里没有执行" }}
           />
         </section>
-      </div>
+      </>
     </div>
   );
 }

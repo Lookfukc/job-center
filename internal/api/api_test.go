@@ -16,7 +16,9 @@ import (
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
 
+	"github.com/Lookfukc/job-center/internal/alert"
 	"github.com/Lookfukc/job-center/internal/apps"
+	"github.com/Lookfukc/job-center/internal/audit"
 	"github.com/Lookfukc/job-center/internal/auth"
 	"github.com/Lookfukc/job-center/internal/config"
 	"github.com/Lookfukc/job-center/internal/console"
@@ -51,7 +53,10 @@ func newTestAPI(t *testing.T) (*API, *gin.Engine) {
 	}
 	settings := apps.New(db)
 	jobSvc, runSvc := newJobServices(t, cfg, db, settings)
-	a := New(cfg, slog.New(slog.NewTextHandler(io.Discard, nil)), "test", db, svc, jobSvc, runSvc, settings)
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	alerts := alert.New(db, log, settings, jobs.LiveAfter)
+	runSvc.OnFinished = alerts.RunFinished
+	a := New(cfg, log, "test", db, svc, jobSvc, runSvc, settings, alerts, audit.New(db, log))
 	return a, a.Router()
 }
 

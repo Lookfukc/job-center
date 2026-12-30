@@ -14,6 +14,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"github.com/Lookfukc/job-center/internal/apperr"
+	"github.com/Lookfukc/job-center/internal/auth"
 	"github.com/Lookfukc/job-center/internal/model"
 	"github.com/Lookfukc/job-center/internal/respond"
 	"github.com/Lookfukc/job-center/internal/runs"
@@ -140,6 +141,7 @@ func logText(run *model.JobRun, rows []model.RunLog, loc *time.Location) string 
 func (a *API) runsFilter(c *gin.Context) (runs.Filter, bool) {
 	f := runs.Filter{
 		App:     strings.TrimSpace(c.Query("app")),
+		Apps:    auth.Admin(c).Scope(), // 普通用户只能导出勾给它的应用
 		JobName: strings.TrimSpace(c.Query("jobName")),
 		Status:  strings.TrimSpace(c.Query("status")),
 		Trigger: strings.TrimSpace(c.Query("trigger")),
@@ -168,6 +170,9 @@ func (a *API) downloadRunLog(c *gin.Context) {
 	run, err := a.runs.Get(ctx, c.Param("runId"))
 	if err != nil {
 		respond.Fail(c, a.log, err)
+		return
+	}
+	if !ownsApp(c, auth.Admin(c), run.App) {
 		return
 	}
 	rows, err := a.runs.AllLogs(ctx, run.ID)

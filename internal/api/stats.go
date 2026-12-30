@@ -8,6 +8,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"github.com/Lookfukc/job-center/internal/apperr"
+	"github.com/Lookfukc/job-center/internal/auth"
 	"github.com/Lookfukc/job-center/internal/model"
 	"github.com/Lookfukc/job-center/internal/respond"
 	"github.com/Lookfukc/job-center/internal/runs"
@@ -66,7 +67,8 @@ func (a *API) runStats(c *gin.Context) {
 		}
 		offset = n
 	}
-	n, err := a.runs.Count(ctx, from.Time, to.Time)
+	apps := auth.Admin(c).Scope() // 普通用户只统计勾给它的应用
+	n, err := a.runs.Count(ctx, from.Time, to.Time, apps)
 	if err != nil {
 		respond.Fail(c, a.log, err)
 		return
@@ -75,7 +77,7 @@ func (a *API) runStats(c *gin.Context) {
 		respond.Fail(c, nil, apperr.BadRequest("这段时间里有 %d 次执行，一次最多统计 %d 次。请缩小时间范围", n, runs.MaxStatsRuns))
 		return
 	}
-	st, err := a.runs.Stats(ctx, from.Time, to.Time, time.Duration(offset)*time.Minute)
+	st, err := a.runs.Stats(ctx, from.Time, to.Time, time.Duration(offset)*time.Minute, apps)
 	if err != nil {
 		respond.Fail(c, a.log, err)
 		return

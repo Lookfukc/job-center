@@ -4,6 +4,8 @@ import { App as AntdApp, Button, Empty, Popconfirm, Switch, Table, Tooltip } fro
 import type { ColumnsType } from "antd/es/table";
 import { ClearOutlined, ReloadOutlined } from "@ant-design/icons";
 import { appsApi } from "@/api";
+import { useCan } from "@/hooks/useCan";
+import { P } from "@/perms";
 import { errorMessage } from "@/api/request";
 import { Chip, Dot } from "@/components/StatusTag";
 import { useClock } from "@/hooks/useClock";
@@ -22,6 +24,7 @@ export default function Executors() {
   const liveOnly = params.get("live") === "1";
   useClock(10_000);
   const { message } = AntdApp.useApp();
+  const { can, isAdmin } = useCan();
   const [busy, setBusy] = useState(false);
 
   const apps = useFetch(() => appsApi.list(), [], { interval: 10_000 });
@@ -125,7 +128,7 @@ export default function Executors() {
       key: "remove",
       width: 96,
       render: (_, r) =>
-        r.live ? (
+        !can(P.executorsCleanup) ? null : r.live ? (
           <Tooltip title="在线的实例移不掉：它下一次心跳又会回来。要移除，先停掉这个执行器">
             <span className="faint">—</span>
           </Tooltip>
@@ -225,7 +228,10 @@ export default function Executors() {
       {!apps.loading && list.length === 0 && !apps.error && (
         <section className="panel">
           <div className="panel-body state-box">
-            <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="还没有应用接进来。执行器第一次心跳之后会出现在这里。" />
+            <Empty
+              image={Empty.PRESENTED_IMAGE_SIMPLE}
+              description={isAdmin ? "还没有应用接进来。执行器第一次心跳之后会出现在这里。" : "你能看的应用现在没有执行器实例。执行器报过心跳之后会出现在这里。"}
+            />
           </div>
         </section>
       )}
@@ -263,7 +269,7 @@ export default function Executors() {
                   实例<span className="panel-sub">{instanceCount} 个</span>
                 </h3>
                 <div className="panel-extra">
-                  {!liveOnly && offline > 0 && (
+                  {can(P.executorsCleanup) && !liveOnly && offline > 0 && (
                     <Popconfirm
                       title={`移除 ${offline} 个离线的实例？`}
                       description="只删掉它们的登记，任务和执行记录不受影响"

@@ -1,7 +1,10 @@
 import { del, download, get, post, put } from "./request";
-import type { AdminProfile, LoginPayload, Tokens } from "@/types/auth";
+import type { AdminProfile, LoginPayload, Tokens, UserInput } from "@/types/auth";
+import type { AuditLog } from "@/types/audit";
 import type { PageData } from "@/types/common";
 import type {
+  AlertEvent,
+  AlertSettings,
   AppView,
   InstanceView,
   JobCreatePayload,
@@ -67,4 +70,33 @@ export const runsApi = {
   stats: (params: { from: string; to?: string }) =>
     get<RunStats>("/stats/runs", { ...params, tzOffset: -new Date().getTimezoneOffset() }),
   kill: (runId: string, reason?: string) => post<RunView>(`/runs/${runId}/kill`, { reason }),
+};
+
+export type AlertChannel = "wecom" | "feishu" | "dingtalk" | "email";
+
+export const alertsApi = {
+  settings: () => get<AlertSettings>("/alerts/settings"),
+  // 密钥和密码留空表示不改
+  saveSettings: (settings: AlertSettings) => put<AlertSettings>("/alerts/settings", settings),
+  // 按页面上填的设置往一个渠道发一条测试消息，不保存
+  test: (settings: AlertSettings, channel: AlertChannel) => post<null>("/alerts/test", { settings, channel }),
+  events: (params: { page?: number; pageSize?: number; status?: string; kind?: string; from?: string; to?: string }) =>
+    get<PageData<AlertEvent>>("/alerts/events", params),
+};
+
+// 用户管理：只有管理员能调
+export const usersApi = {
+  list: () => get<AdminProfile[]>("/users"),
+  create: (payload: UserInput) => post<AdminProfile>("/users", payload),
+  // 只带改过的项
+  update: (id: string, payload: UserInput) => put<AdminProfile>(`/users/${id}`, payload),
+  // 改完之后对方所有的登录失效
+  resetPassword: (id: string, newPassword: string) => post<null>(`/users/${id}/password`, { newPassword }),
+  remove: (id: string) => del<null>(`/users/${id}`),
+};
+
+export const auditApi = {
+  // userName 精确匹配；keyword 在「做了什么」和「对谁做的」里找；from、to 是时刻（RFC 3339）
+  list: (params: { userName?: string; keyword?: string; from?: string; to?: string; page?: number; pageSize?: number }) =>
+    get<PageData<AuditLog>>("/audit", params),
 };

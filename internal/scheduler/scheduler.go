@@ -56,10 +56,13 @@ type Scheduler struct {
 	interval time.Duration // 多久一拍
 	now      func() time.Time
 
-	leading   atomic.Bool
-	stop      chan struct{}
-	stopOnce  sync.Once
-	done      chan struct{}
+	leading  atomic.Bool
+	stop     chan struct{}
+	stopOnce sync.Once
+	done     chan struct{}
+
+	// OnTick 每跑完一拍调用一次；ok 为假是这一拍出了 panic（进程照旧崩）。给指标用，没设就不调用。
+	OnTick    func(ok bool)
 	wg        sync.WaitGroup // 没发完的下发请求
 	lastClean time.Time
 
@@ -114,6 +117,15 @@ func (s *Scheduler) Stop() {
 
 // tick 是一拍：先续主实例的锁，拿到才干活。
 func (s *Scheduler) tick(ctx context.Context) {
+	if s.OnTick != nil {
+		defer func() {
+			if r := recover(); r != nil {
+				s.OnTick(false)
+				panic(r)
+			}
+			s.OnTick(true)
+		}()
+	}
 	held, err := store.TryLock(ctx, s.db, LockLeader, s.instance, leaderTTL)
 	if err != nil {
 		s.log.Warn("取主实例的锁失败", "err", err)

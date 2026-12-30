@@ -1,0 +1,17 @@
+// 「菜单权限」的下拉树：行距比默认放松一点（一行 36 像素，默认 28），勾选框和文字一眼能对上
+.perm-tree {
+  .ant-select-tree-list-holder-inner > .ant-select-tree-treenode {
+    padding: 4px 0;
+  }
+
+  .ant-select-tree-node-content-wrapper {
+    line-height: 28px;
+    min-height: 28px;
+  }
+
+  // 页面那一层是分组，不带勾选框；下面每个操作的勾选框离文字远一点
+  .ant-select-tree-checkbox {
+    margin-inline-end: 10px;
+    margin-block-start: 4px;
+  }
+}

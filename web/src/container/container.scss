@@ -197,10 +197,6 @@ html.dark-theme {
   font-size: 13px;
   cursor: pointer;
   transition: background 0.2s;
-
-  &:hover {
-    background: var(--tl-hover-bg);
-  }
 }
 
 // ===== 侧边栏 =====

@@ -67,8 +67,8 @@ func New(db *gorm.DB, accessTTL, refreshTTL time.Duration) *Service {
 	}
 }
 
-// Bootstrap 在库里一个管理员都没有时，用配置里的账号密码建第一个管理员，返回有没有真的建了。
-// 已经有管理员时什么都不做：之后再改配置里的账号密码，不会改动库里的管理员。
+// Bootstrap 在库里一个账号都没有时，用配置里的账号密码建第一个账号，它是管理员，返回有没有真的建了。
+// 已经有账号时什么都不做：之后再改配置里的账号密码，不会改动库里的账号。
 func (s *Service) Bootstrap(ctx context.Context, username, password string) (bool, error) {
 	username = strings.ToLower(strings.TrimSpace(username))
 	if err := model.CheckAdminUser(username); err != nil {
@@ -76,6 +76,10 @@ func (s *Service) Bootstrap(ctx context.Context, username, password string) (boo
 	}
 	if err := model.CheckPassword(password); err != nil {
 		return false, errors.New("admin_password 不合法：" + err.Error())
+	}
+	// 老版本升级上来时还没有角色这一栏：那时候能登录的都是管理员，给它们补上
+	if err := s.db.WithContext(ctx).Model(&model.Admin{}).Where("role = ''").Updates(map[string]any{"role": model.RoleAdmin}).Error; err != nil {
+		return false, err
 	}
 	var n int64
 	if err := s.db.WithContext(ctx).Model(&model.Admin{}).Count(&n).Error; err != nil {
@@ -89,7 +93,7 @@ func (s *Service) Bootstrap(ctx context.Context, username, password string) (boo
 		return false, err
 	}
 	now := s.nowTime()
-	admin := &model.Admin{Username: username, PasswordHash: string(hash), Created: now, Updated: now}
+	admin := &model.Admin{Username: username, PasswordHash: string(hash), Role: model.RoleAdmin, Created: now, Updated: now}
 	err = s.db.WithContext(ctx).Create(admin).Error
 	if errors.Is(err, gorm.ErrDuplicatedKey) {
 		return false, nil // 另一个中心实例刚好建了同一个账号
@@ -112,6 +116,9 @@ func (s *Service) Login(ctx context.Context, username, password, ip string) (*mo
 	}
 	if err != nil || !verifyPassword(hash, password) {
 		return nil, nil, ErrInvalidCredentials
+	}
+	if !admin.Enabled {
+		return nil, nil, ErrUserDisabled
 	}
 	tokens, err := s.issue(ctx, admin.ID, ip)
 	if err != nil {
@@ -222,8 +229,16 @@ func (s *Service) lookup(ctx context.Context, token, kind string) (*model.Admin,
 		}
 		return nil, nil, err
 	}
+	if !admin.Enabled {
+		// 已经停用的账号：它的登录本该在停用时就被清掉，这里兜个底
+		_ = s.db.WithContext(ctx).Where("admin_id = ?", admin.ID).Delete(&model.Session{}).Error
+		return nil, nil, errDisabledSession
+	}
 	return admin, sess, nil
 }
+
+// errDisabledSession 是拿着一个已停用账号的令牌来调接口时的错误：按登录失效处理，页面会回到登录页。
+var errDisabledSession = apperr.New(http.StatusUnauthorized, "这个账号已被停用")
 
 // issue 发一对令牌并把它们记进库。
 func (s *Service) issue(ctx context.Context, adminID uint64, ip string) (*Tokens, error) {

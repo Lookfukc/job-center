@@ -1,9 +1,11 @@
 import { Avatar, Dropdown, Layout, Menu, type MenuProps, Spin } from "antd";
 import {
   BarChartOutlined,
+  BellOutlined,
   ClockCircleOutlined,
   ClusterOutlined,
   DashboardOutlined,
+  FileTextOutlined,
   HistoryOutlined,
   KeyOutlined,
   LogoutOutlined,
@@ -11,26 +13,33 @@ import {
   MenuUnfoldOutlined,
   MoonOutlined,
   ScheduleOutlined,
+  SettingOutlined,
   SunOutlined,
+  TeamOutlined,
 } from "@ant-design/icons";
 import { Outlet, useLocation, useNavigate } from "react-router-dom";
 import {Suspense, useEffect, useState, type ReactNode, useRef} from "react";
 import { authApi } from "@/api";
 import { useAuthStore } from "@/stores";
+import { useCan } from "@/hooks/useCan";
 import { useTheme } from "@/hooks/useTheme";
+import { PERM_PAGES, perm } from "@/perms";
 import "@/pages/console.scss";
 import "./container.scss";
 
 const { Header, Sider, Content } = Layout;
 
-// 左侧菜单
-const MENU: { key: string; label: string; icon: ReactNode }[] = [
-  { key: "/overview", label: "概览", icon: <DashboardOutlined /> },
-  { key: "/jobs", label: "任务", icon: <ScheduleOutlined /> },
-  { key: "/runs", label: "执行记录", icon: <HistoryOutlined /> },
-  { key: "/executors", label: "执行器", icon: <ClusterOutlined /> },
-  { key: "/report", label: "报表", icon: <BarChartOutlined /> },
-];
+// 菜单各项的图标。菜单项本身在 perms.ts 里，按登录账号的权限挑出来
+const ICONS: Record<string, ReactNode> = {
+  overview: <DashboardOutlined />,
+  jobs: <ScheduleOutlined />,
+  runs: <HistoryOutlined />,
+  executors: <ClusterOutlined />,
+  alerts: <BellOutlined />,
+  "alert-settings": <SettingOutlined />,
+  report: <BarChartOutlined />,
+  audit: <FileTextOutlined />,
+};
 
 function Container() {
   const navigate = useNavigate();
@@ -39,7 +48,15 @@ function Container() {
   const [openKeys, setOpenKeys] = useState<string[]>([]);
   const { user, access_token, setUser, setLogout } = useAuthStore();
   const { isDark, setTheme } = useTheme();
+  const { can, isAdmin } = useCan();
   const contentRef = useRef<HTMLDivElement>(null);
+
+  // 这个账号能打开的页面
+  const usersItem = { key: "/users", label: "用户管理", icon: <TeamOutlined /> };
+  const menu: { key: string; label: string; icon: ReactNode }[] = PERM_PAGES.filter((p) => can(perm(p.key, "view"))).flatMap((p) => {
+    const item = { key: p.path, label: p.title, icon: ICONS[p.key] };
+    return isAdmin && p.key === "report" ? [item, usersItem] : [item];
+  });
 
   // 内容区自己滚动，切换页面后把它拉回顶部
   useEffect(() => {
@@ -47,7 +64,8 @@ function Container() {
   }, [location.pathname]);
 
   useEffect(() => {
-    if (!access_token || user) return;
+    // 升级前留在浏览器里的资料没有角色这一栏：重新取一次
+    if (!access_token || (user && typeof user.role === "string")) return;
     authApi
       .profile()
       .then((p) => setUser(p))
@@ -57,7 +75,7 @@ function Container() {
   const onMenuClick: MenuProps["onClick"] = (e) => navigate(e.key);
 
   // 菜单高亮：执行详情归到「执行记录」
-  const selectedKey = MENU.find((m) => location.pathname === m.key || location.pathname.startsWith(m.key + "/"))?.key ?? location.pathname;
+  const selectedKey = menu.find((m) => location.pathname === m.key || location.pathname.startsWith(m.key + "/"))?.key ?? location.pathname;
 
   const onLogout = async () => {
     try {
@@ -129,7 +147,7 @@ function Container() {
             selectedKeys={[selectedKey]}
             openKeys={openKeys}
             onOpenChange={setOpenKeys}
-            items={MENU}
+            items={menu}
             onClick={onMenuClick}
           />
         </Sider>

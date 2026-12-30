@@ -25,20 +25,24 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"github.com/Lookfukc/job-center/internal/alert"
 	"github.com/Lookfukc/job-center/internal/api"
 	"github.com/Lookfukc/job-center/internal/apps"
+	"github.com/Lookfukc/job-center/internal/audit"
 	"github.com/Lookfukc/job-center/internal/auth"
 	"github.com/Lookfukc/job-center/internal/config"
 	consoleui "github.com/Lookfukc/job-center/internal/console"
 	"github.com/Lookfukc/job-center/internal/executor"
 	"github.com/Lookfukc/job-center/internal/jobs"
 	"github.com/Lookfukc/job-center/internal/logging"
+	"github.com/Lookfukc/job-center/internal/metrics"
+	"github.com/Lookfukc/job-center/internal/model"
 	"github.com/Lookfukc/job-center/internal/runs"
 	"github.com/Lookfukc/job-center/internal/scheduler"
 	"github.com/Lookfukc/job-center/internal/store"
 )
 
-var version = "0.5.0"
+var version = "0.6.0"
 
 // usage 是命令行的用法，-h 和参数写错时打印。
 const usage = `用法：
@@ -141,10 +145,24 @@ func run(args []string) int {
 	jobsSvc := jobs.New(db, log, settings, instance)
 	runsSvc := runs.New(db, log, client)
 	jobsSvc.Killer = runsSvc.KillRemote // 停用、删除、覆盖执行时，通知执行器停手
+	alertSvc := alert.New(db, log, settings, jobs.LiveAfter)
 	sched := scheduler.New(db, log, client, jobsSvc, runsSvc, settings, instance, time.Second)
+	alertSvc.Leader = sched.Leading // 告警只由主实例发，几份中心不会各发一遍
 
-	a := api.New(cfg, log, version, db, authSvc, jobsSvc, runsSvc, settings)
+	// 指标：结束的执行、告警、调度每一拍都数进去，随库走的数字在有人看 /metrics 的时候现查
+	met := metrics.New(version)
+	met.Attach(db, sched.Leading, jobs.LiveAfter)
+	sched.OnTick = met.Tick
+	alertSvc.OnEvent = met.AlertEvent
+	runsSvc.OnFinished = func(run *model.JobRun, retried bool) { // 一次执行结束了：先数进指标，再交给告警判断要不要通知
+		met.RunFinished(run, retried)
+		alertSvc.RunFinished(run, retried)
+	}
+
+	auditSvc := audit.New(db, log) // 控制台上的操作记进库，「操作记录」页能查到
+	a := api.New(cfg, log, version, db, authSvc, jobsSvc, runsSvc, settings, alertSvc, auditSvc)
 	a.Leader = sched.Leading
+	a.Metrics = met
 
 	logStartup(log, cfg)
 	if created {
@@ -163,12 +181,14 @@ func run(args []string) int {
 
 	ctx, stop := context.WithCancel(context.Background())
 	defer stop()
-	go housekeeping(ctx, log, authSvc)
+	go housekeeping(ctx, log, authSvc, auditSvc)
 	go sched.Run(ctx)
+	go alertSvc.Run(ctx)
 
 	code := serveExit(serve(log, ln, a.Router()))
-	stop()       // 让调度循环停下来、放掉主实例的锁
-	sched.Stop() // 等在途的下发请求发完，再关数据库
+	stop()          // 让调度循环停下来、放掉主实例的锁
+	sched.Stop()    // 等在途的下发请求发完
+	alertSvc.Stop() // 等告警的后台协程停下来，再关数据库
 	return code
 }
 
@@ -246,8 +266,8 @@ func instanceID() string {
 	return id
 }
 
-// housekeeping 定期做清理：删掉过期的登录令牌，每 10 分钟一次。跟着 ctx 停。
-func housekeeping(ctx context.Context, log *slog.Logger, authSvc *auth.Service) {
+// housekeeping 定期做清理，每 10 分钟一次：删掉过期的登录令牌、90 天前的操作记录。跟着 ctx 停。
+func housekeeping(ctx context.Context, log *slog.Logger, authSvc *auth.Service, auditSvc *audit.Service) {
 	ticker := time.NewTicker(10 * time.Minute)
 	defer ticker.Stop()
 	for {
@@ -260,6 +280,12 @@ func housekeeping(ctx context.Context, log *slog.Logger, authSvc *auth.Service) 
 				log.Warn("清理过期的登录令牌失败", "err", err)
 			} else if n > 0 {
 				log.Debug("清理了过期的登录令牌", "count", n)
+			}
+			n, err = auditSvc.Clean(ctx, time.Now(), 1000)
+			if err != nil {
+				log.Warn("清理过期的操作记录失败", "err", err)
+			} else if n > 0 {
+				log.Debug("清理了过期的操作记录", "count", n)
 			}
 		}
 	}

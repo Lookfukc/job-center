@@ -9,8 +9,10 @@ import {KillModal} from "@/components/KillModal";
 import {RunStatusTag, TriggerTag} from "@/components/StatusTag";
 import {useClock} from "@/hooks/useClock";
 import {useFetch} from "@/hooks/useFetch";
+import {useCan} from "@/hooks/useCan";
 import {fmtShortTime, fmtTime, runElapsed} from "@/utils/format";
 import {RUN_STATUSES, type RunView, TRIGGERS} from "@/types";
+import {P} from "@/perms";
 
 const ACTIVE = new Set(["queued", "running"]);
 // 各列宽度加起来的数：窗口比它窄时表格自己横向滚动，不去挤各列
@@ -34,6 +36,7 @@ export default function Runs() {
     const pageSize = Number(params.get("pageSize")) || 10;
     const auto = params.get("auto") !== "0";
     const {message} = AntdApp.useApp();
+    const {can} = useCan();
     const [exporting, setExporting] = useState(false);
 
     const update = (patch: Record<string, string | number | null>) => {
@@ -110,7 +113,7 @@ export default function Runs() {
             render: (_, run) => (
                 <span className="cell-inline">
                     <RunStatusTag status={run.status}/>
-                    {ACTIVE.has(run.status) && (
+                    {ACTIVE.has(run.status) && can(P.runsKill) && (
                         <Button
                             type="link"
                             size="small"
@@ -187,7 +190,9 @@ export default function Runs() {
                 </div>
                 <div className="page-actions">
                     {/*{jobId && <Button onClick={() => update({jobId: null})}>全部执行记录</Button>}*/}
-                    <Button icon={<DownloadOutlined/>} loading={exporting} onClick={exportLogs}>导出日志</Button>
+                    {can(P.runsExport) && (
+                        <Button icon={<DownloadOutlined/>} loading={exporting} onClick={exportLogs}>导出日志</Button>
+                    )}
                     <Button icon={<ReloadOutlined/>} onClick={() => list.refresh()}/>
                 </div>
             </div>

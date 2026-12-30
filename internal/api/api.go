@@ -18,11 +18,14 @@ import (
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
 
+	"github.com/Lookfukc/job-center/internal/alert"
 	"github.com/Lookfukc/job-center/internal/apps"
+	"github.com/Lookfukc/job-center/internal/audit"
 	"github.com/Lookfukc/job-center/internal/auth"
 	"github.com/Lookfukc/job-center/internal/config"
 	consoleui "github.com/Lookfukc/job-center/internal/console"
 	"github.com/Lookfukc/job-center/internal/jobs"
+	"github.com/Lookfukc/job-center/internal/metrics"
 	"github.com/Lookfukc/job-center/internal/respond"
 	"github.com/Lookfukc/job-center/internal/runs"
 )
@@ -41,14 +44,18 @@ type API struct {
 	jobs      *jobs.Service
 	runs      *runs.Service
 	settings  *apps.Service
-	started   time.Time
+	alerts    *alert.Service
+	records   *audit.Service // 操作记录
+	// Metrics 是 /metrics 给出去的指标；没设就没有这个地址，也不数请求。
+	Metrics *metrics.Metrics
+	started time.Time
 
 	// Leader 说明这个实例现在是不是调度主实例；为空时按「是」算。调度器接进来时设置。
 	Leader func() bool
 }
 
 // New 建接口集合。
-func New(cfg *config.Config, log *slog.Logger, version string, db *gorm.DB, authSvc *auth.Service, jobSvc *jobs.Service, runSvc *runs.Service, settings *apps.Service) *API {
+func New(cfg *config.Config, log *slog.Logger, version string, db *gorm.DB, authSvc *auth.Service, jobSvc *jobs.Service, runSvc *runs.Service, settings *apps.Service, alertSvc *alert.Service, records *audit.Service) *API {
 	return &API{
 		cfg:       cfg,
 		log:       log,
@@ -59,6 +66,8 @@ func New(cfg *config.Config, log *slog.Logger, version string, db *gorm.DB, auth
 		jobs:      jobSvc,
 		runs:      runSvc,
 		settings:  settings,
+		alerts:    alertSvc,
+		records:   records,
 		started:   time.Now(),
 	}
 }
@@ -79,13 +88,17 @@ func (a *API) Router() *gin.Engine {
 		r.Use(a.requestLog())
 	}
 
+	if a.Metrics != nil {
+		r.Use(a.countRequests())
+		r.GET("/metrics", gin.WrapH(a.Metrics)) // 给 Prometheus 抓的，不用登录
+	}
 	r.GET("/healthz", a.healthz)
 
 	v1 := r.Group("/api/v1", a.limitBody())
 	v1.POST("/auth/login", a.login)
 	v1.POST("/auth/refresh", a.refresh)
 
-	authed := v1.Group("", a.auth.Middleware())
+	authed := v1.Group("", a.auth.Middleware(), a.requirePerm())
 	authed.POST("/auth/logout", a.logout)
 	authed.GET("/auth/profile", a.profile)
 	authed.PUT("/auth/password", a.changePassword)
@@ -113,6 +126,21 @@ func (a *API) Router() *gin.Engine {
 	authed.POST("/runs/:runId/kill", a.killRun)
 	authed.GET("/logs/export", a.exportLogs) // 按条件和时间范围把执行日志打包下载
 	authed.GET("/stats/runs", a.runStats)    // 一段时间里的执行统计
+
+	authed.GET("/alerts/settings", a.alertSettings)
+	authed.PUT("/alerts/settings", a.saveAlertSettings)
+	authed.POST("/alerts/test", a.testAlertChannel) // 往一个渠道发一条测试消息
+	authed.GET("/alerts/events", a.alertEvents)     // 最近的告警
+
+	authed.GET("/audit", a.listAudit) // 操作记录
+
+	// 用户管理只有管理员能进
+	admin := authed.Group("/users", requireAdmin())
+	admin.GET("", a.listUsers)
+	admin.POST("", a.createUser)
+	admin.PUT("/:id", a.updateUser)
+	admin.POST("/:id/password", a.resetPassword)
+	admin.DELETE("/:id", a.deleteUser)
 
 	// 执行器接入接口：凭执行器接入令牌，不走管理员的登录。
 	exec := v1.Group("/executor", a.executorAuth())

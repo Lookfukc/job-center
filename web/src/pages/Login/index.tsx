@@ -1,60 +1,97 @@
 import { useEffect, useMemo, useState } from "react";
+import type { CSSProperties } from "react";
 import { Alert, Button, Form, Input } from "antd";
 import { ClockCircleOutlined, LockOutlined, MoonOutlined, SunOutlined, UserOutlined } from "@ant-design/icons";
 import { useLocation, useNavigate } from "react-router-dom";
 import dayjs from "dayjs";
 import { authApi } from "@/api";
 import { errorMessage } from "@/api/request";
+import { useClock } from "@/hooks/useClock";
 import { useTheme } from "@/hooks/useTheme";
 import { useAuthStore } from "@/stores";
 import "./index.scss";
 
-type Kind = "ok" | "warn" | "fail";
-
-// 一根柱子：at 是距 0 点的分钟数
-interface Bar {
-  at: number;
-  height: number;
-  kind: Kind;
-}
-
 const DAY = 24 * 60;
+const WEEKDAYS = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"];
 
-// 刻度条上的柱子。只是示意「一天里任务陆陆续续地跑」，不是真实数据：
-// 用固定的种子生成，每次打开都一样。
-function makeBars(): Bar[] {
-  let seed = 20261224;
-  const next = () => {
-    seed = (seed * 1664525 + 1013904223) >>> 0;
-    return seed / 4294967296;
-  };
-  const bars: Bar[] = [];
-  for (let at = 14; at < 1428 && bars.length < 110; ) {
-    const kind: Kind = next() < 0.82 ? "ok" : next() < 0.6 ? "warn" : "fail";
-    bars.push({ at, height: 12 + Math.round(next() * 36), kind });
-    // 每隔一阵连着来几下：一批任务同时到点
-    if (next() < 0.22) {
-      for (let i = 1; i <= 2 && bars.length < 110; i++) {
-        bars.push({ at: at + i, height: 12 + Math.round(next() * 28), kind: "ok" });
-      }
-      at += 2;
-    }
-    at += 6 + Math.round(next() * 20);
-  }
-  return bars;
+// 24 小时表盘画在 400×400 的 viewBox 里：圆心 (200, 200)，外圈半径 186
+const C = 200;
+const R = 186;
+const TAU = Math.PI * 2;
+
+// 一天里的第几分钟，写成 15h 08m
+function duration(mins: number): string {
+  return `${Math.floor(mins / 60)}h ${String(Math.floor(mins % 60)).padStart(2, "0")}m`;
 }
 
-const BARS = makeBars();
-const HOURS = [0, 4, 8, 12, 16, 20, 24];
+// 「一天里的第几分钟」落在半径 r 的圆周上的点。00:00 在正上方，顺时针走
+function polar(mins: number, r: number): { x: number; y: number } {
+  const a = (mins / DAY) * TAU - Math.PI / 2;
+  return { x: C + Math.cos(a) * r, y: C + Math.sin(a) * r };
+}
 
-// 每秒走一次的表：刻度条上的「现在」跟着它走
-function useClock() {
-  const [now, setNow] = useState(() => new Date());
-  useEffect(() => {
-    const timer = window.setInterval(() => setNow(new Date()), 1000);
-    return () => window.clearInterval(timer);
-  }, []);
-  return now;
+// 表盘：96 道刻度、三圈参考线、已经过去的弧、指向「现在」的针、四个整点数字，中间是时间
+function Dial({ now, minuteOfDay }: { now: Date; minuteOfDay: number }) {
+  const circumference = TAU * R;
+  const len = (minuteOfDay / DAY) * circumference;
+  const tip = polar(minuteOfDay, R);
+  const handFrom = polar(minuteOfDay, 84);
+  const handTo = polar(minuteOfDay, 168);
+  const time = dayjs(now).format("HH:mm");
+  const sec = dayjs(now).format("ss");
+  const pct = ((minuteOfDay / DAY) * 100).toFixed(1);
+
+  return (
+    <div className="login-dial">
+      <svg viewBox="0 0 400 400" className="login-dial-svg" role="img" aria-label={`现在是 ${time}:${sec}`}>
+        {/* 每 15 分钟一道刻度，整点的更长更亮 */}
+        {Array.from({ length: 96 }, (_, i) => {
+          const at = (i / 96) * DAY;
+          const major = i % 4 === 0;
+          const p1 = polar(at, major ? 171 : 180);
+          const p2 = polar(at, R);
+          return <line key={i} className={major ? "tick major" : "tick"} x1={p1.x} y1={p1.y} x2={p2.x} y2={p2.y} />;
+        })}
+        <circle className="ring outer" cx={C} cy={C} r={R} />
+        <circle className="ring inner" cx={C} cy={C} r={166} />
+        <circle className="ring core" cx={C} cy={C} r={80} />
+
+        {/* 今天已经过去的时间：外圈上亮着的一段弧，从 00:00 画到「现在」 */}
+        <circle
+          className="arc"
+          cx={C}
+          cy={C}
+          r={R}
+          transform={`rotate(-90 ${C} ${C})`}
+          style={{ strokeDasharray: `${len} ${circumference}`, "--len": `${len}px` } as CSSProperties}
+        />
+        <line className="hand" x1={handFrom.x} y1={handFrom.y} x2={handTo.x} y2={handTo.y} />
+        <circle className="tip" cx={tip.x} cy={tip.y} r={4} />
+
+        {[0, 6, 12, 18].map((h) => {
+          const p = polar(h * 60, 150);
+          return (
+            <text key={h} className="label" x={p.x} y={p.y} textAnchor="middle" dominantBaseline="central">
+              {String(h).padStart(2, "0")}
+            </text>
+          );
+        })}
+
+        <text className="t-time" x={C} y={C + 4} textAnchor="middle">
+          {time}
+          <tspan className="t-sec" dx="5">
+            :{sec}
+          </tspan>
+        </text>
+        <text className="t-date" x={C} y={C + 24} textAnchor="middle" dominantBaseline="central">
+          {dayjs(now).format("MM-DD")} {WEEKDAYS[now.getDay()]}
+        </text>
+        <text className="t-pct" x={C} y={C + 44} textAnchor="middle" dominantBaseline="central">
+          今日已过 <tspan className="t-pct-n">{pct}%</tspan>
+        </text>
+      </svg>
+    </div>
+  );
 }
 
 function Login() {
@@ -65,7 +102,7 @@ function Login() {
   const setTokens = useAuthStore((s) => s.setTokens);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
-  const now = useClock();
+  const now = new Date(useClock(1000));
 
   // 登录完回原来的页面；只认站内的路径
   const from = useMemo(() => {
@@ -91,9 +128,11 @@ function Login() {
     }
   };
 
+  // 表盘和读数全部由本地时钟算出来
   const minuteOfDay = now.getHours() * 60 + now.getMinutes() + now.getSeconds() / 60;
-  const pct = (at: number) => `${Math.min(99.4, Math.max(0.4, (at / DAY) * 100))}%`;
-  const time = dayjs(now).format("HH:mm:ss");
+  const offset = -now.getTimezoneOffset();
+  const tz = `UTC${offset < 0 ? "-" : "+"}${String(Math.floor(Math.abs(offset) / 60)).padStart(2, "0")}:${String(Math.abs(offset) % 60).padStart(2, "0")}`;
+
   const toggleTheme = (
     <button
       type="button"
@@ -118,61 +157,26 @@ function Login() {
         </div>
 
         <div className="login-hero">
-          <h1 className="login-title">
-            到点就跑，
-            <br />
-            <span>每一次都有据可查。</span>
-          </h1>
-          <div className="login-rail" aria-hidden="true">
-            <div className="login-rail-grid">
-              {HOURS.slice(0, -1).map((h) => (
-                <i key={h} />
-              ))}
-            </div>
-            <div className="login-rail-bars">
-              {BARS.map((b, i) => (
-                <i
-                  key={i}
-                  className={`login-bar ${b.kind}${b.at > minuteOfDay ? " is-future" : ""}`}
-                  style={{ left: pct(b.at), height: b.height, "--i": i } as React.CSSProperties}
-                />
-              ))}
-            </div>
-            <div className="login-rail-now" style={{ left: pct(minuteOfDay) }}>
-              <span>{dayjs(now).format("HH:mm")}</span>
-            </div>
-            <div className="login-rail-hours">
-              {HOURS.map((h, i) => (
-                <span key={h} className={i === 0 ? "first" : i === HOURS.length - 1 ? "last" : undefined} style={{ left: `${(h / 24) * 100}%` }}>
-                  {String(h).padStart(2, "0")}
-                </span>
-              ))}
-            </div>
+          <div className="login-instrument">
+            <Dial now={now} minuteOfDay={minuteOfDay} />
+            <dl className="login-readout">
+              <div>
+                <dt>已过</dt>
+                <dd>{duration(minuteOfDay)}</dd>
+              </div>
+              <div>
+                <dt>剩余</dt>
+                <dd>{duration(DAY - minuteOfDay)}</dd>
+              </div>
+              <div>
+                <dt>时区</dt>
+                <dd>{tz}</dd>
+              </div>
+            </dl>
           </div>
-
-          <ul className="login-legend">
-            <li>
-              <i className="ok" />
-              成功
-            </li>
-            <li>
-              <i className="warn" />
-              重试
-            </li>
-            <li>
-              <i className="fail" />
-              失败
-            </li>
-            <li className="login-rail-cap">一天的执行分布 · 示意</li>
-          </ul>
         </div>
 
-        <div className="login-foot">
-          <span className="login-clock">
-            本地时间 <b>{time}</b>
-          </span>
-          {toggleTheme}
-        </div>
+        <div className="login-foot">{toggleTheme}</div>
       </section>
 
       <section className="login-paper">

@@ -285,17 +285,28 @@ Java Starter 的 `job-center.auto-create`、`job-center.timezone`、`job-center.
 带 `page` 的接口：`page` 从 1 数、最大 100000；`pageSize` 默认 20、1–200。返回 `data` 是
 `{ "items": [...], "total": 100, "page": 1, "pageSize": 20 }`。
 
+登录的账号分**管理员**和**普通用户**（见 6.5）。普通用户受勾给它的菜单权限和应用权限的限制：
+
+- 没勾的菜单权限回 403，`msg` 里是缺哪一项。
+- 查询类的接口（`/apps`、`/instances`、`/jobs`、`/runs`、`/stats/runs`、导出日志）只覆盖它看得到的应用。
+- 参数里的 `app`、或者地址指向的任务、执行，不在它看得到的应用里时回 403（`没有权限看应用 xxx`）。
+
+管理员不受限制。
+
 ### 6.1 登录
 
 | 接口 | 请求体 | 说明 |
 | --- | --- | --- |
-| `POST /auth/login` | `{ "userName", "password" }` | 返回 `access_token`、`refresh_token`、`token_type`（`Bearer`）、`expires_in`（秒）和管理员信息 |
+| `POST /auth/login` | `{ "userName", "password" }` | 返回 `access_token`、`refresh_token`、`token_type`（`Bearer`）、`expires_in`（秒）和账号信息（形状见下）。账号被停用时回 403 |
 | `POST /auth/refresh` | `{ "refresh_token" }` | 换一对新令牌 |
 | `POST /auth/logout` | `{ "refresh_token" }` | 让这个刷新令牌失效 |
-| `GET /auth/profile` | — | 当前管理员 |
+| `GET /auth/profile` | — | 当前登录的账号 |
 | `PUT /auth/password` | `{ "oldPassword", "newPassword" }` | 改密码；改完所有已登录的控制台都掉线 |
 
-管理员用户名不区分大小写。用户名和密码只要求不为空、不含空白字符，长度和字符都不限（用户名最长 63 字节，是存放的那一列的宽度）。
+账号信息：`{ "id", "userName", "role", "enabled", "permissions", "apps", "createdAt", "updatedAt" }`。
+`role` 是 `admin`（管理员）或者 `user`（普通用户）；`permissions` 是勾上的菜单权限的编号，`apps` 是应用权限（能看的应用），管理员这两栏都是空数组（不受限制）。
+
+用户名不区分大小写。用户名和密码只要求不为空、不含空白字符，长度和字符都不限（用户名最长 63 字节，是存放的那一列的宽度）。
 访问令牌 2 小时，刷新令牌 7 天。输错密码不限制次数。
 
 ### 6.2 总览
@@ -308,6 +319,8 @@ Java Starter 的 `job-center.auto-create`、`job-center.timezone`、`job-center.
 | `DELETE /instances` | `app`、`address`（都必填） | 移除一个**离线**的实例：删掉它的登记和它上报的任务清单，任务档案和执行记录不动。实例还在线时回 409（它下一次心跳又会回来，要先停掉执行器），没有这个实例回 404。执行器之后还报心跳，会重新登记上来 |
 | `POST /instances/cleanup` | 请求体 `{ "app" }`（可省） | 移除全部离线的实例，给了 `app` 只移除这个应用的。执行器换地址重启、容器重建之后，旧地址的实例会一直留在列表里，用它一次清掉。`data` 是 `{ "removed": 移除了几个 }` |
 | `GET /reported` | `app`（必填） | 应用在线实例上报的任务清单（合起来去重）。每项是任务设置加 `registered`（已建档时另有 `jobId`）和 `from`（哪些实例上报了它）。应用不在线时是空数组。 |
+
+`/apps`、`/instances` 对普通用户只返回它看得到的应用。
 
 ### 6.3 任务
 
@@ -374,15 +387,93 @@ Java Starter 的 `job-center.auto-create`、`job-center.timezone`、`job-center.
 不是分片广播的执行没有 `shardTotal`。`merged` 只在「立即执行」的返回里出现：这一次触发并进了已经在等的那一条。
 失败原因在 `error` 里；`killed`、`lost`、`skipped` 的 `error` 是中心写的原因。
 
+### 6.5 用户和操作记录
+
+`/users` 下的接口只有**管理员**能调，普通用户回 403。
+
+| 接口 | 请求体 | 说明 |
+| --- | --- | --- |
+| `GET /users` | — | 全部账号，建得早的在前。每项是账号信息（见 6.1） |
+| `POST /users` | `{ "userName", "password", "role", "permissions", "apps" }`，后三项可省 | 新建。`role` 不写是 `user`。普通用户的 `permissions` 不写是默认的那一套（各页面的查看、任务和执行记录下的全部操作、报表的下载图片和导出数据），`apps` 不写是空的（什么应用都看不到）。用户名已经有了回 409 |
+| `PUT /users/:id` | 只带要改的项：`password`、`role`、`permissions`、`apps`、`enabled` | 修改。给了密码就改密码，并让它所有的登录失效；停用（`enabled: false`）也是。只改菜单权限和应用权限，对方不用重新登录，马上生效 |
+| `POST /users/:id/password` | `{ "newPassword" }` | 重置密码，并让它所有的登录失效 |
+| `DELETE /users/:id` | — | 删除。它的操作记录留着 |
+
+菜单权限的编号（页面加动作）：
+
+| 页面 | 菜单权限的编号 |
+| --- | --- |
+| 概览 | `overview:view` |
+| 任务 | `jobs:view`、`jobs:create`、`jobs:update`、`jobs:enable`、`jobs:run`、`jobs:delete` |
+| 执行记录 | `runs:view`、`runs:kill`、`runs:download_log`、`runs:export` |
+| 执行器 | `executors:view`、`executors:cleanup` |
+| 报表 | `report:view`、`report:download_image`、`report:export_data` |
+| 告警记录 | `alerts:view` |
+| 告警设置 | `alert-settings:view`、`alert-settings:update`、`alert-settings:test` |
+| 操作记录 | `audit:view` |
+
+- 登录、刷新令牌、改自己的密码、`GET /system/info`、`GET /apps` 登录了就能调；`GET /stats/runs` 概览和报表的「查看」有哪个都行。
+- 普通用户勾了某个页面的某项菜单权限时，这个页面的 `view` 自动一起勾上。
+- 最后一个启用的管理员不能停用、不能改成普通用户、不能删除，回 400；不能停用或删除当前登录的账号，回 400。
+- 部署后第一次启动建的那个账号是管理员；从老版本升级上来的，库里原来的管理员自动是管理员。
+
+| 接口 | 参数 | 说明 |
+| --- | --- | --- |
+| `GET /audit` | `page`、`pageSize`；可选的筛选：`userName`（精确匹配）、`keyword`（在做了什么、对谁做的里找）、`from`、`to`（RFC 3339，`from` 含、`to` 不含，可以只给一个） | 操作记录，新的在前。每项 `{ "id", "userName", "action", "detail", "ip", "createdAt" }`。保留 90 天 |
+
+### 6.6 告警
+
+告警设置存在中心的数据库里，整个中心一份：什么时候通知、发到哪些渠道、每个渠道的地址和凭据。
+
+| 接口 | 参数 | 说明 |
+| --- | --- | --- |
+| `GET /alerts/settings` | — | 告警设置。签名密钥和邮箱密码不回真值：是空字符串，由 `secretSet`、`passwordSet` 说明库里有没有存 |
+| `PUT /alerts/settings` | 整份设置（见下） | 覆盖保存。签名密钥、邮箱密码留空表示不改；换了 Webhook 地址的机器人，原来的密钥不再沿用。设置不合法回 400，说明哪一项不对 |
+| `POST /alerts/test` | `{ "settings": { … }, "channel": "feishu" }` | 按 `settings` 里的值往 `channel` 发一条测试消息，不保存。`channel` 是 `wecom`、`feishu`、`dingtalk`、`email` 之一，密钥和密码留空时用库里存的。这个渠道的地址、凭据不完整回 400；发送失败也是 400，`msg` 里是原因 |
+| `GET /alerts/events` | `page`、`pageSize`；可选的筛选：`status`（`pending`、`sent`、`failed`）、`kind`（`fail`、`recover`、`offline`、`online`）、`from`、`to`（RFC 3339，出事时刻的范围：`from` 含、`to` 不含） | 告警记录，新的在前。保留 30 天 |
+
+设置（`alerts.Settings`）：
+
+```json
+{
+  "enabled": true, "failStreak": 1, "executorOffline": true, "silenceMinutes": 30,
+  "wecom":    { "enabled": true,  "webhook": "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=…", "secret": "", "secretSet": false },
+  "feishu":   { "enabled": false, "webhook": "", "secret": "", "secretSet": false },
+  "dingtalk": { "enabled": true,  "webhook": "https://oapi.dingtalk.com/robot/send?access_token=…", "secret": "", "secretSet": true },
+  "email": {
+    "enabled": true, "host": "smtp.qq.com", "port": 465, "encryption": "ssl",
+    "user": "jc@qq.com", "password": "", "passwordSet": true, "from": "jc@qq.com", "recipients": ["a@example.com"]
+  },
+  "updatedAt": "2026-12-29T09:00:00Z"
+}
+```
+
+- `enabled` 是总开关，关了之后什么都不记、什么都不发。
+- `failStreak`：任务连续失败几次才通知，`1` 是第一次失败就通知，`0` 是任务失败不通知。还会重试的那一次不算，重试也失败了才算一次。
+- `executorOffline`：一个应用的执行器全部离线时通知，恢复在线时再通知一声。
+- `silenceMinutes`：同一件事通知过之后，多少分钟内不重复通知；过了还在失败会再通知一次。任务恢复之后重新数。
+- 群机器人的地址要以各自固定的前缀开头：企业微信 `https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=`、飞书 `https://open.feishu.cn/open-apis/bot/v2/hook/`（国际版是 `https://open.larksuite.com/open-apis/bot/v2/hook/`）、钉钉 `https://oapi.dingtalk.com/robot/send?access_token=`。飞书、钉钉可以带签名密钥，机器人开了签名校验时用。
+- 邮件的 `encryption` 是 `ssl`（一般是 465 端口）、`starttls`（一般是 587）或者 `none`；`port` 不写时按它带出。`from` 不写就是登录账号。
+
+告警记录（`alerts.EventView`）是 `{ "id", "kind", "title", "text", "status", "error", "attempts", "created", "sent" }`。
+`kind` 是 `fail`（任务失败）、`recover`（任务恢复）、`offline`（执行器全部离线）、`online`（恢复在线）；`status` 是 `pending`（待发送）、`sent`（已发送）、`failed`（重试之后仍发送失败，原因在 `error`，试过的次数在 `attempts`）。
+发送失败的按 10 秒、30 秒、1 分钟、5 分钟各重试一次；一个钟头里最多记 50 条，再多就不记了。
+
+### 6.7 指标 `GET /metrics`
+
+给 Prometheus 抓的，Prometheus 的文本格式。**不用登录**，也不在 `/api/v1` 下面，和页面在同一个端口上。
+给了哪些指标、怎么接进 Prometheus、现成的 Grafana 面板，见 README 的「指标」一节。
+
 ## 7. 状态码
 
 | 状态码 | 什么时候 |
 | --- | --- |
 | 200 | 成功 |
 | 400 | 请求内容不合法：JSON 读不出来、缺必填项、取值超范围、名字或定时表达式不合法 |
-| 401 | 没带令牌、令牌不对、令牌过期；或者用错了令牌的种类 |
+| 401 | 没带令牌、令牌不对、令牌过期；或者用错了令牌的种类。账号被停用之后，它原来的令牌也按无效算 |
+| 403 | 没有权限：普通用户没勾这项菜单权限，或者看不到这个应用；不是管理员却调了 `/users`；账号被停用时登录 |
 | 404 | 地址里的编号不存在 |
-| 409 | 冲突：登记的任务已经存在 |
+| 409 | 冲突：登记的任务已经存在；用户名已经被占用；要移除的实例还在线 |
 | 5xx | 中心内部出错，细节在日志里 |
 
 执行器接口不认管理员令牌，管理接口不认执行器接入令牌，都是 401。
