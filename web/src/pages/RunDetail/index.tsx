@@ -14,7 +14,7 @@ import type { LogLine } from "@/types";
 import "./detail.scss";
 
 const ACTIVE = new Set(["queued", "running"]);
-// 一次最多取多少行；页面上最多画多少行（再多的可以下载）
+// 单次请求的最大行数；界面最多渲染的行数（超出部分可下载）
 const PAGE = 500;
 const RENDER_CAP = 5000;
 
@@ -35,7 +35,7 @@ export default function RunDetail() {
   const r = run.data;
   const active = !!r && ACTIVE.has(r.status);
 
-  // ---- 日志：按行号往下取。cursor 是下一批的起点：-1 还没取，大于 0 是没取完，0 是取完了 ----
+  // ---- 日志：按行号增量拉取。cursor 为下一批的起点：-1 表示尚未拉取，大于 0 表示未读取完，0 表示已读取完 ----
   const [lines, setLines] = useState<LogLine[]>([]);
   const [cursor, setCursor] = useState(-1);
   const [logError, setLogError] = useState("");
@@ -50,7 +50,7 @@ export default function RunDetail() {
   const wasActive = useRef(false);
   cursorRef.current = cursor;
 
-  // 换了一条执行：在画之前就把日志清掉从头取，不让旧的游标用到新的执行上
+  // 切换执行记录时：在渲染前清空日志并从头拉取，避免旧游标作用于新的执行记录
   const [seen, setSeen] = useState(runId);
   if (seen !== runId) {
     setSeen(runId);
@@ -62,7 +62,7 @@ export default function RunDetail() {
     setLevel("all");
   }
 
-  // from 是 0 就从头取、整份替换；不是 0 就接在后面。quiet 是后台看着有没有新行，不转圈。
+  // from 为 0 时从头拉取并整体替换，否则追加到末尾。quiet 为后台检查新行，不显示加载状态。
   const load = async (from: number, quiet = false) => {
     const id = runId;
     if (!id || loadingId.current === id) return;
@@ -77,21 +77,21 @@ export default function RunDetail() {
       setCursor(page.next);
       setLogError("");
     } catch (e) {
-      if (idRef.current === id) setLogError(errorMessage(e, "日志没取到"));
+      if (idRef.current === id) setLogError(errorMessage(e, "日志加载失败"));
     } finally {
       if (loadingId.current === id) loadingId.current = "";
       if (idRef.current === id) setLogLoading(false);
     }
   };
 
-  // 没取完就接着取
+  // 未读取完时继续拉取
   useEffect(() => {
     if (cursor === -1) load(0);
     else if (cursor > 0) load(cursor);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [cursor, runId]);
 
-  // 取完之后执行还在跑：每 2 秒看一眼有没有新行；跑完的那一刻再补最后一眼
+  // 取完后执行仍在进行：每 2 秒检查一次新行；执行结束时再补取一次
   useEffect(() => {
     if (!active) return;
     const t = window.setInterval(() => {
@@ -107,7 +107,7 @@ export default function RunDetail() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [active]);
 
-  // 跟随到底部
+  // 跟随滚动到底部
   useEffect(() => {
     if (follow && logBox.current) logBox.current.scrollTop = logBox.current.scrollHeight;
   }, [lines, follow, wrap, level]);
@@ -130,18 +130,18 @@ export default function RunDetail() {
       await navigator.clipboard.writeText(text);
       message.success(`${what}已复制`);
     } catch {
-      message.error("复制失败，浏览器没让访问剪贴板");
+      message.error("复制失败，浏览器拒绝访问剪贴板");
     }
   };
 
-  // 下载的是中心存着的全部日志，页面上没画出来的那部分也在；文件开头带着这次执行的信息
+  // 下载内容为中心保存的全部日志，包含界面未渲染的部分；文件开头附带本次执行的信息
   const [downloading, setDownloading] = useState(false);
   const download = async () => {
     setDownloading(true);
     try {
       saveFile(await runsApi.logText(runId));
     } catch (e) {
-      message.error(errorMessage(e, "日志没下载下来"));
+      message.error(errorMessage(e, "日志下载失败"));
     } finally {
       setDownloading(false);
     }
@@ -165,9 +165,9 @@ export default function RunDetail() {
             <span className="state-icon">
               <FileUnknownOutlined />
             </span>
-            <h3>没取到这条执行记录</h3>
+            <h3>执行记录加载失败</h3>
             <p>
-              {errorMessage(run.error, "这条执行没取到")}
+              {errorMessage(run.error, "执行记录加载失败")}
               {runId && (
                 <>
                   <br />
@@ -175,13 +175,13 @@ export default function RunDetail() {
                 </>
               )}
               <br />
-              链接没错的话，多半是这条记录已经被清理掉了（执行记录只保留一段时间）。
+              链接无误时，该记录可能已被清理（执行记录仅保留一定天数）。
             </p>
             <div className="state-actions">
               <Link to="/runs">
-                <Button type="primary">回到执行记录</Button>
+                <Button type="primary">返回执行记录</Button>
               </Link>
-              <Button onClick={() => run.refresh()}>再试一次</Button>
+              <Button onClick={() => run.refresh()}>重试</Button>
             </div>
           </div>
         </section>
@@ -202,7 +202,7 @@ export default function RunDetail() {
         <section className="panel">
           <div className="panel-body state-box">
             <Spin />
-            <p>正在取这条执行记录</p>
+            <p>正在加载执行记录</p>
           </div>
         </section>
       </div>
@@ -217,7 +217,7 @@ export default function RunDetail() {
       <div className="page-head">
         <div>
           <Link className="crumb" to={jobRuns}>
-            <ArrowLeftOutlined /> 这个任务的执行记录
+            <ArrowLeftOutlined /> 该任务的执行记录
           </Link>
           <h1 className="page-title run-title">
             <span className="run-name">{r.jobName}</span>
@@ -227,7 +227,7 @@ export default function RunDetail() {
           <p className="page-sub">
             {TRIGGER_LABEL[r.trigger]}
             {r.operator ? `（${r.operator}）` : ""} · {fmtTime(r.triggered)} 触发
-            {r.finished ? ` · ${elapsed}跑完` : r.status === "queued" ? " · 排队中" : active ? " · 正在跑" : ""}
+            {r.finished ? ` · 耗时 ${elapsed}` : r.status === "queued" ? " · 待执行" : active ? " · 执行中" : ""}
           </p>
         </div>
         <div className="page-actions">
@@ -244,7 +244,7 @@ export default function RunDetail() {
 
       {run.error && <Alert className="notice" type="error" showIcon message={errorMessage(run.error, "刷新失败")} />}
 
-      {/* 最要紧的几件事排成一横条 */}
+      {/* 关键信息横条 */}
       <div className="fact-strip">
         <div>
           <div className="fact-label">状态</div>
@@ -268,13 +268,13 @@ export default function RunDetail() {
         )}
         <div>
           <div className="fact-label">开始</div>
-          <div className="fact-value num">{r.started ? fmtTime(r.started) : r.status === "queued" ? "排队中" : "—"}</div>
+          <div className="fact-value num">{r.started ? fmtTime(r.started) : r.status === "queued" ? "待执行" : "—"}</div>
         </div>
         <div>
           <div className="fact-label">耗时</div>
           <div className="fact-value num">
             {elapsed}
-            {active && r.status === "running" && <span className="faint"> · 还在跑</span>}
+            {active && r.status === "running" && <span className="faint"> · 执行中</span>}
           </div>
         </div>
         <div>
@@ -362,11 +362,11 @@ export default function RunDetail() {
               )}
               {lines.length === 0 && !logError && !logLoading && (
                 <div className="log-empty">
-                  {active ? "还没有日志。任务写了日志，这里会跟着出来。" : "这次执行没有日志。"}
-                  {r.logLines > 0 ? " 中心记着它有日志，可能已经被清理了。" : ""}
+                  {active ? "暂无日志。任务输出日志后在此处显示。" : "该次执行无日志。"}
+                  {r.logLines > 0 ? " 调度中心记录该执行存在日志，可能已被清理。" : ""}
                 </div>
               )}
-              {hiddenBefore > 0 && <div className="log-notice">前面的 {hiddenBefore} 行没有画出来，要看完整的请下载。</div>}
+              {hiddenBefore > 0 && <div className="log-notice">前 {hiddenBefore} 行未渲染，完整内容请下载。</div>}
               {lines.length > 0 && (
                 <div
                   className={`log-view ${wrap ? "is-wrap" : ""}`}
@@ -386,14 +386,14 @@ export default function RunDetail() {
                   ))}
                   {logLoading && (
                     <div className="log-notice">
-                      <Spin size="small" /> 取日志中
+                      <Spin size="small" /> 正在加载日志
                     </div>
                   )}
                 </div>
               )}
               {lines.length === 0 && logLoading && (
                 <div className="log-empty">
-                  <Spin size="small" /> 取日志中
+                  <Spin size="small" /> 正在加载日志
                 </div>
               )}
             </div>
@@ -439,15 +439,15 @@ export default function RunDetail() {
                 </div>
                 <div>
                   <dt>实例</dt>
-                  <dd>{r.address ? <span className="mono">{r.address}</span> : <span className="faint">还没分到实例</span>}</dd>
+                  <dd>{r.address ? <span className="mono">{r.address}</span> : <span className="faint">尚未分配实例</span>}</dd>
                 </div>
                 <div>
-                  <dt>限时</dt>
+                  <dt>超时时间</dt>
                   <dd>{fmtTimeout(r.timeoutSec)}</dd>
                 </div>
                 <div>
                   <dt>参数</dt>
-                  <dd>{r.param ? <span className="code">{r.param}</span> : <span className="faint">没有</span>}</dd>
+                  <dd>{r.param ? <span className="code">{r.param}</span> : <span className="faint">无</span>}</dd>
                 </div>
                 <div>
                   <dt>执行 ID</dt>

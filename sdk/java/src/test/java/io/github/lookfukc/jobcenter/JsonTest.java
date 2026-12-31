@@ -15,7 +15,7 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-/** 自己写的 JSON 读写：类型、严格程度、转义、嵌套上限。 */
+/** 内置 JSON 读写：类型、严格程度、转义、嵌套上限。 */
 class JsonTest {
 
     @Test
@@ -40,7 +40,7 @@ class JsonTest {
         List<Object> b = Json.asArray(m.get("b"));
         assertEquals(Arrays.asList(1L, "x", Boolean.TRUE, null), b);
         assertEquals(Boolean.FALSE, Json.asObject(m.get("a")).get("c"));
-        // string / integral：没有就是默认值，类型不对就报错
+        // string / integral：字段不存在时返回默认值，类型不符时抛出异常
         assertNull(Json.string(m, "nope"));
         assertEquals(5L, Json.integral(m, "nope", 5L));
         assertEquals(5L, Json.integral(Collections.singletonMap("n", 5.0), "n", 0L));
@@ -64,7 +64,7 @@ class JsonTest {
         for (int i = 0; i < Json.MAX_DEPTH; i++) {
             deep.append(']');
         }
-        assertEquals(1L, unwrap(Json.parse(deep.toString()), Json.MAX_DEPTH), "套了 MAX_DEPTH 层，剥 MAX_DEPTH 次才是 1");
+        assertEquals(1L, unwrap(Json.parse(deep.toString()), Json.MAX_DEPTH), "嵌套 MAX_DEPTH 层，解包 MAX_DEPTH 次后才是 1");
         assertThrows(Json.ParseException.class, () -> Json.parse("[" + deep + "]"));
     }
 
@@ -81,21 +81,21 @@ class JsonTest {
                 "tru", "\"abc", "\"a\nb\"", "\"\\q\"", "\"\\x41\"", "\"\\ud800\"", "\"\\udc00\"", "\"\\ud800x\"",
                 "\"\ud800\"", "{\"a\":1} extra", "1 2", "// 注释\n1", "<html>", "[1 2]" };
         for (String text : bad) {
-            Json.ParseException e = assertThrows(Json.ParseException.class, () -> Json.parse(text), "应该拒绝: " + text);
-            assertTrue(e.getMessage() != null && !e.getMessage().isEmpty(), "错误信息要说明哪里错了: " + text);
+            Json.ParseException e = assertThrows(Json.ParseException.class, () -> Json.parse(text), "应拒绝: " + text);
+            assertTrue(e.getMessage() != null && !e.getMessage().isEmpty(), "错误信息应说明错误位置: " + text);
         }
         assertThrows(Json.ParseException.class, () -> Json.parse(null));
     }
 
     @Test
     void errorMessagesSayWhatIsWrong() {
-        assertTrue(message(() -> Json.parse("{a:1}")).contains("对象的键要加双引号"));
+        assertTrue(message(() -> Json.parse("{a:1}")).contains("对象的键必须加双引号"));
         assertTrue(message(() -> Json.parse("01")).contains("前导 0"));
-        assertTrue(message(() -> Json.parse("{\"a\":1,\"b\":2 \"c\":3}")).contains("应该是 ',' 或 '}'"));
-        assertTrue(message(() -> Json.parse("{\"a\":1,}")).contains("不该有逗号"), "末尾多一个逗号要直接说出来");
-        assertTrue(message(() -> Json.parse("[1,]")).contains("不该有逗号"));
-        assertTrue(message(() -> Json.parse("[1 2]")).contains("应该是 ',' 或 ']'"));
-        assertTrue(message(() -> Json.parse("\"a\nb\"")).contains("控制字符要转义"));
+        assertTrue(message(() -> Json.parse("{\"a\":1,\"b\":2 \"c\":3}")).contains("应为 ',' 或 '}'"));
+        assertTrue(message(() -> Json.parse("{\"a\":1,}")).contains("不允许有逗号"), "末尾多余逗号应明确指出");
+        assertTrue(message(() -> Json.parse("[1,]")).contains("不允许有逗号"));
+        assertTrue(message(() -> Json.parse("[1 2]")).contains("应为 ',' 或 ']'"));
+        assertTrue(message(() -> Json.parse("\"a\nb\"")).contains("控制字符必须转义"));
         assertTrue(message(() -> Json.parse("\"\\ud800\"")).contains("低位代理项"));
         assertTrue(message(() -> Json.parse("1 2")).contains("多余的内容"));
         assertTrue(message(() -> Json.parse("{\"a\":\n01}")).contains("第 2 行"));
@@ -129,7 +129,7 @@ class JsonTest {
         Map<String, Object> loop = new LinkedHashMap<>();
         loop.put("self", loop);
         assertThrows(IllegalArgumentException.class, () -> Json.write(loop));
-        // 嵌套上限：对象和数组才算一层，最外面是第 0 层
+        // 嵌套上限：只有对象和数组算一层，最外层为第 0 层
         List<Object> ok = new ArrayList<>();
         List<Object> cur = ok;
         for (int i = 1; i < Json.MAX_DEPTH; i++) {

@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -35,6 +36,12 @@ const (
 	testSecret = "new-password-1"
 )
 
+// 每个用例都会创建登录服务并初始化用户，默认强度下这一步耗时过长，测试中降低密码哈希强度
+func TestMain(m *testing.M) {
+	auth.BcryptCost = 4
+	os.Exit(m.Run())
+}
+
 func newTestAPI(t *testing.T) (*API, *gin.Engine) {
 	t.Helper()
 	gin.SetMode(gin.TestMode)
@@ -60,7 +67,7 @@ func newTestAPI(t *testing.T) (*API, *gin.Engine) {
 	return a, a.Router()
 }
 
-// newJobServices 建任务和执行两个服务，接到一个假执行器上。
+// newJobServices 创建任务和执行两个服务，并连接到模拟执行器。
 func newJobServices(t *testing.T, cfg *config.Config, db *gorm.DB, settings *apps.Service) (*jobs.Service, *runs.Service) {
 	t.Helper()
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
@@ -71,13 +78,13 @@ func newJobServices(t *testing.T, cfg *config.Config, db *gorm.DB, settings *app
 	return jobSvc, runSvc
 }
 
-// call 发一个带管理员登录令牌的请求，返回状态码和响应体。
+// call 发送携带管理员访问令牌的请求，返回状态码和响应体。
 func call(t *testing.T, r http.Handler, method, path, token string, body any) (int, map[string]any) {
 	t.Helper()
 	return callExec(t, r, method, path, "", token, body)
 }
 
-// callExec 发一个带执行器接入令牌的请求，返回状态码和响应体。executorToken、adminToken 为空时对应的请求头不带。
+// callExec 发送携带执行器令牌的请求，返回状态码和响应体。executorToken、adminToken 为空时不设置对应的请求头。
 func callExec(t *testing.T, r http.Handler, method, path, executorToken, adminToken string, body any) (int, map[string]any) {
 	t.Helper()
 	var buf bytes.Buffer
@@ -131,38 +138,38 @@ func TestAuthEndpoints(t *testing.T) {
 	w := httptest.NewRecorder()
 	r.ServeHTTP(w, req)
 	if w.Code != http.StatusUnauthorized || !strings.HasPrefix(w.Header().Get("WWW-Authenticate"), "Bearer") {
-		t.Fatalf("没带令牌应回 401 并带 WWW-Authenticate: %d %q", w.Code, w.Header().Get("WWW-Authenticate"))
+		t.Fatalf("未携带令牌应返回 401 且包含 WWW-Authenticate: %d %q", w.Code, w.Header().Get("WWW-Authenticate"))
 	}
 	if status, body := call(t, r, http.MethodGet, "/api/v1/auth/profile", "not-a-token", nil); status != http.StatusUnauthorized || body["code"] != float64(401) {
-		t.Fatalf("乱写的令牌应回 401: %d %v", status, body)
+		t.Fatalf("无效的令牌应返回 401: %d %v", status, body)
 	}
 	if status, body := call(t, r, http.MethodPost, "/api/v1/auth/login", "", map[string]string{"userName": testUser, "password": "wrong-password"}); status != http.StatusUnauthorized || body["code"] != float64(401) {
-		t.Fatalf("密码错应回 401: %d %v", status, body)
+		t.Fatalf("密码错误应返回 401: %d %v", status, body)
 	}
 	if status, _ := call(t, r, http.MethodPost, "/api/v1/auth/login", "", map[string]string{"userName": testUser}); status != http.StatusUnauthorized {
-		t.Fatalf("没给密码应回 401（和密码错同样处理）: %d", status)
+		t.Fatalf("未提供密码应返回 401（与密码错误处理方式相同）: %d", status)
 	}
 	req = httptest.NewRequest(http.MethodPost, "/api/v1/auth/login", strings.NewReader("{"))
 	req.Header.Set("Content-Type", "application/json")
 	w = httptest.NewRecorder()
 	r.ServeHTTP(w, req)
 	if w.Code != http.StatusBadRequest {
-		t.Fatalf("请求体不是 JSON 应回 400: %d", w.Code)
+		t.Fatalf("请求体不是 JSON 应返回 400: %d", w.Code)
 	}
 
 	data := loginWith(t, r, testPass)
 	if str(data, "token_type") != "Bearer" || data["expires_in"] != float64(900) || str(data, "access_token") == "" {
-		t.Fatalf("登录应答不对: %v", data)
+		t.Fatalf("登录响应不正确: %v", data)
 	}
 	access, refresh := str(data, "access_token"), str(data, "refresh_token")
 
 	if status, body := call(t, r, http.MethodGet, "/api/v1/auth/profile", access, nil); status != http.StatusOK {
-		t.Fatalf("带令牌应能取到资料: %d %v", status, body)
+		t.Fatalf("携带令牌应能获取用户信息: %d %v", status, body)
 	} else if admin, _ := body["data"].(map[string]any); str(admin, "userName") != testUser {
-		t.Fatalf("资料里的用户名不对: %v", admin)
+		t.Fatalf("用户信息中的用户名不正确: %v", admin)
 	}
 
-	// 刷新：旧访问令牌作废。
+	// 刷新：旧访问令牌失效。
 	status, body := call(t, r, http.MethodPost, "/api/v1/auth/refresh", "", map[string]string{"refresh_token": refresh})
 	if status != http.StatusOK {
 		t.Fatalf("刷新: %d %v", status, body)
@@ -174,21 +181,21 @@ func TestAuthEndpoints(t *testing.T) {
 	access = str(fresh, "access_token")
 	refresh = str(fresh, "refresh_token")
 
-	// 改密码：所有登录失效，旧密码不能再登录。
+	// 修改密码：所有登录失效，旧密码无法再登录。
 	if status, body := call(t, r, http.MethodPut, "/api/v1/auth/password", access, map[string]string{"oldPassword": "wrong-password", "newPassword": testSecret}); status != http.StatusBadRequest || !strings.Contains(str(body, "msg"), "原密码不正确") {
-		t.Fatalf("原密码错应回 400 并说明原因: %d %v", status, body)
+		t.Fatalf("原密码错误应返回 400 并说明原因: %d %v", status, body)
 	}
 	if status, body := call(t, r, http.MethodPut, "/api/v1/auth/password", access, map[string]string{"oldPassword": testPass, "newPassword": testSecret}); status != http.StatusOK {
-		t.Fatalf("改密码: %d %v", status, body)
+		t.Fatalf("修改密码: %d %v", status, body)
 	}
 	if status, _ := call(t, r, http.MethodGet, "/api/v1/auth/profile", access, nil); status != http.StatusUnauthorized {
-		t.Fatalf("改密码后原来的登录应失效: %d", status)
+		t.Fatalf("修改密码后原有登录应失效: %d", status)
 	}
 	if status, _ := call(t, r, http.MethodPost, "/api/v1/auth/login", "", map[string]string{"userName": testUser, "password": testPass}); status != http.StatusUnauthorized {
-		t.Fatalf("旧密码不应再能登录: %d", status)
+		t.Fatalf("旧密码不应仍可登录: %d", status)
 	}
 
-	// 退出：带上刷新令牌，配对的访问令牌一起作废。
+	// 退出：携带刷新令牌，配对的访问令牌一并失效。
 	data = loginWith(t, r, testSecret)
 	access, refresh = str(data, "access_token"), str(data, "refresh_token")
 	if status, body := call(t, r, http.MethodPost, "/api/v1/auth/logout", access, map[string]string{"refresh_token": refresh}); status != http.StatusOK {
@@ -211,12 +218,12 @@ func TestSystemInfo(t *testing.T) {
 	}
 	info, _ := body["data"].(map[string]any)
 	if info["version"] != "test" || info["leader"] != true || info["dbDriver"] != "sqlite" || info["startedAt"] == "" {
-		t.Fatalf("系统信息不对: %v", info)
+		t.Fatalf("系统信息不正确: %v", info)
 	}
 	a.Leader = func() bool { return false }
 	_, body = call(t, r, http.MethodGet, "/api/v1/system/info", str(data, "access_token"), nil)
 	if info, _ = body["data"].(map[string]any); info["leader"] != false {
-		t.Fatalf("调度器说不是主实例时应如实返回: %v", info)
+		t.Fatalf("调度器报告非主实例时应返回 false: %v", info)
 	}
 }
 
@@ -234,10 +241,10 @@ func TestExecutorAuth(t *testing.T) {
 		return w.Code
 	}
 	if get("") != http.StatusUnauthorized || get("wrong-token-000000") != http.StatusUnauthorized {
-		t.Fatal("没有令牌或令牌不对应回 401")
+		t.Fatal("未携带令牌或令牌不正确应返回 401")
 	}
 	if get(testToken) != http.StatusOK {
-		t.Fatal("令牌正确应放行")
+		t.Fatal("令牌正确应通过校验")
 	}
 }
 
@@ -245,15 +252,15 @@ func TestUnknownRoutes(t *testing.T) {
 	_, r := newTestAPI(t)
 	status, body := call(t, r, http.MethodGet, "/api/v1/nope", "", nil)
 	if status != http.StatusNotFound || body["code"] != float64(404) {
-		t.Fatalf("不存在的接口应回 404 的统一响应体: %d %v", status, body)
+		t.Fatalf("不存在的接口应返回 404 的统一响应体: %d %v", status, body)
 	}
-	// 接口之外不认识的路径：构建过页面就交给页面路由（TestConsolePages 覆盖），没构建过要说明原因。
+	// 接口之外的未知路径：已构建控制台时交给控制台路由（TestConsolePages 覆盖），未构建时说明原因。
 	if console.Ready() {
 		return
 	}
 	w := httptest.NewRecorder()
 	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/jobs", nil))
-	if w.Code != http.StatusNotFound || !strings.Contains(w.Body.String(), "构建进来") {
-		t.Fatalf("控制台页面没构建进来时应说明原因: %d %s", w.Code, w.Body.String())
+	if w.Code != http.StatusNotFound || !strings.Contains(w.Body.String(), "控制台未构建") {
+		t.Fatalf("控制台未构建时应说明原因: %d %s", w.Code, w.Body.String())
 	}
 }

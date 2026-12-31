@@ -18,7 +18,7 @@ import (
 	"github.com/Lookfukc/job-center/internal/store"
 )
 
-// newService 建一份中心（一个任务服务），时钟定在 2026-12-01 08:00:00（UTC）。
+// newService 创建一个中心实例（一个任务服务），时钟固定为 2026-12-01 08:00:00（UTC）。
 func newService(t *testing.T) *Service {
 	t.Helper()
 	database := databaseForTest(t)
@@ -26,7 +26,7 @@ func newService(t *testing.T) *Service {
 	return newServiceOn(t, database, "test")
 }
 
-// wipeTestDB 清空 JOB_CENTER_TEST_DATABASE 指过去的那个测试库。没指时用的是临时目录里的 SQLite，本来就是空的。
+// wipeTestDB 清空 JOB_CENTER_TEST_DATABASE 指向的测试库。未设置时使用临时目录中的 SQLite，该库为空。
 func wipeTestDB(t *testing.T, database string) {
 	t.Helper()
 	if strings.TrimSpace(os.Getenv("JOB_CENTER_TEST_DATABASE")) == "" {
@@ -37,13 +37,13 @@ func wipeTestDB(t *testing.T, database string) {
 		t.Fatal(err)
 	}
 	defer store.Close(g)
-	if err := g.Exec("DROP TABLE IF EXISTS run_logs, job_runs, jobs, instances, app_settings, sessions, admins, locks").Error; err != nil {
+	if err := g.Exec("DROP TABLE IF EXISTS run_logs, job_runs, jobs, job_dependencies, instances, app_settings, sessions, admins, locks").Error; err != nil {
 		t.Fatal(err)
 	}
 }
 
-// newServiceOn 建一份名字是 instance 的中心，连着 database 这个库；不碰库里原有的东西。
-// 在同一个库上模拟两份中心时，两份的名字要不一样。
+// newServiceOn 创建实例标识为 instance 的中心实例，连接数据库 database，不改动数据库中已有的数据。
+// 在同一个库上模拟两个中心实例时，二者的实例标识须不同。
 func newServiceOn(t *testing.T, database, instance string) *Service {
 	t.Helper()
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
@@ -61,8 +61,8 @@ func newServiceOn(t *testing.T, database, instance string) *Service {
 	return s
 }
 
-// databaseForTest 是测试要连的数据库：设了 JOB_CENTER_TEST_DATABASE（mysql://… 或 postgres://…）就连那一个专门的测试库，
-// 没设就用临时目录里的 SQLite。
+// databaseForTest 返回测试使用的数据库：设置了 JOB_CENTER_TEST_DATABASE（mysql://… 或 postgres://…）时使用该测试库，
+// 未设置时使用临时目录中的 SQLite。
 func databaseForTest(t *testing.T) string {
 	if v := strings.TrimSpace(os.Getenv("JOB_CENTER_TEST_DATABASE")); v != "" {
 		return v
@@ -70,14 +70,14 @@ func databaseForTest(t *testing.T) string {
 	return config.SQLiteURL(filepath.Join(t.TempDir(), "job-center.db"))
 }
 
-// countRuns 数任务 jobID 一共有几次执行。
+// countRuns 返回任务 jobID 的执行记录总数。
 func countRuns(s *Service, jobID uint64) int64 {
 	var n int64
 	_ = s.db.Model(&model.JobRun{}).Where("job_id = ?", jobID).Count(&n).Error
 	return n
 }
 
-// 同一次到点只登记一遍：两份中心同时当主实例时，手上的任务快照是同一份，后登记的那一份推不动 next_trigger，就不再登记。
+// 同一次到点只创建一次执行记录：两个中心实例同时为主实例时，持有的任务快照相同，后创建执行记录的一方无法推进 next_trigger，因此不再创建。
 func TestCronOnceRegistersOnce(t *testing.T) {
 	s := newService(t)
 	ctx := context.Background()
@@ -93,46 +93,46 @@ func TestCronOnceRegistersOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 	if job.NextTrigger.IsZero() {
-		t.Fatal("自动建档时应算出下一次触发的时刻")
+		t.Fatal("自动注册时应计算下一次触发时刻")
 	}
 
-	// 第一份中心：到点的时刻是任务上记的 next_trigger。它把这个时刻推过去，登记了一次
+	// 第一个中心实例：到点时刻为任务记录的 next_trigger。推进该时刻并创建一次执行记录
 	run, err := s.cronOnce(ctx, &job, job.NextTrigger.Time)
 	if err != nil || run == nil {
-		t.Fatalf("到点应登记一次: %v, %v", run, err)
+		t.Fatalf("到点应创建一次执行记录: %v, %v", run, err)
 	}
 	var fresh model.Job
 	if err := s.db.First(&fresh, job.ID).Error; err != nil {
 		t.Fatal(err)
 	}
 	if !fresh.NextTrigger.After(job.NextTrigger) {
-		t.Fatalf("登记之后应把下一次触发的时刻推过去: 原来 %v，现在 %v", job.NextTrigger, fresh.NextTrigger)
+		t.Fatalf("创建执行记录后应推进下一次触发时刻: 原值 %v，现值 %v", job.NextTrigger, fresh.NextTrigger)
 	}
 
-	// 第二份中心：手上还是刚才那份快照，同一次到点不再登记，也不动 next_trigger
+	// 第二个中心实例：仍持有先前的快照，同一次到点不再创建执行记录，也不修改 next_trigger
 	again, err := s.cronOnce(ctx, &job, s.now())
 	if err != nil || again != nil {
-		t.Fatalf("同一次到点不应登记两遍: %v, %v", again, err)
+		t.Fatalf("同一次到点不应创建两次执行记录: %v, %v", again, err)
 	}
 	var kept model.Job
 	if err := s.db.First(&kept, job.ID).Error; err != nil {
 		t.Fatal(err)
 	}
 	if kept.NextTrigger.Millis() != fresh.NextTrigger.Millis() || countRuns(s, job.ID) != 1 {
-		t.Fatalf("第二份中心不应留下任何痕迹: next_trigger %v，执行 %d 次", kept.NextTrigger, countRuns(s, job.ID))
+		t.Fatalf("第二个中心实例不应产生任何变更: next_trigger %v，执行 %d 次", kept.NextTrigger, countRuns(s, job.ID))
 	}
 
-	// 下一次到点，拿着新的快照照常登记
+	// 下一次到点，使用新的快照照常创建执行记录
 	third, err := s.cronOnce(ctx, &kept, kept.NextTrigger.Time)
 	if err != nil || third == nil {
-		t.Fatalf("下一次到点应登记: %v, %v", third, err)
+		t.Fatalf("下一次到点应创建执行记录: %v, %v", third, err)
 	}
 	if n := countRuns(s, job.ID); n != 2 {
-		t.Fatalf("两次到点应登记两次，实际 %d 次", n)
+		t.Fatalf("两次到点应创建两次执行记录，实际 %d 次", n)
 	}
 }
 
-// 「覆盖」把在跑的执行全取出来：上千片在跑也全部顶掉。
+// 「覆盖」取出全部正在执行的执行：上千片正在执行时全部终止。
 func TestCoverKillsAllActiveRuns(t *testing.T) {
 	s := newService(t)
 	const n = 1200
@@ -155,21 +155,21 @@ func TestCoverKillsAllActiveRuns(t *testing.T) {
 	var killed []*model.JobRun
 	err := s.db.Transaction(func(tx *gorm.DB) error {
 		var err error
-		if run, killed, err = s.trigger(tx, job, model.TriggerManual, "admin", "", s.now()); err != nil {
+		if run, killed, err = s.trigger(tx, job, model.TriggerManual, "admin", "", s.now(), triggerOptions{}); err != nil {
 			return err
 		}
 		return nil
 	})
 	if err != nil || run == nil {
-		t.Fatalf("顶掉之后应登记新的这一次: %v, %v", run, err)
+		t.Fatalf("终止后应创建新的执行记录: %v, %v", run, err)
 	}
 	if len(killed) != n {
-		t.Errorf("在跑的 %d 片都应通知终止，实际 %d 片", n, len(killed))
+		t.Errorf("正在执行的 %d 片均应通知终止，实际 %d 片", n, len(killed))
 	}
 	var still int64
 	_ = s.db.Model(&model.JobRun{}).Where("job_id = ? AND status = ?", 7, model.RunRunning).Count(&still).Error
 	if still != 0 {
-		t.Errorf("不应还有在跑的: %d 片", still)
+		t.Errorf("不应仍有正在执行的: %d 片", still)
 	}
 	queued := 0
 	for _, r := range []model.JobRun{*run} {
@@ -178,11 +178,11 @@ func TestCoverKillsAllActiveRuns(t *testing.T) {
 		}
 	}
 	if queued != 1 || countRuns(s, 7) != int64(n+1) {
-		t.Errorf("应新排一条: 一共 %d 次执行", countRuns(s, 7))
+		t.Errorf("应新建一条排队中的执行记录: 共 %d 次执行", countRuns(s, 7))
 	}
 }
 
-// 「合并」只并进普通触发留下来的那一条：重试是上一次的收尾，分片广播展开出来的几片各跑各的，都不参与合并。
+// 「合并」只并入普通触发创建的那一条：重试是上一次执行的收尾，分片广播展开的分片各自独立执行，均不参与合并。
 func TestWaitingSkipsRetriesAndShards(t *testing.T) {
 	active := []model.JobRun{
 		{ID: "shard", Status: model.RunQueued, Trigger: model.TriggerManual, ShardTotal: 3},
@@ -191,9 +191,9 @@ func TestWaitingSkipsRetriesAndShards(t *testing.T) {
 		{ID: "wait", Status: model.RunQueued, Trigger: model.TriggerManual},
 	}
 	if i := waiting(active); i != 3 {
-		t.Errorf("应并进排在最前面的那一条普通的等待执行，下标 3，实际 %d", i)
+		t.Errorf("应并入排在最前面的一条普通排队执行，下标 3，实际 %d", i)
 	}
 	if i := waiting(active[:3]); i != -1 {
-		t.Errorf("重试和分片不算在等的那一条，应返回 -1，实际 %d", i)
+		t.Errorf("重试和分片不视为排队中的执行，应返回 -1，实际 %d", i)
 	}
 }

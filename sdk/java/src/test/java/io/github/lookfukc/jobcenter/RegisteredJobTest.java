@@ -14,7 +14,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-/** 登记信息：两种写法的默认值、报给中心的清单、登记时的校验。 */
+/** 注册信息：两种写法的默认值、上报给中心的清单、注册时的校验。 */
 class RegisteredJobTest {
 
     static class Annotated {
@@ -45,7 +45,7 @@ class RegisteredJobTest {
         assertEquals("annotated", d.toString());
         assertEquals("", d.title);
         assertEquals(0, d.timeoutSec);
-        // 没写 handler 的 JobDefinition：登记时就报错，不会等到跑的时候
+        // 未设置 handler 的 JobDefinition：注册时即报错，不会延迟到执行时
         IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
                 () -> RegisteredJob.fromDefinition(JobDefinition.builder().name("nohandler").build(), "JobDefinition bean nohandler"));
         assertTrue(e.getMessage().contains("没有任务方法"), e.getMessage());
@@ -76,12 +76,12 @@ class RegisteredJobTest {
     void durationsRoundUpToWholeSecondsAndZeroOrNegativeMeansZero() {
         JobDefinition d = def("d").timeout(Duration.ofNanos(1)).retryInterval(Duration.ofMillis(2500))
                 .timeoutSec(120).retryIntervalSec(30).build();
-        assertEquals(120, d.timeoutSec(), "后写的覆盖先写的");
+        assertEquals(120, d.timeoutSec(), "后设置的值覆盖先设置的");
         assertEquals(30, d.retryIntervalSec());
         assertEquals(1, def("a").timeout(Duration.ofNanos(1)).build().timeoutSec());
         assertEquals(1, def("b").retryInterval(Duration.ofNanos(1)).build().retryIntervalSec());
-        assertEquals(3, def("b").retryInterval(Duration.ofMillis(2500)).build().retryIntervalSec(), "2.5 秒算 3 秒");
-        assertEquals(2, def("c").timeout(Duration.ofMillis(2000)).build().timeoutSec(), "正好 2 秒就是 2");
+        assertEquals(3, def("b").retryInterval(Duration.ofMillis(2500)).build().retryIntervalSec(), "2.5 秒视为 3 秒");
+        assertEquals(2, def("c").timeout(Duration.ofMillis(2000)).build().timeoutSec(), "正好 2 秒时为 2");
     }
 
     @Test
@@ -125,9 +125,9 @@ class RegisteredJobTest {
                     () -> RegisteredJob.fromDefinition(((JobDefinition.Builder) c[0]).build(), "测试"), String.valueOf(c[1]));
             assertTrue(e.getMessage().contains((String) c[1]), c[1] + " → " + e.getMessage());
         }
-        // 汉字按字算，不按字节算
+        // 汉字按字符计数，不按字节计数
         assertEquals(repeat('字', 127), RegisteredJob.fromDefinition(def("han").title(repeat('字', 127)).build(), "测试").title);
-        // 校验时带上来源，报错好找
+        // 校验信息包含来源，便于定位错误
         IllegalArgumentException where = assertThrows(IllegalArgumentException.class,
                 () -> RegisteredJob.fromDefinition(def("ok").retryCount(99).build(), "JobDefinition bean mine"));
         assertTrue(where.getMessage().contains("JobDefinition bean mine"), where.getMessage());
@@ -137,14 +137,14 @@ class RegisteredJobTest {
     void specsKeepTheGivenOrderAndInvokingTurnsTheReturnValueIntoText() throws Throwable {
         RegisteredJob b = RegisteredJob.fromDefinition(def("b").handler(ctx -> "b:" + ctx.param()).build(), "b");
         RegisteredJob a = RegisteredJob.fromDefinition(def("a").handler(ctx -> null).build(), "a");
-        // 顺序由调用方定（执行器里按名字排好再传进来），这里原样输出
+        // 顺序由调用方决定（执行器中按名称排序后传入），此处按原顺序输出
         List<Object> specs = RegisteredJob.specs(Arrays.asList(b, a));
         assertEquals("b", ((Map<?, ?>) specs.get(0)).get("name"));
         assertEquals("a", ((Map<?, ?>) specs.get(1)).get("name"));
         JobContext context = new Run("r", "demo", b, "b", "p", 0, 0).ctx;
         assertEquals("b:p", b.invoke(context));
         assertEquals("", a.invoke(context));
-        // 任务方法抛的异常原样穿出来
+        // 任务方法抛出的异常直接传递，不包装
         RegisteredJob boom = RegisteredJob.fromDefinition(def("boom").handler(ctx -> {
             throw new IllegalStateException("boom");
         }).build(), "boom");

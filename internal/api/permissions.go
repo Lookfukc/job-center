@@ -13,10 +13,11 @@ import (
 	"github.com/Lookfukc/job-center/internal/respond"
 )
 
-// statsRoute 是执行统计的接口。概览和报表都调它，所以两个页面的「查看」任有一个就能调。
+// statsRoute 是执行统计接口。概览和报表都调用该接口，因此持有概览或报表任一「查看」权限即可调用。
 const statsRoute = "GET /stats/runs"
 
-// permRoutes 是各个接口要哪项功能：请求方法加路由模板 → 功能的编号。没列在这里的接口（登录、改自己的密码、系统信息、应用一览）登录了就能调。
+// permRoutes 记录各接口所需的权限：请求方法加路由模板 → 权限编号。
+// 未列出的接口（登录、修改自身密码、系统信息、应用列表）登录后即可调用。
 var permRoutes = map[string]string{
 	"GET /instances":          model.PermExecutorsView,
 	"DELETE /instances":       model.PermExecutorsCleanup,
@@ -38,23 +39,33 @@ var permRoutes = map[string]string{
 	"GET /runs/:runId/log.txt": model.PermRunsDownloadLog,
 	"POST /runs/:runId/kill":   model.PermRunsKill,
 	"GET /logs/export":         model.PermRunsExport,
+	"POST /runs/delete":        model.PermRunsDelete,
+	"POST /runs/clear":         model.PermRunsDelete,
 
-	"GET /alerts/settings": model.PermAlertSettingsView,
-	"PUT /alerts/settings": model.PermAlertSettingsUpdate,
-	"POST /alerts/test":    model.PermAlertSettingsTest,
-	"GET /alerts/events":   model.PermAlertsView,
+	"GET /report/schedule": model.PermReportView,
+	"PUT /report/schedule": model.PermReportSchedule,
+	"POST /report/send":    model.PermReportSchedule,
 
-	"GET /audit": model.PermAuditView,
+	"GET /alerts/settings":       model.PermAlertSettingsView,
+	"PUT /alerts/settings":       model.PermAlertSettingsUpdate,
+	"POST /alerts/test":          model.PermAlertSettingsTest,
+	"GET /alerts/events":         model.PermAlertsView,
+	"POST /alerts/events/delete": model.PermAlertsDelete,
+	"POST /alerts/events/clear":  model.PermAlertsDelete,
 
-	// 概览和报表都调它：两个页面的「查看」任有一个就行，下面单独判
+	"GET /apps/:app/dependencies": model.PermDependenciesView,
+
+	"GET /operation-logs": model.PermAuditView,
+
+	// 概览和报表都调用该接口：持有概览或报表任一「查看」权限即可，下方单独判断
 	"GET /stats/runs": model.PermReportView,
 }
 
-// requirePerm 按这次请求的接口，查当前登录的账号有没有对应的功能。页面上的按钮是按同一份勾选显示的，
-// 这里是给直接调接口的请求兜底。
+// requirePerm 按请求的接口检查当前登录用户是否拥有对应权限。控制台的按钮按同一份权限数据显示，
+// 本中间件用于拦截直接调用接口的请求。
 func (a *API) requirePerm() gin.HandlerFunc {
 	return func(c *gin.Context) {
-		// FullPath 带着组的前缀（/api/v1/jobs），表里写的是组里的路径
+		// FullPath 包含路由组前缀（/api/v1/jobs），表中记录的是组内路径
 		route := c.Request.Method + " " + strings.TrimPrefix(c.FullPath(), "/api/v1")
 		perm := permRoutes[route]
 		if perm == "" {
@@ -75,11 +86,11 @@ func (a *API) requirePerm() gin.HandlerFunc {
 	}
 }
 
-// requireAdmin 只让管理员过去。
+// requireAdmin 只允许管理员访问。
 func requireAdmin() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		if !auth.Admin(c).IsAdmin() {
-			respond.Fail(c, nil, apperr.New(http.StatusForbidden, "只有管理员能管理用户"))
+			respond.Fail(c, nil, apperr.New(http.StatusForbidden, "仅管理员可管理用户"))
 			c.Abort()
 			return
 		}
@@ -87,12 +98,12 @@ func requireAdmin() gin.HandlerFunc {
 	}
 }
 
-// denyApp 在当前账号看不到这个应用时回 403。
+// denyApp 在当前用户无权访问该应用时返回 403。
 func denyApp(c *gin.Context, admin *model.Admin, app string) {
-	respond.Fail(c, nil, apperr.New(http.StatusForbidden, "没有权限看应用 %s", app))
+	respond.Fail(c, nil, apperr.New(http.StatusForbidden, "没有权限：应用 %s", app))
 }
 
-// ownsApp 说明当前账号能不能看这个应用；不能时已经回过错了。
+// ownsApp 判断当前用户是否有权访问该应用；无权时已返回错误响应。
 func ownsApp(c *gin.Context, admin *model.Admin, app string) bool {
 	if admin.SeesApp(app) {
 		return true
@@ -101,7 +112,7 @@ func ownsApp(c *gin.Context, admin *model.Admin, app string) bool {
 	return false
 }
 
-// ownsJob 取出这个任务，并确认当前账号能看它所在的应用；取不到或者不能看时已经回过错了。
+// ownsJob 读取任务并确认当前用户有权访问其所属应用；读取失败或无权时已返回错误响应。
 func (a *API) ownsJob(c *gin.Context, id uint64) (jobs.View, bool) {
 	view, err := a.jobs.Get(c.Request.Context(), id)
 	if err != nil {
@@ -114,7 +125,7 @@ func (a *API) ownsJob(c *gin.Context, id uint64) (jobs.View, bool) {
 	return view, true
 }
 
-// ownsRun 同 ownsJob，对一次执行。
+// ownsRun 与 ownsJob 相同，针对一次执行。
 func (a *API) ownsRun(c *gin.Context) (*model.JobRun, bool) {
 	run, err := a.runs.Get(c.Request.Context(), c.Param("runId"))
 	if err != nil {
@@ -127,7 +138,7 @@ func (a *API) ownsRun(c *gin.Context) (*model.JobRun, bool) {
 	return run, true
 }
 
-// visible 只留当前账号能看的应用的那几项。
+// visible 只保留当前用户有权访问的应用的项。
 func visible[T any](admin *model.Admin, items []T, appOf func(T) string) []T {
 	if admin.IsAdmin() {
 		return items

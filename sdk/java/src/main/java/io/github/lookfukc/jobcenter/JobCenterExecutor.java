@@ -35,46 +35,46 @@ import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 
 /**
- * 执行器：在自己的端口上接中心的 /run、/kill、/run/:id/status，按时报心跳，跑任务、推日志、报结果。
- * 日志攒够一批或到了间隔就单独推给中心，不等任务结束；结果和错误都会报回去，中心暂时联系不上时重试。
+ * 执行器：在自身端口上接收中心的 /run、/kill、/run/:id/status 请求，按时上报心跳，执行任务、推送日志、上报结果。
+ * 日志凑满一批或到达间隔即单独推送给中心，不等待任务结束；结果和错误均会上报，中心暂时无法连接时重试。
  *
- * <p>用法：构造（会校验配置）→ {@link #register(JobDefinition)} 登记任务 → {@link #start()} → {@link #stop()}。
- * 停了还能再启动（Spring 容器 stop 之后再 start 的时候用得上）；正在运行时不能再启动。
- * 所有线程都是守护线程，名字以 job-center- 开头。
+ * <p>用法：构造（会校验配置）→ {@link #register(JobDefinition)} 注册任务 → {@link #start()} → {@link #stop()}。
+ * 停止后可再次启动（用于 Spring 容器 stop 之后再次 start 的场景）；运行中不支持再次启动。
+ * 所有线程均为守护线程，名称以 job-center- 开头。
  *
- * <p>这个类不依赖 Spring 容器，Spring 装配在 {@code JobCenterAutoConfiguration} 里。
+ * <p>本类不依赖 Spring 容器，Spring 装配见 {@code JobCenterAutoConfiguration}。
  */
 public final class JobCenterExecutor {
-    /** 令牌所在的请求头。 */
+    /** 携带令牌的请求头。 */
     public static final String TOKEN_HEADER = CenterClient.TOKEN_HEADER;
-    /** 中心发来的请求体最多读这么多。 */
+    /** 中心请求体的最大读取字节数。 */
     static final int MAX_REQUEST_BYTES = 1 << 20;
-    /** 关闭时给每一次「没跑完」的执行报结果，最多花这么久。 */
+    /** 关闭时为每个「未完成」的执行上报结果的总时长上限。 */
     private static final Duration SHUTDOWN_REPORT_BUDGET = Duration.ofSeconds(5);
 
-    /** 日志多久推一次。 */
+    /** 日志推送间隔。 */
     private Duration flushInterval = Duration.ofSeconds(2);
-    /** 攒够多少行就推。 */
+    /** 触发推送的行数阈值。 */
     private int flushLines = 64;
-    /** 结束的执行留多久给中心查状态。 */
+    /** 已结束的执行保留多久供中心查询状态。 */
     private Duration keepFinished = Duration.ofMinutes(10);
-    /** 内存里最多留多少次执行。 */
+    /** 内存中最多保留的执行数。 */
     private int maxKept = 1000;
-    /** 结果报不出去时最多重试多久。 */
+    /** 结果上报失败时的最长重试时间。 */
     private Duration reportTTL = Duration.ofHours(1);
-    /** 心跳失败后多久重试。 */
+    /** 心跳失败后的重试间隔。 */
     private Duration retryHeartbeat = Duration.ofSeconds(10);
-    /** 中心没说间隔时按多久。 */
+    /** 中心未指定间隔时使用的心跳间隔。 */
     private Duration defaultHeartbeat = Duration.ofSeconds(30);
 
     private final JobCenterSettings settings;
     private final Log log = LogFactory.getLog(JobCenterExecutor.class);
-    /** 每次启动换一个新的（停的时候会把它关掉）。 */
+    /** 每次启动时创建新的实例（停止时关闭）。 */
     private CenterClient center;
     private final Object registryLock = new Object();
     private final TreeMap<String, RegisteredJob> jobs = new TreeMap<>();
     private final ConcurrentHashMap<String, Run> runs = new ConcurrentHashMap<>();
-    /** 所有往中心发的 HTTP（推日志、报结果）都排这一个队：同一次执行的日志顺序才不会乱。 */
+    /** 所有发往中心的 HTTP 请求（推送日志、上报结果）共用此锁：保证同一次执行的日志顺序。 */
     private final ReentrantLock sendLock = new ReentrantLock();
     private final Object flushSignal = new Object();
     private static final SecureRandom RANDOM = new SecureRandom();
@@ -89,10 +89,10 @@ public final class JobCenterExecutor {
     private Thread flusherThread;
     private String address;
 
-    /** 建执行器。会校验配置（配了中心地址才校验），不合规直接抛 IllegalArgumentException。 */
+    /** 创建执行器。会校验配置（配置了中心地址时才校验），不合规时直接抛出 IllegalArgumentException。 */
     public JobCenterExecutor(JobCenterSettings settings) {
         if (settings == null) {
-            throw new IllegalArgumentException("settings 不能是 null");
+            throw new IllegalArgumentException("settings 不得为 null");
         }
         settings.validate();
         this.settings = settings;
@@ -129,7 +129,7 @@ public final class JobCenterExecutor {
         this.defaultHeartbeat = d;
     }
 
-    /** 现在心跳的间隔（中心上次说的，或者默认值）。 */
+    /** 当前心跳间隔（中心上次指定的值或默认值）。 */
     Duration heartbeatInterval() {
         return heartbeatInterval;
     }
@@ -138,22 +138,22 @@ public final class JobCenterExecutor {
 
     // ------------------------------------------------------------------ 任务
 
-    /** 登记一个任务。名字重复抛 IllegalArgumentException。启动之后也能登记，下一次心跳就带上。 */
+    /** 注册一个任务。名称重复时抛出 IllegalArgumentException。启动后也可注册，下一次心跳即携带。 */
     public void register(JobDefinition job) {
         if (job == null) {
-            throw new IllegalArgumentException("任务不能是 null");
+            throw new IllegalArgumentException("任务不得为 null");
         }
         register(RegisteredJob.fromDefinition(job, "JobDefinition"));
     }
 
-    /** 已经登记的任务名，按字母排。 */
+    /** 已注册的任务名，按字母排序。 */
     public List<String> jobNames() {
         synchronized (registryLock) {
             return new ArrayList<>(jobs.keySet());
         }
     }
 
-    /** 登记一个已经校验过的任务（Spring 那边扫出来的）。 */
+    /** 注册一个已校验的任务（由 Spring 扫描得到）。 */
     void register(RegisteredJob job) {
         synchronized (registryLock) {
             RegisteredJob old = jobs.get(job.name);
@@ -178,7 +178,7 @@ public final class JobCenterExecutor {
 
     // ------------------------------------------------------------------ 生命周期
 
-    /** 报给中心的地址（host:port）。启动之后才有意义。 */
+    /** 上报给中心的地址（host:port）。启动后有效。 */
     public String address() {
         return address;
     }
@@ -187,15 +187,15 @@ public final class JobCenterExecutor {
         return running;
     }
 
-    /** 启动：监听端口、起心跳。正在运行时再启动抛 IllegalStateException；停了之后可以再启动。 */
+    /** 启动：监听端口、启动心跳。运行中再次启动抛出 IllegalStateException；停止后可再次启动。 */
     public synchronized void start() {
         if (running) {
             throw new IllegalStateException("执行器已经在运行");
         }
         if (settings.server().isEmpty()) {
-            // 没有中心地址就没有可报的心跳：让调用方别启动（Spring 装配里就是不启动、打一行 WARN），
-            // 而不是起一个永远报不出去的执行器。
-            throw new IllegalStateException("没有配置调度中心地址 job-center.server，执行器不能启动");
+            // 未配置中心地址时无心跳可上报：要求调用方不启动（Spring 装配中不启动并输出一行 WARN），
+            // 而非启动一个始终无法上报的执行器。
+            throw new IllegalStateException("未配置调度中心地址 job-center.server，执行器无法启动");
         }
         settings.validate();
         int port = settings.port();
@@ -226,7 +226,7 @@ public final class JobCenterExecutor {
                 + " jobs=" + snapshotJobs().size());
     }
 
-    /** 停止：不再接新执行，取消在跑的任务，等它们收尾并报结果，等不到的就按失败报。可以重复调。 */
+    /** 停止：不再接收新执行，取消运行中的任务，等待其结束并上报结果，超时未结束的按失败上报。可重复调用。 */
     public void stop() {
         synchronized (this) {
             if (!running) {
@@ -259,7 +259,7 @@ public final class JobCenterExecutor {
         joinQuietly(fl, 1000);
         List<Run> active = unfinishedRuns();
         if (!active.isEmpty()) {
-            log.info("执行器退出，等任务收尾 running=" + active.size() + " wait=" + settings.shutdownTimeout());
+            log.info("执行器停止，等待任务结束 running=" + active.size() + " wait=" + settings.shutdownTimeout());
         }
         for (Run r : active) {
             r.cancel();
@@ -277,9 +277,9 @@ public final class JobCenterExecutor {
                 break;
             }
         }
-        // 等不到的：按失败报给中心，每次最多 5 秒
+        // 等待超时仍未结束的任务：按失败上报给中心，每次最多 5 秒
         for (Run r : unfinishedRuns()) {
-            if (r.markFinished(Run.FAILED, "", "执行器关闭，任务没有跑完")) {
+            if (r.markFinished(Run.FAILED, "", "执行器关闭，任务未执行完成")) {
                 report(r, SHUTDOWN_REPORT_BUDGET);
             }
         }
@@ -322,7 +322,7 @@ public final class JobCenterExecutor {
         return new InetSocketAddress(bind, port);
     }
 
-    /** 报给中心的地址：配置了 advertise 就用它；否则监听在某个网卡上就用那个网卡的 IP，监听所有网卡就挑第一个能用的。 */
+    /** 上报给中心的地址：配置了 advertise 时使用它；否则监听指定网卡时使用该网卡的 IP，监听所有网卡时取第一个可用的。 */
     private String resolveAddress(int actualPort) {
         String adv = settings.advertise();
         if (!adv.isEmpty()) {
@@ -340,7 +340,7 @@ public final class JobCenterExecutor {
     }
 
     /**
-     * 挑一个中心能访问到的本机 IPv4：第一个不是回环、不是链路本地地址的网卡 IP；都没有就 127.0.0.1。
+     * 选择一个中心可访问的本机 IPv4：第一个非回环、非链路本地地址的网卡 IP；均不存在时为 127.0.0.1。
      */
     static String detectHost() {
         try {
@@ -363,14 +363,14 @@ public final class JobCenterExecutor {
                 }
             }
         } catch (SocketException e) {
-            // 一个网卡都枚举不了就退回 127.0.0.1
+            // 无法枚举任何网卡时回退到 127.0.0.1
         }
         return "127.0.0.1";
     }
 
     // ------------------------------------------------------------------ 心跳
 
-    /** 心跳内容：应用、地址、显示名、版本、任务清单，以及这个应用在中心那边的设置。 */
+    /** 心跳内容：应用、地址、显示名、版本、任务清单，以及应用在中心的设置。 */
     private Map<String, Object> heartbeatPayload() {
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("app", settings.app());
@@ -382,7 +382,7 @@ public final class JobCenterExecutor {
             m.put("version", settings.version());
         }
         m.put("jobs", RegisteredJob.specs(snapshotJobs()));
-        // 随心跳报上去的应用设置：没写的项不带，中心按默认值算
+        // 随心跳上报的应用设置：未配置的项不携带，中心按默认值处理
         Map<String, Object> app = new LinkedHashMap<>();
         app.put("autoCreate", settings.autoCreate());
         if (settings.retentionDays() != 0) {
@@ -406,7 +406,7 @@ public final class JobCenterExecutor {
             try {
                 long sec = center.heartbeat(heartbeatPayload());
                 if (failing > 0) {
-                    log.info("调度中心重新连上 center=" + settings.server());
+                    log.info("已重新连接调度中心 center=" + settings.server());
                 }
                 failing = 0;
                 heartbeatInterval = sec <= 0 ? defaultHeartbeat : Duration.ofSeconds(sec);
@@ -414,9 +414,9 @@ public final class JobCenterExecutor {
             } catch (ApiException e) {
                 failing++;
                 if (failing == 1) {
-                    log.warn("报心跳失败，稍后重试 center=" + settings.server() + " err=" + e.getMessage());
+                    log.warn("心跳上报失败，稍后重试 center=" + settings.server() + " err=" + e.getMessage());
                 } else {
-                    log.debug("报心跳失败 center=" + settings.server() + " err=" + e.getMessage());
+                    log.debug("心跳上报失败 center=" + settings.server() + " err=" + e.getMessage());
                 }
                 wait = retryHeartbeat;
             }
@@ -426,7 +426,7 @@ public final class JobCenterExecutor {
         }
     }
 
-    /** 间隔减掉 10% 再加 0 到 20% 的随机量，也就是 ±10%：别让所有执行器同一秒去报心跳。 */
+    /** 间隔减去 10% 后再加 0 到 20% 的随机量，即 ±10%：避免所有执行器在同一时刻上报心跳。 */
     static Duration jitter(Duration d) {
         long nanos = d.toNanos();
         long tenth = nanos / 10;
@@ -443,7 +443,7 @@ public final class JobCenterExecutor {
         return !closing;
     }
 
-    /** 清掉结束太久的执行，结束的最多留 maxKept 条。 */
+    /** 清理结束时间过长的执行，已结束的最多保留 maxKept 条。 */
     private void prune() {
         long cutoff = System.nanoTime() - keepFinished.toNanos();
         List<Run> finished = new ArrayList<>();
@@ -469,7 +469,7 @@ public final class JobCenterExecutor {
         }
     }
 
-    // ------------------------------------------------------------------ 推日志
+    // ------------------------------------------------------------------ 推送日志
 
     private void flushLoop() {
         while (!closing) {
@@ -494,7 +494,7 @@ public final class JobCenterExecutor {
         }
     }
 
-    /** 攒够了行数就把推日志的线程叫醒，不用等满一个间隔。 */
+    /** 行数达到阈值时唤醒推送日志的线程，无需等待一个完整间隔。 */
     private void kick(Run r) {
         if (r.pendingLines() >= flushLines) {
             synchronized (flushSignal) {
@@ -503,7 +503,7 @@ public final class JobCenterExecutor {
         }
     }
 
-    /** 推一次。推上去了（或者没东西可推）返回 true；中心联系不上返回 false。 */
+    /** 推送一次。推送成功（或无待推送内容）返回 true；无法连接中心返回 false。 */
     private boolean flush(Run r) {
         sendLock.lock();
         try {
@@ -524,7 +524,7 @@ public final class JobCenterExecutor {
                 return true;
             } catch (ApiException e) {
                 if (e.isFinal()) {
-                    logAbandoned("推日志", r, e);
+                    logAbandoned("推送日志", r, e);
                     r.dropLogs();
                     return true;
                 }
@@ -537,9 +537,9 @@ public final class JobCenterExecutor {
         }
     }
 
-    // ------------------------------------------------------------------ 报结果
+    // ------------------------------------------------------------------ 上报结果
 
-    /** 定结果并报给中心。第一个定结果的才算；后到的返回 false、什么都不做。 */
+    /** 确定结果并上报给中心。以第一个确定结果的调用为准；之后的调用返回 false，不做任何处理。 */
     private boolean finish(Run r, String status, String result, String error, boolean report) {
         if (!r.markFinished(status, result, error)) {
             return false;
@@ -550,7 +550,7 @@ public final class JobCenterExecutor {
         return true;
     }
 
-    /** 超时：定结果、打断任务线程，报结果放到线程池里（定时器线程不能卡在 HTTP 上）。 */
+    /** 超时：确定结果、中断任务线程，上报结果交给线程池执行（定时器线程不能阻塞在 HTTP 上）。 */
     private void onTimeout(final Run r) {
         if (!r.markFinished(Run.FAILED, "", "执行超时（" + goDuration(r.timeoutSec) + "），已取消")) {
             return;
@@ -563,14 +563,14 @@ public final class JobCenterExecutor {
         try {
             runPool.execute(() -> report(r, reportTTL));
         } catch (RejectedExecutionException e) {
-            // 执行器正在关闭：收尾那边只处理没结束的执行，这次已经定了结果，就在这报（最多 5 秒）
+            // 执行器正在关闭：收尾逻辑只处理未结束的执行，本次已确定结果，在此上报（最多 5 秒）
             report(r, SHUTDOWN_REPORT_BUDGET);
         }
     }
 
     /**
-     * 报结果，带重试：第一次隔 1 秒，往后翻倍，最多 30 秒；中心明确拒绝、执行器关闭、或者超过 budget（默认 1 小时）就不报了。
-     * 没推出去的日志跟着结果一起走。
+     * 上报结果，带重试：首次等待 1 秒，之后翻倍，最多 30 秒；中心明确拒绝、执行器关闭或超过 budget（默认 1 小时）时停止上报。
+     * 未推送的日志随结果一起上报。
      */
     private void report(Run r, Duration budget) {
         long start = System.nanoTime();
@@ -580,7 +580,7 @@ public final class JobCenterExecutor {
         while (true) {
             long left = budgetNanos - (System.nanoTime() - start);
             if (left <= 0) {
-                log.error("报结果失败，不再重试 runId=" + r.runId + " job=" + r.jobName + " err=等了 " + budget);
+                log.error("结果上报失败，停止重试 runId=" + r.runId + " job=" + r.jobName + " err=已等待 " + budget);
                 return;
             }
             ApiException failure = null;
@@ -603,29 +603,29 @@ public final class JobCenterExecutor {
             }
             if (failure == null) {
                 if (attempt > 0) {
-                    log.info("结果报给中心了 runId=" + r.runId + " job=" + r.jobName + " attempt=" + (attempt + 1));
+                    log.info("结果已上报中心 runId=" + r.runId + " job=" + r.jobName + " attempt=" + (attempt + 1));
                 }
                 return;
             }
             if (failure.isFinal()) {
-                logAbandoned("报结果", r, failure);
+                logAbandoned("上报结果", r, failure);
                 r.dropLogs();
                 return;
             }
             if (closing || System.nanoTime() - r.finishedNanos() > reportTTL.toNanos()) {
-                log.error("报结果失败，不再重试 runId=" + r.runId + " job=" + r.jobName + " err=" + failure.getMessage());
+                log.error("结果上报失败，停止重试 runId=" + r.runId + " job=" + r.jobName + " err=" + failure.getMessage());
                 return;
             }
             attempt++;
             String detail = " runId=" + r.runId + " job=" + r.jobName + " attempt=" + (attempt + 1) + " err=" + failure.getMessage();
             if (attempt <= 3) {
-                log.warn("报结果失败，稍后重试" + detail);
+                log.warn("结果上报失败，稍后重试" + detail);
             } else {
-                log.debug("报结果失败" + detail);
+                log.debug("结果上报失败" + detail);
             }
             long wait = Math.min(backoff, budgetNanos - (System.nanoTime() - start));
             if (wait <= 0) {
-                log.error("报结果失败，不再重试 runId=" + r.runId + " job=" + r.jobName + " err=等了 " + budget);
+                log.error("结果上报失败，停止重试 runId=" + r.runId + " job=" + r.jobName + " err=已等待 " + budget);
                 return;
             }
             try {
@@ -643,13 +643,13 @@ public final class JobCenterExecutor {
 
     private void logAbandoned(String what, Run r, ApiException e) {
         if (e.isNotFound()) {
-            log.debug(what + "放弃，中心不认识这次执行 runId=" + r.runId + " job=" + r.jobName);
+            log.debug(what + "已放弃，中心不存在该执行 runId=" + r.runId + " job=" + r.jobName);
         } else {
-            log.error(what + "被中心拒绝，放弃 runId=" + r.runId + " job=" + r.jobName + " err=" + e.getMessage());
+            log.error(what + "被中心拒绝，已放弃 runId=" + r.runId + " job=" + r.jobName + " err=" + e.getMessage());
         }
     }
 
-    /** 秒数写成 1s、1m30s、2h0m0s 这样的时长。 */
+    /** 将秒数写成 1s、1m30s、2h0m0s 形式的时长。 */
     static String goDuration(long sec) {
         if (sec < 60) {
             return sec + "s";
@@ -663,14 +663,14 @@ public final class JobCenterExecutor {
         return s == 0 ? m + "m0s" : m + "m" + s + "s";
     }
 
-    // ------------------------------------------------------------------ 跑任务
+    // ------------------------------------------------------------------ 执行任务
 
     private void execute(final Run r) {
         r.thread = Thread.currentThread();
         r.kick = () -> kick(r);
         try {
             if (r.job == null || !r.app.equals(settings.app())) {
-                finish(r, Run.FAILED, "", "执行器里没有这次执行对应的任务（应用 " + r.app + "，任务 " + r.jobName + "）", true);
+                finish(r, Run.FAILED, "", "执行器中不存在该执行对应的任务（应用 " + r.app + "，任务 " + r.jobName + "）", true);
                 return;
             }
             r.started();
@@ -686,7 +686,7 @@ public final class JobCenterExecutor {
                     timeout.cancel(false);
                 }
                 if (r.isFinished()) {
-                    // 超时、终止已经定了结果，这里不用再报
+                    // 超时、终止已确定结果，此处不再上报
                     return;
                 }
                 boolean cancelled = t instanceof JobCancelledException
@@ -703,7 +703,7 @@ public final class JobCenterExecutor {
                 timeout.cancel(false);
             }
             if (r.isFinished()) {
-                // 超时、终止先到了，这个结果不采纳
+                // 超时、终止已先确定结果，该结果不被采纳
                 return;
             }
             finish(r, Run.SUCCESS, result, "", true);
@@ -724,7 +724,7 @@ public final class JobCenterExecutor {
             }
             if (!settings.token().equals(ex.getRequestHeaders().getFirst(TOKEN_HEADER))) {
                 drain(ex);
-                reply(ex, 401, Json.write(errorBody(401, "执行器接入令牌不对")));
+                reply(ex, 401, Json.write(errorBody(401, "执行器令牌无效")));
                 return;
             }
             if ("POST".equals(method) && "/run".equals(path)) {
@@ -735,14 +735,14 @@ public final class JobCenterExecutor {
                 serveStatus(ex, path.substring(5, path.length() - 7));
             } else {
                 drain(ex);
-                reply(ex, 404, Json.write(errorBody(404, "执行器没有这个接口: " + method + " " + path)));
+                reply(ex, 404, Json.write(errorBody(404, "执行器不支持该接口: " + method + " " + path)));
             }
         } catch (RuntimeException e) {
-            log.warn("处理中心的请求出错 path=" + ex.getRequestURI().getPath() + " err=" + e.getMessage());
+            log.warn("处理中心请求失败 path=" + ex.getRequestURI().getPath() + " err=" + e.getMessage());
             try {
                 reply(ex, 500, Json.write(errorBody(500, "执行器内部错误")));
             } catch (IOException ignored) {
-                // 连接已经断了就不管
+                // 连接已断开时忽略
             }
         } finally {
             ex.close();
@@ -767,7 +767,7 @@ public final class JobCenterExecutor {
             }
         } catch (RuntimeException e) {
             reply(ex, 400, Json.write(errorBody(400, e.getMessage() != null && "runId 不合法".equals(e.getMessage())
-                    ? "runId 不合法" : "请求内容读不出来: " + e.getMessage())));
+                    ? "runId 不合法" : "请求内容无法解析: " + e.getMessage())));
             return;
         }
         String app = orEmpty(Json.string(req, "app"));
@@ -783,7 +783,7 @@ public final class JobCenterExecutor {
             shardIndex = (int) Math.min(Integer.MAX_VALUE, Math.max(0, Json.integral(req, "shardIndex", 0)));
             shardTotal = (int) Math.min(Integer.MAX_VALUE, Math.max(0, Json.integral(req, "shardTotal", 0)));
         } catch (RuntimeException e) {
-            reply(ex, 400, Json.write(errorBody(400, "请求内容读不出来: " + e.getMessage())));
+            reply(ex, 400, Json.write(errorBody(400, "请求内容无法解析: " + e.getMessage())));
             return;
         }
         if (closing) {
@@ -794,7 +794,7 @@ public final class JobCenterExecutor {
         Run r = new Run(runId, app, lookup(jobName), jobName, param, timeoutSec, attempt, settings.minLevel(), shardIndex, shardTotal);
         Run previous = runs.putIfAbsent(runId, r);
         if (previous != null) {
-            // 同一个 runId 来了第二次：按已收下处理，不跑两遍（协议 3.2）
+            // 同一 runId 重复到达：按已接收处理，不重复执行（协议 3.2）
             reply(ex, 200, "{\"accepted\":true}");
             return;
         }
@@ -814,7 +814,7 @@ public final class JobCenterExecutor {
             Map<String, Object> req = Json.parseObject(readBody(ex));
             runId = orEmpty(Json.string(req, "runId"));
         } catch (RuntimeException e) {
-            reply(ex, 400, Json.write(errorBody(400, "请求内容读不出来: " + e.getMessage())));
+            reply(ex, 400, Json.write(errorBody(400, "请求内容无法解析: " + e.getMessage())));
             return;
         } catch (IOException e) {
             reply(ex, 400, Json.write(errorBody(400, e.getMessage())));
@@ -831,7 +831,7 @@ public final class JobCenterExecutor {
     private void serveStatus(HttpExchange ex, String runId) throws IOException {
         Run r = runId.isEmpty() ? null : runs.get(runId);
         if (r == null) {
-            reply(ex, 404, Json.write(errorBody(404, "执行器不认识这次执行")));
+            reply(ex, 404, Json.write(errorBody(404, "执行器中不存在该执行")));
             return;
         }
         reply(ex, 200, Json.write(r.statusView()));
@@ -855,7 +855,7 @@ public final class JobCenterExecutor {
         int n;
         while ((n = in.read(chunk)) != -1) {
             if (buf.size() + n > MAX_REQUEST_BYTES) {
-                throw new IOException("请求内容太大");
+                throw new IOException("请求内容过大");
             }
             buf.write(chunk, 0, n);
         }
@@ -866,7 +866,7 @@ public final class JobCenterExecutor {
         try {
             readBody(ex);
         } catch (IOException ignored) {
-            // 丢弃即可
+            // 丢弃请求体，忽略异常
         }
     }
 

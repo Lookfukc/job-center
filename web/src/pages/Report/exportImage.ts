@@ -1,6 +1,6 @@
 import { saveFile } from "@/api/request";
 
-/** 找到节点底下第一层不透明的背景色（从它自己往上找），图片铺这个底 */
+/** 查找节点自身及其祖先中第一个不透明的背景色，作为图片底色 */
 function pageBackground(node: HTMLElement): string {
   for (let el: HTMLElement | null = node; el; el = el.parentElement) {
     const color = getComputedStyle(el).backgroundColor;
@@ -10,8 +10,8 @@ function pageBackground(node: HTMLElement): string {
 }
 
 /**
- * 主题色这些是 CSS 变量，挂在页面的外层上。把报表单独拿出去画图时外层不在了，变量得先收出来：
- * 从样式表里数出有哪些变量名，再读它们在这个节点上生效的值。
+ * 主题色等为 CSS 变量，定义在页面外层。单独渲染报表时外层不存在，须先提取变量：
+ * 从样式表中收集变量名，再读取它们在该节点上生效的值。
  */
 function cssVariables(node: HTMLElement): Map<string, string> {
   const names = new Set<string>();
@@ -34,7 +34,7 @@ function cssVariables(node: HTMLElement): Map<string, string> {
     try {
       collect(sheet.cssRules);
     } catch {
-      // 别的站上的样式表读不到规则，跳过
+      // 跨域样式表无法读取规则，跳过
     }
   }
   const computed = getComputedStyle(node);
@@ -46,10 +46,10 @@ function cssVariables(node: HTMLElement): Map<string, string> {
   return vars;
 }
 
-/** 把页面上的一块内容存成图片（PNG，两倍清晰度）。页面上的分页器、图表的提示框、标了 capture-skip 的按钮不画进去。 */
+/** 将页面中的一个区域保存为图片（PNG，两倍分辨率）。分页器、图表提示框和标记 capture-skip 的按钮不包含在内。 */
 export async function exportNodeImage(node: HTMLElement, fileName: string): Promise<void> {
   const { toBlob } = await import("html-to-image");
-  // 鼠标正停在图上时提示框是开着的：先让图表收起提示，再等它收完
+  // 鼠标悬停在图表上时提示框处于显示状态：下载前隐藏图表提示，再等待其完成
   node.querySelectorAll("canvas").forEach((c) => c.dispatchEvent(new PointerEvent("pointerout", { relatedTarget: null })));
   await new Promise((resolve) => setTimeout(resolve, 200));
   const vars = cssVariables(node);
@@ -57,14 +57,14 @@ export async function exportNodeImage(node: HTMLElement, fileName: string): Prom
     backgroundColor: pageBackground(node),
     pixelRatio: 2,
     skipFonts: true,
-    // 文字节点这类没有 classList 的原样保留
+    // 文本节点等没有 classList 的元素保持不变
     filter: (el) => !(el.classList?.contains("ant-pagination") || el.classList?.contains("chart-tooltip") || el.classList?.contains("capture-skip")),
-    // 图片是方的，卡片自己的圆角和投影不带进去
+    // 图片为矩形，不带卡片自身的圆角和投影
     style: { borderRadius: "0", boxShadow: "none" },
     onClone: ({ root }) => {
       if (root instanceof HTMLElement) vars.forEach((value, name) => root.style.setProperty(name, value));
     },
   });
-  if (!blob) throw new Error("图片没有生成出来");
+  if (!blob) throw new Error("图片生成失败");
   saveFile({ blob, name: fileName });
 }

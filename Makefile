@@ -18,7 +18,7 @@ test:
 vet:
 	go vet ./...
 
-# Go SDK 是独立的模块（sdk/go/go.mod），要进那个目录跑。e2e 会先把中心编译出来再起一个。
+# Go SDK 为独立模块（sdk/go/go.mod），须进入该目录运行。e2e 先编译中心并启动一个实例。
 sdk-test:
 	cd sdk/go && go test ./...
 
@@ -28,8 +28,8 @@ sdk-e2e:
 sdk-vet:
 	cd sdk/go && go vet -tags e2e ./...
 
-# Java Starter 是 Maven 工程（sdk/java/pom.xml）。BOOT_VERSION 换一个 Spring Boot 版本，
-# 例如 make java-test BOOT_VERSION=3.5.8；不写就用 pom 里的默认版本。
+# Java Starter 为 Maven 工程（sdk/java/pom.xml）。通过 BOOT_VERSION 指定其他 Spring Boot 版本，
+# 例如 make java-test BOOT_VERSION=3.5.8；未指定时使用 pom 中的默认版本。
 MAVEN = mvn -B -f sdk/java/pom.xml
 BOOT_FLAG = $(if $(BOOT_VERSION),-Dspring-boot.version=$(BOOT_VERSION),)
 
@@ -39,14 +39,14 @@ java-package:
 java-test:
 	$(MAVEN) verify $(BOOT_FLAG)
 
-# e2e 会先把中心编译出来起一个，再用一个真的 Spring Boot 应用连上去跑一轮（连同单元测试一起）。
+# e2e 先编译并启动中心，再由一个实际的 Spring Boot 应用连接并运行一轮（连同单元测试一起）。
 java-e2e: build
 	$(MAVEN) -Pe2e verify $(BOOT_FLAG)
 
-# 发布 Java Starter 到 Maven Central。先把 sdk/java/pom.xml 里的版本号和 scm 地址改成新的，
-# 打 sdk/java/vX.Y.Z 标签并推送，再跑这个（版本号在 Central 上用过就不能再用）。
-# settings.xml 里要有 id 为 central 的凭据；签名用本机的 GPG 密钥，口令缓存过期时会弹窗要口令。
-# gpg 不在 PATH 上时指定路径：make java-release GPG="C:/Program Files/Git/usr/bin/gpg.exe"
+# 发布 Java Starter 到 Maven Central。先修改 sdk/java/pom.xml 中的版本号和 scm 地址，
+# 创建 sdk/java/vX.Y.Z 标签并推送，再执行该目标（版本号在 Central 上使用后不可重复使用）。
+# settings.xml 中须有 id 为 central 的凭据；签名使用本机 GPG 密钥，口令缓存过期时会弹窗要求输入口令。
+# gpg 不在 PATH 中时指定路径：make java-release GPG="C:/Program Files/Git/usr/bin/gpg.exe"
 java-release:
 	$(MAVEN) clean deploy -Prelease $(if $(GPG),-Dgpg.executable=$(GPG),)
 
@@ -56,20 +56,20 @@ dev:
 clean:
 	rm -rf bin sdk/java/target
 
-# 镜像：页面的构建在 Dockerfile 里完成，本机只需要 Docker。
+# 镜像：控制台的构建在 Dockerfile 中完成，本机仅需 Docker。
 # 国内网络加下载源参数：--build-arg GOPROXY=https://goproxy.cn,direct --build-arg NPM_CONFIG_REGISTRY=https://registry.npmmirror.com
 VCS_REF ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo unknown)
 docker:
 	docker build --build-arg VERSION=$(VERSION) --build-arg VCS_REF=$(VCS_REF) -t job-center:$(VERSION) .
 
-# 用仓库根目录的 docker-compose.yml 起一套：拉的是发布出来的镜像。执行器接入令牌写在那个文件里，启动前要改（见 README 的「部署」）。
+# 使用仓库根目录的 docker-compose.yml 启动一套：拉取已发布的镜像。执行器令牌写在该文件中，启动前须修改（见 README 的「部署」）。
 up:
 	docker compose up -d
 
 down:
 	docker compose down
 
-# 本地测试当前源码：用 deploy/local-test 里的文件从源码构建镜像再启动（见 deploy/local-test/README.md）。
+# 本地测试当前源码：使用 deploy/local-test 中的文件从源码构建镜像并启动（见 deploy/local-test/README.md）。
 local-up:
 	docker compose -f deploy/local-test/docker-compose.yml up -d --build
 

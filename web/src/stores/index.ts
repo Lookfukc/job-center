@@ -2,12 +2,12 @@ import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
 import type { AdminProfile, Tokens } from "@/types/auth";
 
-// 登录态：一对令牌和当前管理员。存在 sessionStorage 里，关掉标签页就没了。
+// 登录状态：一对令牌和当前用户。保存在 sessionStorage 中，关闭标签页后清除。
 interface AuthState {
   access_token: string;
   refresh_token: string;
   token_type: string;
-  /** 访问令牌多少秒后过期 */
+  /** 访问令牌的过期时间（秒） */
   expires_in: number;
   user: AdminProfile | null;
 

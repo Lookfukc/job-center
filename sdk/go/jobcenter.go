@@ -1,14 +1,14 @@
 // Package jobcenter 是 job-center 调度中心的 Go 执行器 SDK。
 //
-// 它嵌在业务程序里做三件事：按间隔向调度中心报心跳（带上这个程序声明的任务清单）、
-// 接收中心下发的一次执行并在后台跑任务方法、把执行过程中的日志和最终结果报给中心。
+// SDK 嵌入业务程序，负责三件事：按间隔向调度中心上报心跳（附带程序中声明的任务清单）；
+// 接收中心下发的执行并在后台运行任务方法；将执行过程中的日志和最终结果上报给中心。
 //
-// 接入一个程序只需要三步：
+// 接入一个程序只需三步：
 //
 //	exe, err := jobcenter.New(jobcenter.Config{
 //		Center: "http://job-center:8080",
 //		App:    "orders",
-//		Token:  "执行器接入令牌",
+//		Token:  "执行器令牌",
 //		Address: ":9700",
 //	})
 //	if err != nil {
@@ -24,8 +24,8 @@
 //	})
 //	log.Fatal(exe.Run())
 //
-// 任务写在代码里（名字、定时表达式、超时、重试……），随心跳报给中心。之后在中心的页面上可以改这些设置，
-// 改过的项不再跟代码走，直到在页面上撤掉。协议全文见仓库里的 docs/protocol.md。
+// 任务在代码中声明（名称、定时表达式、超时、重试等），随心跳上报给中心。之后可在控制台修改这些设置，
+// 修改过的项不再跟随代码中的值，直到在控制台撤销。协议全文见仓库中的 docs/protocol.md。
 package jobcenter
 
 import (
@@ -38,90 +38,90 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	_ "time/tzdata" // 把时区数据库编进程序：镜像里没有 /usr/share/zoneinfo 时，配置里的 timezone 照样认得
+	_ "time/tzdata" // 将时区数据库编译进程序：镜像中不存在 /usr/share/zoneinfo 时仍可识别配置中的 timezone
 	"unicode"
 )
 
 // DefaultAddress 是执行器默认监听的地址。
 const DefaultAddress = ":9700"
 
-// TokenHeader 是执行器接入令牌所在的请求头，中心发给执行器、执行器发给中心都是它。
+// TokenHeader 是承载执行器令牌的请求头，中心发给执行器、执行器发给中心均使用该请求头。
 const TokenHeader = "X-Job-Center-Token"
 
-// ConfigFromEnv 读的环境变量。前三项必填，其余不写用默认值。
+// ConfigFromEnv 读取的环境变量。前三项必填，其余未设置时使用默认值。
 const (
 	EnvServer    = "JOB_CENTER_SERVER"             // 调度中心地址，必填
 	EnvApp       = "JOB_CENTER_APP"                // 应用名，必填
-	EnvToken     = "JOB_CENTER_EXECUTOR_TOKEN"     // 执行器接入令牌，必填，和中心的 executor_token 是同一个值
+	EnvToken     = "JOB_CENTER_EXECUTOR_TOKEN"     // 执行器令牌，必填，与中心的 executor_token 相同
 	EnvAddress   = "JOB_CENTER_EXECUTOR_ADDRESS"   // 监听地址，默认 :9700
-	EnvAdvertise = "JOB_CENTER_EXECUTOR_ADVERTISE" // 中心回调本执行器用的 host:port，默认按监听地址推断
-	EnvName      = "JOB_CENTER_INSTANCE_NAME"      // 实例名，默认主机名
-	EnvVersion   = "JOB_CENTER_APP_VERSION"        // 业务程序的版本，只用来显示
+	EnvAdvertise = "JOB_CENTER_EXECUTOR_ADVERTISE" // 中心回调本执行器的 host:port，默认按监听地址推断
+	EnvName      = "JOB_CENTER_INSTANCE_NAME"      // 实例名，默认为主机名
+	EnvVersion   = "JOB_CENTER_APP_VERSION"        // 业务程序版本，仅用于显示
 
-	// 下面四项是这个应用在中心那边的设置，随每次心跳报上去。同一个应用的几个实例要写成一样的值：
-	// 中心按最后收到的那一次心跳算。
-	EnvAutoCreate    = "JOB_CENTER_AUTO_CREATE"    // 上报的任务自动建档，默认 false
-	EnvTimezone      = "JOB_CENTER_TIMEZONE"       // 这个应用的定时表达式按哪个时区算，默认 UTC
-	EnvRetentionDays = "JOB_CENTER_RETENTION_DAYS" // 中心给这个应用的执行记录留多少天，默认 30；-1 一直留着
-	EnvLogLevel      = "JOB_CENTER_LOG_LEVEL"      // 任务执行时的日志报哪些级别到中心：debug、info、warn、error，默认 info
+	// 以下四项是应用在中心侧的设置，随每次心跳上报。同一应用的各实例必须配置为相同的值：
+	// 中心以最后收到的一次心跳为准。
+	EnvAutoCreate    = "JOB_CENTER_AUTO_CREATE"    // 上报的任务自动注册，默认 false
+	EnvTimezone      = "JOB_CENTER_TIMEZONE"       // 应用的定时表达式所用的时区，默认 UTC
+	EnvRetentionDays = "JOB_CENTER_RETENTION_DAYS" // 中心保留该应用执行记录的天数，默认 30；-1 表示永久保留
+	EnvLogLevel      = "JOB_CENTER_LOG_LEVEL"      // 任务日志上报到中心的最低级别：debug、info、warn、error，默认 info
 )
 
 // 默认值。
 const (
-	defaultHeartbeat    = 30 * time.Second // 中心没说多久报一次心跳时用
-	defaultShutdownWait = 10 * time.Second // 退出时最多等正在跑的任务多久
-	defaultRetention    = 30               // 没写时中心的执行记录留多少天
+	defaultHeartbeat    = 30 * time.Second // 中心未指定心跳间隔时使用
+	defaultShutdownWait = 10 * time.Second // 退出时等待运行中任务的最长时间
+	defaultRetention    = 30               // 未设置时中心保留执行记录的天数
 )
 
-// retryHeartbeat 是报心跳失败后隔多久再试。测试会把它调短。
+// retryHeartbeat 是心跳上报失败后的重试间隔。测试中会调短该值。
 var retryHeartbeat = 10 * time.Second
 
 // Config 是执行器的配置。
 type Config struct {
-	Center string // 调度中心的地址，如 http://job-center:8080
-	App    string // 应用名：字母、数字、点、下划线、连字符，1–63 位。同一个程序的几个实例用同一个名字
-	Token  string // 执行器接入令牌，和中心的 executor_token 是同一个值
+	Center string // 调度中心地址，如 http://job-center:8080
+	App    string // 应用名：字母、数字、点、下划线、连字符，1–63 位。同一程序的各实例使用相同的名称
+	Token  string // 执行器令牌，与中心的 executor_token 相同
 
-	Address   string // 执行器监听的地址；空则用 DefaultAddress
-	Advertise string // 中心回调本执行器用的 host:port；空则按 Address 推断，见 New 的说明
-	Name      string // 实例名，只用来显示；空则用主机名
-	Version   string // 业务程序的版本，只用来显示
+	Address   string // 执行器的监听地址；为空时使用 DefaultAddress
+	Advertise string // 中心回调本执行器的 host:port；为空时按 Address 推断，见 New 的说明
+	Name      string // 实例名，仅用于显示；为空时使用主机名
+	Version   string // 业务程序版本，仅用于显示
 
-	// ShutdownTimeout 是退出时最多等正在跑的任务多久。过了还没跑完的任务按失败报给中心
-	//（原因写明是执行器关闭），中心会按任务的重试设置处理。默认 10 秒。
+	// ShutdownTimeout 是退出时等待运行中任务的最长时间。超时仍未结束的任务按失败上报给中心
+	//（原因注明执行器关闭），中心按任务的重试设置处理。默认 10 秒。
 	ShutdownTimeout time.Duration
 
-	// 下面四项是这个应用在调度中心那边的设置，随每次心跳报给中心，在中心的页面上也看得到、改得了。
-	// 同一个应用的几个实例要写成一样的值：中心按最后收到的那一次心跳算。
+	// 以下四项是应用在中心侧的设置，随每次心跳上报给中心，可在控制台查看和修改。
+	// 同一应用的各实例必须配置为相同的值：中心以最后收到的一次心跳为准。
 
-	// AutoCreate：执行器上报了、而中心里还没有档案的任务，由中心自动建档。没开时要在页面上逐个点「创建」
+	// AutoCreate 表示执行器上报的任务在中心尚不存在时，由中心自动注册。未开启时须在控制台逐个创建
 	AutoCreate bool
-	// Timezone：这个应用的定时表达式按哪个时区算（Asia/Shanghai 这样的时区名）。空表示 UTC
+	// Timezone 是应用的定时表达式所用的时区（如 Asia/Shanghai）。为空表示 UTC
 	Timezone string
-	// RetentionDays：中心给这个应用的执行记录和日志留多少天，到期自动清掉。0 用默认的 30 天，-1 一直留着
+	// RetentionDays 是中心保留该应用执行记录和日志的天数，到期后自动清理。0 使用默认的 30 天，-1 表示永久保留
 	RetentionDays int
-	// LogLevel：任务执行过程中的日志报哪些级别到中心：debug、info、warn、error 及更严重的。空表示 info
+	// LogLevel 是任务日志上报到中心的最低级别：debug、info、warn、error 及更高的级别。为空表示 info
 	LogLevel string
 
-	// Disabled 关掉执行器，对应配置里的 enabled: false：不连中心、不监听端口，登记的任务不生效。
-	// New 对这样的配置返回错误；包级的 Run、Start、Attach 照样等到程序退出再返回。
+	// Disabled 为 true 时关闭执行器，对应配置项 enabled: false：不连接中心、不监听端口，注册的任务不生效。
+	// New 对此配置返回错误；包级 Run、Start、Attach 仍等待至程序退出后返回。
 	Disabled bool
 
-	Logger *slog.Logger // SDK 自己的日志；空则用 slog.Default()
+	Logger *slog.Logger // SDK 自身的日志器；为空时使用 slog.Default()
 
-	// 环境变量里的布尔、数字写错时先记下原文，New 的时候连变量名一起报出来
+	// 环境变量中的布尔值、数字格式非法时先记录原文，New 时连同变量名一并报出
 	rawAutoCreate    string
 	rawRetentionDays string
 	rawLogLevel      string
-	minLevel         slog.Level // LogLevel 对应的 slog 级别，New 的时候算出来
+	minLevel         slog.Level // LogLevel 对应的 slog 级别，由 New 计算
 }
 
-// ConfigFromEnv 从环境变量读配置，没设的项留空（交给 New 填默认值）。
+// ConfigFromEnv 从环境变量读取配置，未设置的项留空（由 New 填充默认值）。
 //
 //	cfg := jobcenter.ConfigFromEnv()
 //	exe, err := jobcenter.New(cfg)
 //
-// 配置写在程序自己的配置文件里时，用 ConfigFromMap 从那一段里取；两样都给了的地方，环境变量优先。
+// 配置写在程序自身的配置文件中时，使用 ConfigFromMap 从对应的配置段读取；两者同时提供时，环境变量优先。
 func ConfigFromEnv() Config {
 	c := Config{
 		Center:    strings.TrimSpace(os.Getenv(EnvServer)),
@@ -159,13 +159,13 @@ func ConfigFromEnv() Config {
 	return c
 }
 
-// envValue 读一个环境变量：没设、或者只有空白，都当作没设。
+// envValue 读取一个环境变量：未设置或仅含空白时均视为未设置。
 func envValue(name string) (string, bool) {
 	v := strings.TrimSpace(os.Getenv(name))
 	return v, v != ""
 }
 
-// validLogLevel 说明 s 是不是认识的日志级别（要先用小写）。
+// validLogLevel 判断 s 是否为受支持的日志级别（s 须先转为小写）。
 func validLogLevel(s string) bool {
 	switch s {
 	case "debug", "info", "warn", "error":
@@ -174,7 +174,7 @@ func validLogLevel(s string) bool {
 	return false
 }
 
-// normalize 填默认值并检查各项合不合法。
+// normalize 填充默认值并校验各项配置。
 func (c *Config) normalize() error {
 	c.Center = strings.TrimRight(strings.TrimSpace(c.Center), "/")
 	if c.Center == "" {
@@ -182,43 +182,43 @@ func (c *Config) normalize() error {
 	}
 	u, err := url.Parse(c.Center)
 	if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
-		return fmt.Errorf("调度中心地址 %q 不合法（写成 http://主机:端口）", c.Center)
+		return fmt.Errorf("调度中心地址 %q 不合法：应为 http://主机:端口 形式", c.Center)
 	}
 
 	c.App = strings.TrimSpace(c.App)
 	if !validName(c.App) {
-		return fmt.Errorf("应用名 %q 不合法（字母、数字、点、下划线、连字符，1–63 位）", c.App)
+		return fmt.Errorf("应用名 %q 不合法：应由字母、数字、点、下划线、连字符组成，长度 1–63 位", c.App)
 	}
 
 	c.Token = strings.TrimSpace(c.Token)
 	if c.Token == "" {
-		return errors.New("执行器接入令牌（Config.Token）不能为空，要和中心的 executor_token 是同一个值")
+		return errors.New("执行器令牌（Config.Token）不能为空：须与中心的 executor_token 相同")
 	}
 	if strings.ContainsFunc(c.Token, unicode.IsSpace) {
-		return errors.New("执行器接入令牌不能包含空白字符")
+		return errors.New("执行器令牌不能包含空白字符")
 	}
 
-	// 环境变量里的布尔、数字写错了：连变量名一起报
+	// 环境变量中的布尔值、数字格式非法：连同变量名一并报出
 	if c.rawAutoCreate != "" {
-		return fmt.Errorf("%s 取值非法: %q（写 true 或者 false）", EnvAutoCreate, c.rawAutoCreate)
+		return fmt.Errorf("%s 取值非法：%q（应为 true 或 false）", EnvAutoCreate, c.rawAutoCreate)
 	}
 	if c.rawRetentionDays != "" {
-		return fmt.Errorf("%s 取值非法: %q（写 1–3650 的天数，-1 表示一直留着）", EnvRetentionDays, c.rawRetentionDays)
+		return fmt.Errorf("%s 取值非法：%q（应为 1–3650 的天数，-1 表示永久保留）", EnvRetentionDays, c.rawRetentionDays)
 	}
 	if c.rawLogLevel != "" {
-		return fmt.Errorf("%s 取值非法: %q（可选 debug、info、warn、error）", EnvLogLevel, c.rawLogLevel)
+		return fmt.Errorf("%s 取值非法：%q（可选 debug、info、warn、error）", EnvLogLevel, c.rawLogLevel)
 	}
 	c.Timezone = strings.TrimSpace(c.Timezone)
 	if c.Timezone != "" {
 		if _, err := time.LoadLocation(c.Timezone); err != nil {
-			return fmt.Errorf("时区 %q 不认识（写成 Asia/Shanghai 这样的时区名）", c.Timezone)
+			return fmt.Errorf("时区 %q 无法识别：应为 Asia/Shanghai 等合法时区名", c.Timezone)
 		}
 	}
 	if c.RetentionDays == 0 {
 		c.RetentionDays = defaultRetention
 	}
 	if c.RetentionDays < -1 || c.RetentionDays > 3650 {
-		return fmt.Errorf("Config.RetentionDays 只能是 -1（一直留着）或者 1–3650，现在是 %d", c.RetentionDays)
+		return fmt.Errorf("Config.RetentionDays 取值非法：%d，应为 -1（永久保留）或 1–3650", c.RetentionDays)
 	}
 	switch c.LogLevel = strings.ToLower(strings.TrimSpace(c.LogLevel)); c.LogLevel {
 	case "":
@@ -232,7 +232,7 @@ func (c *Config) normalize() error {
 	case "error":
 		c.minLevel = slog.LevelError
 	default:
-		return fmt.Errorf("日志级别 %q 不认识（可选 debug、info、warn、error）", c.LogLevel)
+		return fmt.Errorf("日志级别 %q 无法识别：可选 debug、info、warn、error", c.LogLevel)
 	}
 
 	c.Address = strings.TrimSpace(c.Address)
@@ -240,14 +240,14 @@ func (c *Config) normalize() error {
 		c.Address = DefaultAddress
 	}
 	if _, _, err := net.SplitHostPort(c.Address); err != nil {
-		return fmt.Errorf("监听地址 %q 不合法（写成 :9700 或 0.0.0.0:9700）", c.Address)
+		return fmt.Errorf("监听地址 %q 不合法：应为 :9700 或 0.0.0.0:9700 形式", c.Address)
 	}
 
 	c.Advertise = strings.TrimSpace(c.Advertise)
-	// 空着不查：监听所有网卡（没写主机或 0.0.0.0）时 New 会挑一块网卡补上
+	// 为空时不校验：监听所有网卡（未指定主机或 0.0.0.0）时由 New 选择一块网卡补全
 	if c.Advertise != "" {
 		if host, _, err := net.SplitHostPort(c.Advertise); err != nil || host == "" {
-			return fmt.Errorf("Config.Advertise %q 不合法（写成中心能访问到的 host:port）", c.Advertise)
+			return fmt.Errorf("Config.Advertise %q 不合法：应为中心可访问的 host:port", c.Advertise)
 		}
 	}
 
@@ -258,7 +258,7 @@ func (c *Config) normalize() error {
 		}
 	}
 	if c.ShutdownTimeout < 0 {
-		return fmt.Errorf("Config.ShutdownTimeout 不能是负数，现在是 %s", c.ShutdownTimeout)
+		return fmt.Errorf("Config.ShutdownTimeout 不能为负数：%s", c.ShutdownTimeout)
 	}
 	if c.ShutdownTimeout == 0 {
 		c.ShutdownTimeout = defaultShutdownWait
@@ -266,7 +266,7 @@ func (c *Config) normalize() error {
 	return nil
 }
 
-// validName 是应用名、任务名的规则，和中心一致。
+// validName 校验应用名、任务名，规则与中心一致。
 func validName(name string) bool {
 	if len(name) == 0 || len(name) > 63 {
 		return false
@@ -282,8 +282,8 @@ func validName(name string) bool {
 	return true
 }
 
-// validRunID 检查中心给的执行编号能不能放进路径里：中心生成的是 32 位十六进制，
-// 这里只要求是字母、数字、下划线、连字符，别的程序拿这个 SDK 自己编号也能用。
+// validRunID 检查中心下发的执行编号能否安全地放入 URL 路径：中心生成的编号为 32 位十六进制，
+// 此处仅要求由字母、数字、下划线、连字符组成，以便自行编号的程序使用本 SDK。
 func validRunID(id string) bool {
 	if len(id) == 0 || len(id) > 64 {
 		return false
@@ -299,5 +299,5 @@ func validRunID(id string) bool {
 	return true
 }
 
-// formatTime 把时刻写成中心认的 RFC 3339。
+// formatTime 将时间格式化为中心要求的 RFC 3339 格式。
 func formatTime(t time.Time) string { return t.Format(time.RFC3339Nano) }

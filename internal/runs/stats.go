@@ -10,15 +10,15 @@ import (
 	"github.com/Lookfukc/job-center/internal/model"
 )
 
-// 一次统计的上限：时间最长一年，执行最多一百万次。超了由接口回 400，让人把范围缩小。
+// 单次统计的上限：时间跨度最长一年，执行次数最多一百万。超出时接口返回 400，要求缩小范围。
 const (
 	MaxStatsSpan = 366 * 24 * time.Hour
 	MaxStatsRuns = 1_000_000
-	maxStatsJobs = 1000 // 每个任务的统计最多列这么多，次数多的在前
+	maxStatsJobs = 1000 // 按任务统计的最大条数，按次数降序
 	statsBatch   = 2000
 )
 
-// JobStats 是一个任务在这段时间里的执行情况。
+// JobStats 是一个任务在统计时段内的执行情况。
 type JobStats struct {
 	JobID   uint64 `json:"jobId"`
 	App     string `json:"app"`
@@ -26,29 +26,29 @@ type JobStats struct {
 	Total   int64  `json:"total"`
 	Success int64  `json:"success"`
 	Failed  int64  `json:"failed"`
-	Running int64  `json:"running"` // 还没结束的（待执行、执行中）
-	AvgMs   int64  `json:"avgMs"`   // 平均耗时（毫秒），只算有开始和结束时刻的；一次都没有是 0
+	Running int64  `json:"running"` // 尚未结束的（排队中、执行中）
+	AvgMs   int64  `json:"avgMs"`   // 平均耗时（毫秒），仅统计有开始和结束时刻的执行；无数据时为 0
 	MaxMs   int64  `json:"maxMs"`   // 最长耗时（毫秒）
 }
 
-// HourStats 是一个小时的执行次数。At 是这个小时开始的时刻。
+// HourStats 是一个小时的执行次数。At 为该小时的起始时刻。
 type HourStats struct {
 	At       model.Time       `json:"at"`
 	ByStatus map[string]int64 `json:"byStatus"`
 }
 
-// Stats 是一段时间里的执行统计，按触发时刻算，重试的每次各算一次。
+// Stats 是一个时段内的执行统计，按触发时刻统计，每次重试各计一次。
 type Stats struct {
 	Total    int64            `json:"total"`
 	ByStatus map[string]int64 `json:"byStatus"`
-	AvgMs    int64            `json:"avgMs"` // 平均耗时（毫秒），只算有开始和结束时刻的
+	AvgMs    int64            `json:"avgMs"` // 平均耗时（毫秒），仅统计有开始和结束时刻的执行
 	MaxMs    int64            `json:"maxMs"` // 最长耗时（毫秒）
-	Timed    int64            `json:"timed"` // 算进耗时的执行次数
-	Hours    []HourStats      `json:"hours"` // 每个小时一格，按时刻排好
-	Jobs     []JobStats       `json:"jobs"`  // 每个任务一行，次数多的在前
+	Timed    int64            `json:"timed"` // 计入耗时的执行次数
+	Hours    []HourStats      `json:"hours"` // 每小时一项，按时刻排序
+	Jobs     []JobStats       `json:"jobs"`  // 每个任务一项，按次数降序
 }
 
-// Count 数出 from（含）到 to（不含）之间触发的执行有多少次。apps 不是 nil 时只数这几个应用里的。
+// Count 返回 from（含）到 to（不含）之间触发的执行次数。apps 不为 nil 时仅统计这些应用。
 func (s *Service) Count(ctx context.Context, from, to time.Time, apps []string) (int64, error) {
 	var n int64
 	q := s.db.WithContext(ctx).Model(&model.JobRun{}).
@@ -60,13 +60,13 @@ func (s *Service) Count(ctx context.Context, from, to time.Time, apps []string) 
 	return n, err
 }
 
-// Stats 统计 from（含）到 to（不含）之间触发的执行：总共多少次、各种状态多少次、每个小时多少次、每个任务多少次。
-// apps 不是 nil 时只统计这几个应用里的。
+// Stats 统计 from（含）到 to（不含）之间触发的执行：总次数、各状态次数、每小时次数、每个任务的次数。
+// apps 不为 nil 时仅统计这些应用。
 //
-// offset 是看报表的人所在时区相对 UTC 的偏移，小时按它归：偏移是东八区时，当地的 9 点到 10 点算一个小时。
-// 记录是一条一条读出来在内存里累加的：三种数据库算时间的函数各不相同，这样写不用分方言。
+// offset 是报表查看者所在时区相对 UTC 的偏移，按该偏移划分小时：偏移为东八区时，当地时间 9 点到 10 点计为一个小时。
+// 记录逐条读出后在内存中累加：三种数据库的时间函数各不相同，该方式无需区分方言。
 func (s *Service) Stats(ctx context.Context, from, to time.Time, offset time.Duration, apps []string) (*Stats, error) {
-	// 读的时候只取要用的这几列。id 得带上：分批读靠它记住读到哪儿了
+	// 只读取需要的列。须包含 id：分批读取依靠它记录读取位置
 	type row struct {
 		ID        string
 		Triggered model.Time
@@ -79,8 +79,8 @@ func (s *Service) Stats(ctx context.Context, from, to time.Time, offset time.Dur
 	}
 	type job struct {
 		st  JobStats
-		sum int64 // 耗时的总和，用来算平均
-		n   int64 // 算进耗时的次数
+		sum int64 // 耗时总和，用于计算平均值
+		n   int64 // 计入耗时的次数
 	}
 	offsetMs := offset.Milliseconds()
 	st := &Stats{ByStatus: map[string]int64{}, Hours: []HourStats{}, Jobs: []JobStats{}}
@@ -151,7 +151,7 @@ func (s *Service) Stats(ctx context.Context, from, to time.Time, offset time.Dur
 		st.AvgMs = sum / st.Timed
 	}
 	for h, byStatus := range hours {
-		// 这个小时在当地日历上的起点，换回真实的时刻
+		// 该小时在当地时间日历上的起点，换算为实际时刻
 		st.Hours = append(st.Hours, HourStats{At: model.FromMillis(h*3_600_000 - offsetMs), ByStatus: byStatus})
 	}
 	sort.Slice(st.Hours, func(i, j int) bool { return st.Hours[i].At.Before(st.Hours[j].At) })

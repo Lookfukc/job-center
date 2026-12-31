@@ -2,7 +2,7 @@ import dayjs from "dayjs";
 import type { ChartOption, ChartTheme } from "@/components/Chart";
 import type { RunStatus, RunStats } from "@/types";
 
-/** 柱状图里从下往上摞的几段 */
+/** 柱状图中自下而上堆叠的几段 */
 export const STACK: { label: string; tone: keyof ChartTheme; statuses: RunStatus[] }[] = [
   { label: "成功", tone: "ok", statuses: ["success"] },
   { label: "进行中", tone: "info", statuses: ["queued", "running"] },
@@ -22,9 +22,9 @@ interface TooltipItem {
 const num = (v: TooltipItem["value"]) => (typeof v === "number" ? v : v.value);
 
 /**
- * 按状态分段的柱状图：一根柱子是一个刻度（一个小时或者一天），从下往上按状态摞起来。
- * labels 是横轴上每个刻度的字，counts[第几段][第几个刻度] 是次数；head 把刻度写成提示框的标题（「09 点」「12-23」）。
- * every 是横轴每隔几个刻度写一个字（按小时是 2，按天是 0）。
+ * 按状态分段的柱状图：每个柱形对应一个刻度（一小时或一天），自下而上按状态堆叠。
+ * labels 为横轴每个刻度的文字，counts[段][刻度] 为次数；head 将刻度转为提示框的标题（「09 点」「12-23」）。
+ * every 为横轴每隔几个刻度显示一个标签（按小时为 2，按天为 0）。
  */
 export function barChart(labels: string[], counts: number[][], head: (label: string) => string, every = 2): (t: ChartTheme) => ChartOption {
   return (t) => ({
@@ -43,7 +43,7 @@ export function barChart(labels: string[], counts: number[][], head: (label: str
         const list = (Array.isArray(params) ? params : [params]) as unknown as TooltipItem[];
         const rows = list.filter((p) => num(p.value) > 0);
         const title = head(list[0]?.axisValue ?? "");
-        if (rows.length === 0) return `${title}没有执行`;
+        if (rows.length === 0) return `${title} 暂无执行`;
         const total = rows.reduce((s, p) => s + num(p.value), 0);
         return [`${title} · 共 ${total} 次`, ...rows.map((p) => `${p.marker}${p.seriesName} ${num(p.value)}`)].join("<br/>");
       },
@@ -53,7 +53,7 @@ export function barChart(labels: string[], counts: number[][], head: (label: str
       data: labels,
       axisLine: { lineStyle: { color: t.line } },
       axisTick: { show: false },
-      // 刻度很多（几十天）时让图表自己挑着写，别叠在一起
+      // 刻度较多（几十天）时由图表自动选择显示的标签，避免重叠
       axisLabel:
         labels.length > 31
           ? { color: t.sub, fontSize: 12, interval: "auto" as const, hideOverlap: true }
@@ -71,7 +71,7 @@ export function barChart(labels: string[], counts: number[][], head: (label: str
       stack: "runs",
       barMaxWidth: 28,
       itemStyle: { color: t[grp.tone] },
-      // 只有摞在最上面的那一段圆角
+      // 只有堆叠在最顶部的段使用圆角
       data: counts[gi].map((n, h) =>
         n === 0 || counts.slice(gi + 1).some((c) => c[h] > 0) ? n : { value: n, itemStyle: { borderRadius: [3, 3, 0, 0] } },
       ),
@@ -80,11 +80,11 @@ export function barChart(labels: string[], counts: number[][], head: (label: str
 }
 
 /**
- * 把统计接口给的小时格归到刻度上，返回值直接能交给 barChart。
+ * 将统计接口返回的小时数据归入刻度，返回值可直接传递给 barChart。
  *
- * 接口已经按浏览器的时区把每个小时归好了，这里只看每个小时落在哪一天、几点。
- * byDay 为真一刻度是一天，keys 是每天的「YYYY-MM-DD」；否则一刻度是一个小时，keys 是「00」到「23」，
- * 只算 onDay 这一天的（不给就不挑日子）。
+ * 接口已按浏览器时区按小时分组，此处只判断每个小时所在的日期和时刻。
+ * byDay 为真时一刻度为一天，keys 为每天的「YYYY-MM-DD」；否则一刻度为一小时，keys 为「00」到「23」，
+ * 此时只统计 onDay 当天（不指定则不限制日期）。
  */
 export function stackCounts(stats: RunStats | null | undefined, byDay: boolean, keys: string[], onDay?: dayjs.Dayjs): number[][] {
   const index = new Map(keys.map((k, i) => [k, i]));
@@ -104,13 +104,13 @@ export function stackCounts(stats: RunStats | null | undefined, byDay: boolean, 
   return counts;
 }
 
-/** 成功率（百分数取整）：成功 ÷ 已经结束的次数，待执行、执行中的不算；一次都没结束返回 null */
+/** 成功率（百分数取整）：成功 ÷ 已结束的次数，待执行、执行中的不计入；无已结束的执行时返回 null */
 export function successRate(success: number, running: number, total: number): number | null {
   const done = total - running;
   return done > 0 ? Math.round((success / done) * 100) : null;
 }
 
-/** 一段时间里的成功率；running 是还没结束的次数 */
+/** 一段时间内的成功率；running 为未结束的次数 */
 export function statsRate(stats: RunStats | null | undefined): number | null {
   if (!stats) return null;
   return successRate(stats.byStatus.success ?? 0, (stats.byStatus.queued ?? 0) + (stats.byStatus.running ?? 0), stats.total);

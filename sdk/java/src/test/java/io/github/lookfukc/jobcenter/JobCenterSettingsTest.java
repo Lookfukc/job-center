@@ -34,9 +34,9 @@ class JobCenterSettingsTest {
         assertEquals("", s.timezone());
         assertEquals(0, s.retentionDays());
         assertEquals("", s.logLevel());
-        assertEquals(1, s.minLevel(), "没配 log-level 时是 info");
+        assertEquals(1, s.minLevel(), "未配置 log-level 时为 info");
         assertFalse(s.instanceName().isEmpty());
-        // 没配 server：不校验，也不会因为缺应用名、令牌报错
+        // 未配置 server：不校验，也不会因缺少应用名、令牌而报错
         assertDoesNotThrow(s::validate);
     }
 
@@ -75,7 +75,7 @@ class JobCenterSettingsTest {
         Map<String, Object> both = new LinkedHashMap<>(props);
         both.put("job-center.app", "billing");
         assertEquals("billing", JobCenterSettings.from(env(both)).app());
-        assertFalse(JobCenterSettings.from(env(both)).toString().contains("0123456789abcdef"), "toString 不能带令牌");
+        assertFalse(JobCenterSettings.from(env(both)).toString().contains("0123456789abcdef"), "toString 不包含令牌");
     }
 
     @Test
@@ -129,7 +129,7 @@ class JobCenterSettingsTest {
             assertEquals(ok.toLowerCase(java.util.Locale.ROOT), s.logLevel(), ok);
         }
         assertEquals(3, base().logLevel("error").build().minLevel());
-        // 没配 server：这几项不查
+        // 未配置 server：以下各项不检查
         assertDoesNotThrow(() -> JobCenterSettings.builder().timezone("nowhere").logLevel("loud").retentionDays(-2).build().validate());
     }
 
@@ -167,17 +167,17 @@ class JobCenterSettingsTest {
         assertEquals("http://127.0.0.1:8080", good.server());
 
         String[][] bad = {
-                { "server", "ftp://127.0.0.1", "只能是 http 或 https" },
+                { "server", "ftp://127.0.0.1", "仅支持 http 或 https" },
                 { "server", "http://", "没有主机名" },
                 { "server", "http://127.0.0.1:8080?x=1", "查询参数" },
                 { "server", "http://127.0.0.1:8080#frag", "片段" },
                 { "server", "http://user:pw@127.0.0.1:8080", "用户名密码" },
                 { "server", "not a url", "不合法" },
-                { "app", "", "应用名没有配置" },
+                { "app", "", "应用名未配置" },
                 { "app", "订单系统", "应用名" },
                 { "token", "", "job-center.token" },
                 { "token", "has a space in it 0123456789", "空白字符" },
-                { "token", "short-token-12", "太短" },
+                { "token", "short-token-12", "长度不足" },
                 { "advertise", "localhost", "job-center.advertise" },
                 { "advertise", "localhost:99999", "job-center.advertise" } };
         for (String[] c : bad) {
@@ -194,20 +194,20 @@ class JobCenterSettingsTest {
             IllegalArgumentException e = assertThrows(IllegalArgumentException.class, b.build()::validate, c[1]);
             assertTrue(e.getMessage().contains(c[2]), c[1] + " → " + e.getMessage());
         }
-        // 负的时间长度读不出来，在赋值那一步就报错，轮不到 validate
+        // 负的时间长度无法解析，在赋值时即报错，不会进入 validate
         IllegalArgumentException negative = assertThrows(IllegalArgumentException.class, () -> {
             base().shutdownTimeout("-5s");
         });
-        assertTrue(negative.getMessage().contains("\"-5s\"") && negative.getMessage().contains("不认识"), negative.getMessage());
+        assertTrue(negative.getMessage().contains("\"-5s\"") && negative.getMessage().contains("无法识别"), negative.getMessage());
         IllegalArgumentException negativeToo = assertThrows(IllegalArgumentException.class,
                 base().shutdownTimeout(Duration.ofSeconds(-5)).build()::validate);
         assertTrue(negativeToo.getMessage().contains("负数"), negativeToo.getMessage());
-        // 零是可以的：关闭时不等
+        // 允许为零：关闭时不等待
         assertDoesNotThrow(base().shutdownTimeout("0").build()::validate);
         IllegalArgumentException port = assertThrows(IllegalArgumentException.class, () -> base().port(70000).build().validate());
         assertTrue(port.getMessage().contains("端口"));
         assertThrows(IllegalArgumentException.class, () -> base().port(-1).build().validate());
-        // https、[::1] 这种地址都行
+        // https、[::1] 形式的地址均可
         assertDoesNotThrow(() -> base().server("https://jobs.example.com/prefix").advertise("[::1]:9700").build().validate());
     }
 
@@ -223,7 +223,7 @@ class JobCenterSettingsTest {
         assertTrue(port.getMessage().contains("job-center.port"));
         assertThrows(IllegalArgumentException.class,
                 () -> JobCenterSettings.from(env(Collections.singletonMap("job-center.shutdown-timeout", "soon"))));
-        // 越界的端口只有配了 server 才管
+        // 越界的端口仅在配置了 server 时检查
         assertDoesNotThrow(() -> JobCenterSettings.from(env(Collections.singletonMap("job-center.port", "70000"))).validate());
     }
 
@@ -284,7 +284,7 @@ class JobCenterSettingsTest {
         }
     }
 
-    /** 一个干净的 Environment：没有机器上的环境变量和系统属性，只有给的那几项。 */
+    /** 构造干净的 Environment：不包含操作系统的环境变量和系统属性，仅包含给定配置项。 */
     static StandardEnvironment env(Map<String, Object> props) {
         StandardEnvironment e = new StandardEnvironment();
         e.getPropertySources().remove(StandardEnvironment.SYSTEM_ENVIRONMENT_PROPERTY_SOURCE_NAME);

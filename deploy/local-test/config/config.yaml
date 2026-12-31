@@ -1,18 +1,18 @@
-# 本地测试用的配置：只给 deploy/local-test/docker-compose.yml 用，config 目录挂进容器的 /etc/job-center，中心启动时找到它。
-# 令牌是写死的测试值，端口只绑在本机的 127.0.0.1 上。
-# 每一项的含义见仓库根目录的 config.example.yaml。
-# 改了这个文件后重启容器才生效：docker compose -f deploy/local-test/docker-compose.yml restart（只改配置、没改代码时不用重新构建）
+# 本地测试用配置：仅供 deploy/local-test/docker-compose.yml 使用，config 目录挂载为容器的 /etc/job-center，中心启动时自动读取。
+# 令牌为固定的测试值，端口仅绑定本机的 127.0.0.1。
+# 各项含义见仓库根目录的 config.example.yaml。
+# 修改该文件后须重启容器方可生效：docker compose -f deploy/local-test/docker-compose.yml restart（仅修改配置、未修改代码时无需重新构建）
 
-# 容器里固定监听 8080；对外的端口在 docker-compose.yml 里（默认 127.0.0.1:18090）
+# 容器内固定监听 8080；对外端口在 docker-compose.yml 中配置（默认 127.0.0.1:18090）
 address: ":8080"
 
-# SQLite，文件在 docker-compose.yml 挂进来的数据卷里（这一项不写也是它）。要试 MySQL、PostgreSQL 就换成对应的地址：
-# 中心在容器里，主机别写 localhost，怎么写、要先建库和账号，见 README 的「数据库」一节
+# SQLite，文件位于 docker-compose.yml 挂载的数据卷中（该项省略时即为此值）。需使用 MySQL、PostgreSQL 时更换为对应地址：
+# 中心运行在容器内，主机勿填写 localhost；填写方式及预先创建数据库和用户的步骤见 README 的「数据库」一节
 database: "sqlite:///data/job-center.db"
 
-# 登录控制台的账号：http://127.0.0.1:18090
+# 登录控制台的用户：http://127.0.0.1:18090
 admin_user: "admin"
 admin_password: "admin"
 
-# 执行器接入令牌（至少 16 位）。连到这套中心上的执行器要用同一个值
+# 执行器令牌（至少 16 位）。连接到本套中心的执行器须使用相同的值
 executor_token: "local-test-executor-token-0001"

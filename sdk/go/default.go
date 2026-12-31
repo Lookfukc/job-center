@@ -12,35 +12,35 @@ import (
 	"syscall"
 )
 
-// 这一组是包级的快捷方式：程序里只有一个执行器时，不用把 *Executor 传来传去。
+// 这一组是包级的快捷方式：程序中只有一个执行器时，无需传递 *Executor。
 //
-// 任何包里都能直接 Register（放在自己的 init 里，或者各自业务的登记函数里），main 里调一次 Run（或 Start、Attach）。
-// 执行器在第一次用到时才建，读的是那一刻的环境变量（ConfigFromEnv 加 New）；main 里调过 Configure 的话，按它给的配置建。
+// 任意包中均可直接调用 Register（放在 init 或各自的业务注册函数中），main 中调用一次 Run（或 Start、Attach）。
+// 执行器在首次使用时创建，读取那一刻的环境变量（ConfigFromEnv 加 New）；main 中调用过 Configure 时，按其提供的配置创建。
 //
-// 想自己管配置（比如在测试里换掉中心地址），用 New 建一个执行器，再用它的方法。
-// 两种写法选一种，不要混用：这里的函数管的是 SDK 自己持有的那一个执行器。
+// 需要自行管理配置时（如在测试中替换中心地址），使用 New 创建执行器，再调用其方法。
+// 两种方式择一使用，不应混用：这里的函数操作的是 SDK 自身持有的那一个执行器。
 
 var (
 	defaultMu  sync.Mutex
-	defaultExe *Executor // 建好的默认执行器
-	defaultErr error     // 建失败的原因；之后每次都返回它
-	defaultCfg *Config   // Configure 给的配置；没有就按环境变量建
-	pending    []Job     // 默认执行器还没建时登记的任务，建的时候一并登记
+	defaultExe *Executor // 已创建的默认执行器
+	defaultErr error     // 创建失败的原因；之后每次均返回该错误
+	defaultCfg *Config   // Configure 提供的配置；未提供时按环境变量创建
+	pending    []Job     // 默认执行器创建前注册的任务，创建时一并注册
 	pendingSet map[string]struct{}
 )
 
-// errDisabled 是配置里 enabled: false 时 Default 和 New 返回的错误。
-var errDisabled = errors.New("job-center 执行器没有启用（配置里 enabled: false）")
+// errDisabled 是配置 enabled: false 时 Default 和 New 返回的错误。
+var errDisabled = errors.New("job-center 执行器未启用（配置 enabled: false）")
 
-// Default 返回默认执行器，第一次调用时按配置建：调过 Configure 就是它给的配置，不然是环境变量。
-// 建不出来（配置缺项、不合法）返回错误，之后每次都返回同一个错误。
+// Default 返回默认执行器，首次调用时按配置创建：调用过 Configure 时使用其提供的配置，否则使用环境变量。
+// 创建失败（配置缺项或不合法）时返回错误，之后每次均返回同一个错误。
 func Default() (*Executor, error) {
 	defaultMu.Lock()
 	defer defaultMu.Unlock()
 	return defaultExecutor()
 }
 
-// defaultExecutor 取默认执行器，没有就建一个；调用方要持有 defaultMu。
+// defaultExecutor 返回默认执行器，不存在时创建；调用方须持有 defaultMu。
 func defaultExecutor() (*Executor, error) {
 	if defaultExe != nil || defaultErr != nil {
 		return defaultExe, defaultErr
@@ -69,12 +69,12 @@ func defaultExecutor() (*Executor, error) {
 	return exe, nil
 }
 
-// Configure 用程序配置文件里 job-center 这一段配置默认执行器，键名见 ConfigFromMap。
+// Configure 用程序配置文件中 job-center 配置段配置默认执行器，键名见 ConfigFromMap。
 //
-// 放在 main 的开头、第一次用到默认执行器（Run、Start、Attach、HTTPHandler）之前：
+// 须在 main 开头、首次使用默认执行器（Run、Start、Attach、HTTPHandler）之前调用：
 //
 //	var file struct {
-//		JobCenter map[string]any `yaml:"job-center"` // 程序自己的配置文件里那一段；TOML 的 tag 是 `toml:"job-center"`
+//		JobCenter map[string]any `yaml:"job-center"` // 程序自身配置文件中的配置段；TOML 的 tag 为 `toml:"job-center"`
 //	}
 //	if err := yaml.Unmarshal(data, &file); err != nil {
 //		log.Fatal(err)
@@ -83,8 +83,8 @@ func defaultExecutor() (*Executor, error) {
 //		log.Fatal(err)
 //	}
 //
-// 配置缺项、有不认识的键、值的类型不对时当场报错，不用等到启动。
-// 默认执行器已经建好之后调用不起作用，返回错误。
+// 配置缺项、存在不支持的键或值的类型错误时立即返回错误，无需等到启动。
+// 默认执行器创建后调用不生效，返回错误。
 func Configure(section map[string]any) error {
 	cfg, err := ConfigFromMap(section)
 	if err != nil {
@@ -93,21 +93,21 @@ func Configure(section map[string]any) error {
 	defaultMu.Lock()
 	defer defaultMu.Unlock()
 	if defaultExe != nil || defaultErr != nil {
-		return errors.New("默认执行器已经建好了，Configure 要在 Run、Start、Attach 之前调用")
+		return errors.New("默认执行器已创建：Configure 须在 Run、Start、Attach 之前调用")
 	}
 	defaultCfg = &cfg
 	return nil
 }
 
-// Register 把任务登记到默认执行器上。默认执行器还没建时先记下来，建的时候（第一次 Run、Start、Attach）一并登记。
-// 设置不合法、和已经登记的任务重名，当场报错。
+// Register 将任务注册到默认执行器。默认执行器尚未创建时先暂存，创建时（首次 Run、Start、Attach）一并注册。
+// 设置不合法或与已注册的任务重名时立即返回错误。
 func Register(job Job) error {
 	if err := job.validate(); err != nil {
 		return err
 	}
 	defaultMu.Lock()
 	defer defaultMu.Unlock()
-	// 执行器被配置关掉时任务照常登记（先记着，不会跑），程序不用为它分支
+	// 配置关闭执行器时任务照常注册（仅暂存，不会执行），程序无需为此分支处理
 	if (defaultExe == nil && defaultErr == nil) || (defaultCfg != nil && defaultCfg.Disabled) {
 		if _, dup := pendingSet[job.Name]; dup {
 			return fmt.Errorf("任务 %s 重复注册", job.Name)
@@ -126,14 +126,14 @@ func Register(job Job) error {
 	return exe.Register(job)
 }
 
-// MustRegister 登记一个任务，出错直接 panic。设置是写死在代码里的，错了就是程序写错了。
+// MustRegister 注册一个任务，出错时直接 panic。任务设置固定在代码中，出错即程序编写错误。
 func MustRegister(job Job) {
 	if err := Register(job); err != nil {
 		panic(err)
 	}
 }
 
-// Jobs 返回登记在默认执行器上的任务名（执行器还没建的，算上先记下来的那些），按字母顺序。
+// Jobs 返回注册在默认执行器上的任务名（执行器尚未创建时包含暂存的任务），按字母顺序排列。
 func Jobs() []string {
 	defaultMu.Lock()
 	defer defaultMu.Unlock()
@@ -148,8 +148,8 @@ func Jobs() []string {
 	return names
 }
 
-// Run 启动默认执行器，一直跑到程序退出：自己听 Ctrl+C、SIGTERM。一般放在 main 的最后一行。
-// 默认执行器建不出来时返回错误。配置里 enabled: false 时不连中心、不监听端口，只是照样等到程序退出。
+// Run 启动默认执行器并运行至程序退出：自行监听 Ctrl+C、SIGTERM。通常放在 main 的最后一行。
+// 默认执行器创建失败时返回错误。配置 enabled: false 时不连接中心、不监听端口，仍等待至程序退出。
 func Run() error {
 	exe, err := Default()
 	if errors.Is(err, errDisabled) {
@@ -164,8 +164,8 @@ func Run() error {
 	return exe.Run()
 }
 
-// Start 启动默认执行器，一直跑到 ctx 结束，再等正在跑的任务收尾。ctx 传程序的主上下文最合适。
-// 配置里 enabled: false 时什么都不做，等到 ctx 结束返回 nil。
+// Start 启动默认执行器并运行至 ctx 结束，再等待运行中的任务结束。ctx 通常传入程序的主上下文。
+// 配置 enabled: false 时不执行任何操作，等待至 ctx 结束后返回 nil。
 func Start(ctx context.Context) error {
 	exe, err := Default()
 	if errors.Is(err, errDisabled) {
@@ -178,8 +178,8 @@ func Start(ctx context.Context) error {
 	return exe.Start(ctx)
 }
 
-// Attach 不监听端口地启动默认执行器，接口用 Handler 挂到程序已有的 HTTP 服务上，一直跑到 ctx 结束。
-// 配置里 enabled: false 时同 Start。
+// Attach 启动默认执行器但不监听端口，接口通过 Handler 挂载到程序已有的 HTTP 服务上，运行至 ctx 结束。
+// 配置 enabled: false 时行为与 Start 相同。
 func Attach(ctx context.Context) error {
 	exe, err := Default()
 	if errors.Is(err, errDisabled) {
@@ -192,12 +192,12 @@ func Attach(ctx context.Context) error {
 	return exe.Attach(ctx)
 }
 
-// HTTPHandler 返回默认执行器的 http.Handler，给 Attach 用（任务方法的类型已经叫 Handler，所以这里多两个字）。
-// 默认执行器建不出来、或者配置里 enabled: false 时，返回的 Handler 对任何请求都回 503，原因写在应答里。
+// HTTPHandler 返回默认执行器的 http.Handler，供 Attach 使用（任务方法的类型已命名为 Handler，故此处带 HTTP 前缀）。
+// 默认执行器创建失败或配置 enabled: false 时，返回的 Handler 对所有请求均返回 503，原因写在应答中。
 func HTTPHandler() http.Handler {
 	exe, err := Default()
 	if err != nil {
-		why := "job-center 执行器没有配置好：" + err.Error()
+		why := "job-center 执行器配置错误：" + err.Error()
 		if errors.Is(err, errDisabled) {
 			why = err.Error()
 		}

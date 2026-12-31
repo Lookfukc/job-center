@@ -6,7 +6,7 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-// countRequests 把处理完的请求数进指标：按路由模板和状态码类别。/metrics 自己不数。
+// countRequests 将已处理的请求计入指标：按路由模板和状态码类别统计。/metrics 自身不计入。
 func (a *API) countRequests() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		started := time.Now()
@@ -14,7 +14,7 @@ func (a *API) countRequests() gin.HandlerFunc {
 		path := c.FullPath()
 		switch path {
 		case "":
-			path = "(unmatched)" // 没有对应的路由：多半是控制台的静态文件，或者敲错了地址
+			path = "(unmatched)" // 无匹配路由：通常为控制台静态文件或错误的路径
 		case "/metrics":
 			return
 		}
@@ -22,7 +22,7 @@ func (a *API) countRequests() gin.HandlerFunc {
 	}
 }
 
-// statusClass 把状态码归成一类：2xx、4xx、5xx。
+// statusClass 将状态码归类为 1xx 到 5xx。
 func statusClass(code int) string {
 	switch {
 	case code < 200:

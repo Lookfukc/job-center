@@ -28,7 +28,7 @@ func scrape(t *testing.T, m *Metrics) string {
 		t.Fatalf("/metrics: %d %s", res.Code, res.Body)
 	}
 	if got := res.Header().Get("Content-Type"); got != "text/plain; version=0.0.4; charset=utf-8" {
-		t.Errorf("Content-Type 是 %q", got)
+		t.Errorf("Content-Type 为 %q", got)
 	}
 	body := res.Body.String()
 	checkFamilies(t, body)
@@ -39,7 +39,7 @@ func has(t *testing.T, body string, wants ...string) {
 	t.Helper()
 	for _, want := range wants {
 		if !strings.Contains(body, want+"\n") {
-			t.Errorf("输出里没有这一行：%s\n%s", want, body)
+			t.Errorf("输出中缺少该行：%s\n%s", want, body)
 		}
 	}
 }
@@ -50,7 +50,7 @@ func TestCountersAndOutput(t *testing.T) {
 	m.RunFinished(&model.JobRun{App: "demo", Status: model.RunSuccess, Trigger: model.TriggerCron, Started: at(0), Finished: at(3)}, false)
 	m.RunFinished(&model.JobRun{App: "demo", Status: model.RunSuccess, Trigger: model.TriggerCron, Started: at(0), Finished: at(7)}, false)
 	m.RunFinished(&model.JobRun{App: "demo", Status: model.RunSuccess, Trigger: model.TriggerCron, Started: at(0), Finished: at(4000)}, false)
-	m.RunFinished(&model.JobRun{App: `de"mo`, Status: model.RunFailed, Trigger: model.TriggerRetry}, true) // 没有起止时间：只数次数
+	m.RunFinished(&model.JobRun{App: `de"mo`, Status: model.RunFailed, Trigger: model.TriggerRetry}, true) // 无起止时间：仅计数
 	m.RunFinished(nil, false)
 	m.AlertEvent("fail", "pending")
 	m.AlertEvent("fail", "sent")
@@ -58,7 +58,7 @@ func TestCountersAndOutput(t *testing.T) {
 	m.Request("/api/v1/auth/login", "5xx", 0)
 	m.Tick(true)
 
-	body := scrape(t, m) // 没接数据库：只给记在内存里的
+	body := scrape(t, m) // 未关联数据库：仅输出内存中记录的指标
 	has(t, body,
 		`job_center_build_info{version="0.0.0-test",go="`+runtime.Version()+`",os="`+runtime.GOOS+`",arch="`+runtime.GOARCH+`"} 1`,
 		"job_center_uptime_seconds 100",
@@ -76,17 +76,17 @@ func TestCountersAndOutput(t *testing.T) {
 		`job_center_http_requests_total{route="/api/v1/runs/:runId",status="2xx"} 1`,
 		`job_center_http_request_duration_seconds_bucket{route="/api/v1/runs/:runId",le="0.005"} 1`,
 		`job_center_http_request_duration_seconds_count{route="/api/v1/runs/:runId"} 1`,
-		"job_center_scheduler_leader 0", // 没接主实例的判断：按不是算
+		"job_center_scheduler_leader 0", // 未关联主实例判断函数：按非主实例计
 		"job_center_scheduler_last_tick_seconds 0",
 		`job_center_scheduler_ticks_total{result="ok"} 1`,
 	)
-	// 没有起止时间的那次执行不记耗时
+	// 无起止时间的执行不记录耗时
 	if strings.Contains(body, `job_center_run_duration_seconds_count{app="de\"mo"}`) {
-		t.Errorf("没有起止时间的执行不该记耗时\n%s", body)
+		t.Errorf("无起止时间的执行不应记录耗时\n%s", body)
 	}
 }
 
-// 不是主实例的时候：主实例给 0，最近一拍也给 0。
+// 非主实例：主实例指标为 0，最近一拍指标为 0。
 func TestStandby(t *testing.T) {
 	m := New("t")
 	m.Tick(true)
@@ -94,7 +94,7 @@ func TestStandby(t *testing.T) {
 	has(t, scrape(t, m), "job_center_scheduler_leader 0", "job_center_scheduler_last_tick_seconds 0")
 }
 
-// 查不到库的时候只给 job_center_db_up 0，别的照常给。
+// 数据库不可访问时仅 job_center_db_up 为 0，其余指标照常输出。
 func TestDatabaseDown(t *testing.T) {
 	cfg := &config.Config{Database: config.SQLiteURL(filepath.Join(t.TempDir(), "m.db"))}
 	db, err := store.Open(cfg, slog.New(slog.NewTextHandler(io.Discard, nil)))
@@ -113,14 +113,14 @@ func TestDatabaseDown(t *testing.T) {
 	body := scrape(t, m)
 	has(t, body, "job_center_db_up 0")
 	if strings.Contains(body, "job_center_jobs") {
-		t.Errorf("查不到库就不该给任务数\n%s", body)
+		t.Errorf("数据库不可访问时不应输出任务数\n%s", body)
 	}
 	if !strings.Contains(body, "job_center_build_info") {
-		t.Errorf("查不到库，记在内存里的数字照常要给\n%s", body)
+		t.Errorf("数据库不可访问时内存中记录的指标仍应输出\n%s", body)
 	}
 }
 
-// 库里的数字：任务、没跑完的执行、执行器、告警。
+// 数据库中的指标：任务、未结束的执行、执行器、告警。
 func TestDatabaseGauges(t *testing.T) {
 	cfg := &config.Config{Database: config.SQLiteURL(filepath.Join(t.TempDir(), "m.db"))}
 	db, err := store.Open(cfg, slog.New(slog.NewTextHandler(io.Discard, nil)))
@@ -136,7 +136,7 @@ func TestDatabaseGauges(t *testing.T) {
 		&model.Job{App: "demo", Name: "b", Enabled: false},
 		&model.Job{App: "demo", Name: "c", Enabled: true, Missing: true},
 		&model.Job{App: "shop", Name: "x", Enabled: true},
-		&model.JobRun{ID: "r1", App: "demo", JobName: "a", Status: model.RunQueued, Triggered: at(-120)}, // 压着没跑
+		&model.JobRun{ID: "r1", App: "demo", JobName: "a", Status: model.RunQueued, Triggered: at(-120)}, // 积压未执行
 		&model.JobRun{ID: "r2", App: "demo", JobName: "a", Status: model.RunQueued, Triggered: at(-5)},
 		&model.JobRun{ID: "r3", App: "demo", JobName: "a", Status: model.RunRunning, Triggered: at(-600)},
 		&model.JobRun{ID: "r4", App: "demo", JobName: "a", Status: model.RunSuccess, Triggered: at(-600)},
@@ -145,7 +145,7 @@ func TestDatabaseGauges(t *testing.T) {
 		&model.Instance{App: "shop", Address: "h:9", LastBeat: at(-1)},
 		&model.AlertEvent{Kind: "fail", Subject: "job:1", Title: "t", Status: "pending", Created: at(-60)},
 		&model.AlertEvent{Kind: "fail", Subject: "job:2", Title: "t", Status: "failed", Created: at(-7200)},
-		&model.AlertEvent{Kind: "fail", Subject: "job:3", Title: "t", Status: "failed", Created: at(-90000)}, // 一天多以前：不数
+		&model.AlertEvent{Kind: "fail", Subject: "job:3", Title: "t", Status: "failed", Created: at(-90000)}, // 一天以前：不计数
 	} {
 		if err := db.Create(row).Error; err != nil {
 			t.Fatalf("%T %+v: %v", row, row, err)
@@ -171,7 +171,7 @@ func TestDatabaseGauges(t *testing.T) {
 	)
 }
 
-// checkFamilies 检查同一个指标的取值都挨在一起。Prometheus 把 x_total 和 x 算成同一个名字，这里也这么算。
+// checkFamilies 检查同一指标的取值是否连续。Prometheus 将 x_total 与 x 视为同一指标名，此处采用相同规则。
 func checkFamilies(t *testing.T, body string) {
 	t.Helper()
 	seen := map[string]bool{}
@@ -191,7 +191,7 @@ func checkFamilies(t *testing.T, body string) {
 			}
 		}
 		if name != last && seen[name] {
-			t.Errorf("指标 %s 的取值被别的指标隔开了，Prometheus 会报重复：\n%s", name, body)
+			t.Errorf("指标 %s 的取值被其它指标隔开，Prometheus 将报告重复：\n%s", name, body)
 			return
 		}
 		seen[name], last = true, name

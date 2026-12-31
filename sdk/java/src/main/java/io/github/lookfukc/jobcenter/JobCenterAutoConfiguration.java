@@ -8,18 +8,20 @@ import org.springframework.context.annotation.Configuration;
 import org.springframework.core.env.Environment;
 
 /**
- * 自动配置。注册在 META-INF/spring.factories 和 META-INF/spring/org.springframework.boot.autoconfigure.AutoConfiguration.imports
- * 两处，所以 Spring Boot 2.x、3.x、4.x 都能装上。
+ * 自动配置。同时注册在 META-INF/spring.factories 和
+ * META-INF/spring/org.springframework.boot.autoconfigure.AutoConfiguration.imports 两处，
+ * 因此 Spring Boot 2.x、3.x、4.x 均可加载。
  *
- * <p>这里只用 Spring Framework 的注解，一个 {@code org.springframework.boot.*} 的类都不碰：Boot 2 到 3 把 javax 换成了 jakarta，
- * 一堆类也搬了家，碰了就不能一个 jar 通吃。配置从 {@link Environment} 里读，所以 {@code JOB_CENTER_SERVER} 这类环境变量也对得上。
+ * <p>本类只使用 Spring Framework 的注解，不引用任何 {@code org.springframework.boot.*} 的类：Boot 2 到 3 将 javax 替换为 jakarta，
+ * 多个类的包路径也已变更，引用后无法用一个 jar 兼容全部版本。配置从 {@link Environment} 读取，
+ * 因此 {@code JOB_CENTER_SERVER} 等环境变量同样生效。
  *
- * <p>装配了四样东西：
+ * <p>装配以下四个 bean：
  * <ol>
- * <li>{@link JobCenterSettings}：配置，配了中心地址就校验，错了应用起不来；</li>
+ * <li>{@link JobCenterSettings}：配置；配置了中心地址时进行校验，校验失败则应用启动失败；</li>
  * <li>{@link JobCenterExecutor}：执行器；</li>
- * <li>{@link JobScanner}：所有单例建好之后扫一遍 bean，把 {@link JobCenterJob} 方法和 {@link JobDefinition} bean 登记进去；</li>
- * <li>{@link JobCenterLifecycle}：最后启动、最先停止的那个——启动执行器、报心跳，关闭时等任务收尾。</li>
+ * <li>{@link JobScanner}：所有单例创建完成后扫描 bean，将 {@link JobCenterJob} 方法和 {@link JobDefinition} bean 注册到执行器；</li>
+ * <li>{@link JobCenterLifecycle}：最后启动、最先停止；负责启动执行器、上报心跳，关闭时等待任务结束。</li>
  * </ol>
  */
 @Configuration

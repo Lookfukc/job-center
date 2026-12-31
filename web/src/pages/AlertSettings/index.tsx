@@ -12,14 +12,14 @@ import "./alerts.scss";
 type BotChannel = "wecom" | "feishu" | "dingtalk";
 type Email = AlertSettings["email"];
 
-// 三个群机器人。hook 是各自的 Webhook 地址开头：填错了一眼看出来
+// 三个群机器人渠道。hook 为各自 Webhook 地址的前缀：输入错误时可直接判断
 const BOTS: { key: BotChannel; name: string; hook: string; signed?: boolean; where: string }[] = [
-  { key: "wecom", name: "企业微信", hook: "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=", where: "群聊的设置里 → 群机器人 → 添加" },
+  { key: "wecom", name: "企业微信", hook: "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=", where: "群聊设置 → 群机器人 → 添加" },
   { key: "feishu", name: "飞书", hook: "https://open.feishu.cn/open-apis/bot/v2/hook/", signed: true, where: "群设置 → 群机器人 → 添加机器人" },
   { key: "dingtalk", name: "钉钉", hook: "https://oapi.dingtalk.com/robot/send?access_token=", signed: true, where: "群设置 → 智能群助手 → 添加机器人" },
 ];
 
-// 表单里「任务失败时通知」是个开关；库里只存次数，0 次就是不通知
+// 表单中的「任务失败时通知」是开关；数据库只保存次数，0 次表示不通知
 type FormValues = AlertSettings & { failOn: boolean };
 const toSettings = ({ failOn, ...rest }: FormValues): AlertSettings => ({ ...rest, failStreak: failOn ? rest.failStreak : 0 });
 
@@ -27,11 +27,11 @@ const CHANNEL_NAME: Record<AlertChannel, string> = {
   wecom: "企业微信",
   feishu: "飞书",
   dingtalk: "钉钉",
-  email: "邮箱",
+  email: "邮件",
 };
 
-// 常见邮箱的 SMTP 服务器。发信邮箱的后缀对得上，服务器、端口、加密方式就自动填好，不用自己查。
-// 自己公司搭的邮箱不在这里，在「高级设置」里填
+// 常见邮箱的 SMTP 服务器。发信邮箱的后缀匹配时，自动填写服务器、端口和加密方式。
+// 自建邮箱的服务器不在此表中，在「高级设置」中填写
 const EMAIL_SERVERS: Record<string, { host: string; port: number; encryption: string }> = {
   "qq.com": { host: "smtp.qq.com", port: 465, encryption: "ssl" },
   "foxmail.com": { host: "smtp.qq.com", port: 465, encryption: "ssl" },
@@ -64,7 +64,7 @@ export default function AlertSettings() {
   const [advanced, setAdvanced] = useState(false);
   const email = Form.useWatch("email", form) as Email | undefined;
 
-  // 把接口给的设置放进表单。库里 0 次表示不通知：开关关着，数字框里留着页面上原来的数
+  // 将接口返回的设置填入表单。数据库中 0 次表示不通知：开关关闭，数字框保留页面上原有的数值
   const fillForm = useCallback(
     (s: AlertSettings) =>
       form.setFieldsValue({
@@ -82,10 +82,10 @@ export default function AlertSettings() {
       const s = await alertsApi.settings();
       setSettings(s);
       fillForm(s);
-      // 存的是自己填的服务器（不在常见邮箱里）：把「高级设置」打开，免得以为没存上
+      // 保存的是手动填写的服务器（不在常见邮箱中）：展开「高级设置」，避免误以为未保存
       setAdvanced(!!(s.email.host && !isKnownHost(s.email.host)));
     } catch (err) {
-      message.error(errorMessage(err, "告警设置没取到"));
+      message.error(errorMessage(err, "告警设置加载失败"));
     } finally {
       setLoading(false);
     }
@@ -109,13 +109,13 @@ export default function AlertSettings() {
     }
   };
 
-  // 发测试消息用的是页面上现在的值，不用先保存
+  // 测试消息使用表单当前的值，无需先保存
   const sendTest = async (channel: AlertChannel) => {
     const values = await form.validateFields();
     setTesting((t) => ({ ...t, [channel]: true }));
     try {
       await alertsApi.test(toSettings(values), channel);
-      message.success(`测试消息已经发到${CHANNEL_NAME[channel]}`);
+      message.success(`测试消息已通过${CHANNEL_NAME[channel]}发送`);
     } catch (err) {
       message.error(errorMessage(err, "发送失败"));
     } finally {
@@ -123,16 +123,16 @@ export default function AlertSettings() {
     }
   };
 
-  // 没有修改权限的人看不到这个按钮
+  // 无修改权限的用户不显示此按钮
   const testButton = (channel: AlertChannel) =>
     can(P.alertSettingsTest) ? (
       <Button size="small" icon={<SendOutlined />} loading={testing[channel]} onClick={() => sendTest(channel)}>
-        发送测试
+        发送测试消息
       </Button>
     ) : null;
 
-  // 发信邮箱填完（光标离开）时，按后缀把服务器、端口、加密方式带出来。
-  // 服务器没填、或者填的是别的常见邮箱带出来的那一台，才跟着换；自己填过的不动
+  // 发信邮箱填写完成（失焦）时，按后缀自动填写服务器、端口和加密方式。
+  // 仅当服务器为空或为其他常见邮箱自动填写的主机时才替换；手动填写的不变
   const fillServer = () => {
     const cur = (form.getFieldValue("email") ?? {}) as Email;
     const server = EMAIL_SERVERS[domainOf(cur.user)];
@@ -142,21 +142,21 @@ export default function AlertSettings() {
     }
   };
 
-  // 发信邮箱下面的一行字：认得出来的邮箱写明会通过哪台服务器发
+  // 发信邮箱下方的提示：可识别的邮箱显示将使用的发信服务器
   const domain = domainOf(email?.user);
   const host = email?.host?.trim() ?? "";
   let serverHint: string;
-  if (host) serverHint = `通过 ${host} 发出`;
-  else if (EMAIL_SERVERS[domain]) serverHint = `会通过 ${EMAIL_SERVERS[domain].host} 发出`;
-  else if (domain) serverHint = "认不出这个邮箱的服务器：在下面的「高级设置」里填";
-  else serverHint = "QQ、163、阿里云邮箱、Gmail 这些，服务器和端口会自动填好";
+  if (host) serverHint = `通过 ${host} 发送`;
+  else if (EMAIL_SERVERS[domain]) serverHint = `将通过 ${EMAIL_SERVERS[domain].host} 发送`;
+  else if (domain) serverHint = "无法识别该邮箱的服务器：请在下方「高级设置」中填写";
+  else serverHint = "QQ 邮箱、163 邮箱、阿里云邮箱、Gmail 等常见邮箱会自动填写服务器和端口";
 
   return (
     <div className="page">
       <div className="page-head">
         <div>
           <h1 className="page-title">告警设置</h1>
-          <p className="page-sub">任务失败、执行器掉线时，发到群里或者发到邮箱</p>
+          <p className="page-sub">任务失败、执行器离线时向群或邮箱发送通知</p>
         </div>
         <div className="page-actions">
           <Button onClick={() => navigate("/alerts")}>告警记录</Button>
@@ -173,7 +173,7 @@ export default function AlertSettings() {
 
       {!canEdit && (
         <p className="form-hint gap-top">
-          这个账号只能查看告警设置，不能修改。要改的话，请管理员在「用户管理」的菜单权限里给它勾上「告警设置 · 修改」。
+          当前用户仅有告警设置的查看权限。如需修改，请管理员在「用户管理」的菜单权限中勾选「告警设置 · 修改」。
         </p>
       )}
 
@@ -181,8 +181,8 @@ export default function AlertSettings() {
         <section className="panel">
           <div className="panel-head">
             <h3 className="panel-title">
-              什么时候通知
-              <span className="panel-sub">同一件事通知过之后，静默时间里不重复</span>
+              通知条件
+              <span className="panel-sub">同一事件通知后，静默时间内不重复通知</span>
             </h3>
             <div className="panel-extra">
               <span className="toolbar-label">启用告警</span>
@@ -192,16 +192,16 @@ export default function AlertSettings() {
             </div>
           </div>
           <div className="panel-body rules-grid">
-            <Form.Item name="failOn" valuePropName="checked" label="任务失败时通知" extra="关掉后，任务失败不发通知">
+            <Form.Item name="failOn" valuePropName="checked" label="任务失败时通知" extra="关闭后，任务失败不发送通知">
               <Switch />
             </Form.Item>
-            <Form.Item name="failStreak" label="连续失败几次才通知" extra="还会重试的那一次不算，重试也失败了才算一次">
+            <Form.Item name="failStreak" label="连续失败通知次数" extra="待重试的失败不计入，重试后仍失败计一次">
               <InputNumber min={1} max={100} precision={0} style={{ width: "100%" }} />
             </Form.Item>
-            <Form.Item name="executorOffline" valuePropName="checked" label="执行器全部离线" extra="一个应用的执行器一个都不剩时通知，恢复在线时再通知一声">
+            <Form.Item name="executorOffline" valuePropName="checked" label="执行器全部离线" extra="应用的执行器全部离线时通知，执行器恢复在线时再次通知">
               <Switch />
             </Form.Item>
-            <Form.Item name="silenceMinutes" label="静默时间（分钟）" extra="过了这段时间还在失败，会再通知一次">
+            <Form.Item name="silenceMinutes" label="静默时间（分钟）" extra="超过该时间后仍在失败，会再次通知">
               <InputNumber min={1} max={10080} precision={0} style={{ width: "100%" }} />
             </Form.Item>
           </div>
@@ -210,8 +210,8 @@ export default function AlertSettings() {
         <section className="panel gap-top">
           <div className="panel-head">
             <h3 className="panel-title">
-              发到哪里
-              <span className="panel-sub">可以同时开几个；没启用的不发</span>
+              通知渠道
+              <span className="panel-sub">可同时启用多个；未启用的渠道不发送</span>
             </h3>
           </div>
           <div className="panel-body channel-grid">
@@ -230,7 +230,7 @@ export default function AlertSettings() {
                   <Form.Item
                     name={[c.key, "secret"]}
                     label="签名密钥"
-                    extra={settings?.[c.key].secretSet ? "已经存了一个：留空就是不改" : "机器人开了签名校验才填"}
+                    extra={settings?.[c.key].secretSet ? "已保存：留空则不修改" : "仅在机器人启用签名校验时填写"}
                   >
                     <Input.Password autoComplete="new-password" />
                   </Form.Item>
@@ -253,11 +253,11 @@ export default function AlertSettings() {
                 <Form.Item
                   name={["email", "password"]}
                   label="密码（授权码）"
-                  extra={settings?.email.passwordSet ? "已经存了一个：留空就是不改" : "QQ 邮箱、163 邮箱要在邮箱设置里打开 SMTP，拿一个授权码"}
+                  extra={settings?.email.passwordSet ? "已保存：留空则不修改" : "QQ 邮箱、163 邮箱需在邮箱设置中开启 SMTP 并获取授权码"}
                 >
                   <Input.Password autoComplete="new-password" />
                 </Form.Item>
-                <Form.Item name={["email", "recipients"]} label="收件人" extra="输完一个按回车">
+                <Form.Item name={["email", "recipients"]} label="收件人" extra="输入后按 Enter 键添加">
                   <Select mode="tags" tokenSeparators={[",", ";", " "]} open={false} placeholder="name@example.com" />
                 </Form.Item>
               </div>
@@ -271,14 +271,14 @@ export default function AlertSettings() {
                 >
                   高级设置
                 </Button>
-                <span className="muted">自己的邮件服务器、想换端口或者加密方式，在这里填</span>
+                <span className="muted">自建邮件服务器或需要修改端口、加密方式时在此填写</span>
               </div>
               {advanced && (
                 <div className="channel-fields is-four">
                   <Form.Item name={["email", "host"]} label="SMTP 服务器">
                     <Input placeholder="smtp.qq.com" autoComplete="off" />
                   </Form.Item>
-                  <Form.Item name={["email", "port"]} label="端口" extra="不写：SSL 用 465，其余用 587">
+                  <Form.Item name={["email", "port"]} label="端口" extra="留空时：SSL 使用 465，其余使用 587">
                     <InputNumber min={1} max={65535} precision={0} style={{ width: "100%" }} placeholder="自动" />
                   </Form.Item>
                   <Form.Item name={["email", "encryption"]} label="加密方式">
@@ -290,7 +290,7 @@ export default function AlertSettings() {
                       ]}
                     />
                   </Form.Item>
-                  <Form.Item name={["email", "from"]} label="发件人" extra="不写就是发信邮箱">
+                  <Form.Item name={["email", "from"]} label="发件人" extra="留空则为发信邮箱">
                     <Input placeholder="name@example.com" autoComplete="off" />
                   </Form.Item>
                 </div>

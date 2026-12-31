@@ -11,14 +11,14 @@ import java.time.temporal.TemporalAccessor;
 import java.util.Arrays;
 import java.util.List;
 
-/** 日志行的格式化：时间、键值对、截断、引号，还有把异常变成一行能读的文字。 */
+/** 日志行的格式化：时间、键值对、截断、引号，以及将异常转换为单行文本。 */
 final class LogFormat {
     private static final DateTimeFormatter RFC3339 = DateTimeFormatter.ISO_OFFSET_DATE_TIME;
 
     private LogFormat() {
     }
 
-    /** 当前时间，RFC 3339 写法（带毫秒精度和时区），和中心对得上。 */
+    /** 当前时间，RFC 3339 格式（毫秒精度，带时区），与中心格式一致。 */
     static String now() {
         return RFC3339.format(OffsetDateTime.now());
     }
@@ -28,8 +28,8 @@ final class LogFormat {
     }
 
     /**
-     * 把「消息 + 键值对」拼成一行：消息后面跟一个空格，然后是 k=v，v 之间也用空格隔开。
-     * 值的写法见 {@link #quote}；键为空、键不是字符串、多出来的孤零零一个键，都不写。
+     * 将「消息 + 键值对」拼接为一行：消息后跟一个空格，然后是 k=v，各键值对之间以空格分隔。
+     * 值的写法见 {@link #quote}；键为空、键不是字符串、末尾多出的单个键，均不输出。
      */
     static String line(String message, Object[] kv) {
         StringBuilder b = new StringBuilder(message);
@@ -46,7 +46,9 @@ final class LogFormat {
         return b.toString();
     }
 
-    /** 值的写法：字符串加引号（必要时），数字和布尔原样，时间按 RFC 3339 加引号，别的 toString 后再加引号。 */
+    /**
+     * 值的写法：字符串必要时加引号，数字和布尔值按原值输出，时间按 RFC 3339 格式化并加引号，其余类型 toString 后加引号。
+     */
     static String valueText(Object v) {
         if (v == null) {
             return "null";
@@ -87,7 +89,7 @@ final class LogFormat {
     }
 
     /**
-     * 需要时加引号：空串、带空白、带等号、带引号、带控制字符的加双引号并转义；别的原样。
+     * 必要时加引号：空串、含空白、等号、引号或控制字符的字符串加双引号并转义；其余按原值返回。
      */
     static String quote(String s) {
         if (s.isEmpty()) {
@@ -134,7 +136,7 @@ final class LogFormat {
         return b.append('"').toString();
     }
 
-    /** 按字节截断（上限 maxBytes），不会把一个中文字切成半个：切在 UTF-8 的边界上。 */
+    /** 按字节截断（上限 maxBytes），在 UTF-8 字符边界处截断，不会截断单个字符。 */
     static String truncateBytes(String s, int maxBytes) {
         if (s == null || s.isEmpty()) {
             return "";
@@ -166,12 +168,12 @@ final class LogFormat {
         return 4;
     }
 
-    /** 去掉首尾空白再按字节截断。结果和错误信息都这么处理，中心那边好显示。 */
+    /** 去掉首尾空白后按字节截断。执行结果和错误信息均按此处理，便于中心显示。 */
     static String clip(String s, int maxBytes) {
         return truncateBytes(s == null ? "" : s.trim(), maxBytes);
     }
 
-    /** 异常的文字描述，写进结果的 error 字段。 */
+    /** 异常的文本描述，写入结果的 error 字段。 */
     static String describeError(Throwable t) {
         if (t instanceof JobCancelledException) {
             return "任务被取消";
@@ -179,8 +181,8 @@ final class LogFormat {
         if (t instanceof InterruptedException) {
             return "任务被中断";
         }
-        // 「IllegalStateException: boom」：只写消息的话，NullPointerException 和自己抛的异常分不出来。
-        // 多行的消息压成一行，完整堆栈另有日志行。
+        // 格式为「IllegalStateException: boom」：只写消息时，NullPointerException 与任务代码抛出的异常无法区分。
+        // 多行消息压缩为一行，完整堆栈由单独的日志行记录。
         String msg = firstLine(t.getMessage());
         return msg.isEmpty() ? t.getClass().getSimpleName() : t.getClass().getSimpleName() + ": " + msg;
     }
@@ -197,7 +199,7 @@ final class LogFormat {
         return line.trim();
     }
 
-    /** 第一处换行的位置（\n、\r、\r\n 都算）；没有就返回 -1。 */
+    /** 第一处换行的位置（\n、\r、\r\n 均计）；不存在时返回 -1。 */
     static int indexOfLineBreak(String s, int from) {
         for (int i = from; i < s.length(); i++) {
             char c = s.charAt(i);
@@ -208,7 +210,7 @@ final class LogFormat {
         return -1;
     }
 
-    /** 堆栈，一行一行写成文字。 */
+    /** 堆栈，逐行写成文本。 */
     static String stackTrace(Throwable t) {
         StringWriter sw = new StringWriter();
         t.printStackTrace(new PrintWriter(sw));

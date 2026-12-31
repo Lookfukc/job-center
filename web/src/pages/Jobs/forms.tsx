@@ -1,23 +1,45 @@
 import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { App, AutoComplete, Button, Drawer, Form, Input, Modal, Tag } from "antd";
+import { App, AutoComplete, Button, Checkbox, Drawer, Form, Input, Modal, Spin, Tag } from "antd";
 import { appsApi, jobsApi } from "@/api";
 import { errorMessage } from "@/api/request";
+import { JobDependencyFields } from "@/components/JobDependencyFields";
 import { JobSettingsFields, SETTINGS_DEFAULTS, SETTINGS_KEYS, normalize, settingsOf, type SettingsValues } from "@/components/JobSettingsFields";
 import { useFetch } from "@/hooks/useFetch";
-import type { JobCreatePayload, JobOverrides, JobView } from "@/types";
+import type { DepMode, JobCreatePayload, JobOverrides, JobView } from "@/types";
 
-// 任务页用到的三个弹层：编辑抽屉、新建抽屉、立即执行弹窗
+// 任务页面的三个弹层：编辑抽屉、新建抽屉和手动执行弹窗
 
-/** 和中心一样的任务名规则：字母、数字、点、下划线、连字符，1–63 位 */
+/** 与中心一致的任务名规则：字母、数字、点、下划线、连字符，1–63 位 */
 const NAME_PATTERN = /^[A-Za-z0-9._-]{1,63}$/;
 
 export const NAME_RULES = [
-  { required: true, message: "给任务起个名字" },
-  { pattern: NAME_PATTERN, message: "只能用字母、数字、点、下划线和连字符，最多 63 位" },
+  { required: true, message: "请输入任务名" },
+  { pattern: NAME_PATTERN, message: "仅支持字母、数字、点、下划线和连字符，最多 63 位" },
 ];
 
-/** 表单里的值变成要提交的设置：空文本不带，数字按原样 */
+/** 任务依赖的表单值：触发条件与上游任务编号 */
+interface DependencyValues {
+  depMode: DepMode;
+  upstream: string[];
+}
+
+const DEPENDENCY_DEFAULTS: DependencyValues = { depMode: "all", upstream: [] };
+
+type FormValues = SettingsValues & DependencyValues;
+
+function dependencyOf(job: JobView): DependencyValues {
+  return { depMode: job.depMode || "all", upstream: (job.upstream ?? []).map((u) => u.jobId) };
+}
+
+/** 两组任务编号是否相同，不计次序 */
+function sameIds(a: string[], b: string[]) {
+  const x = [...a].sort();
+  const y = [...b].sort();
+  return x.length === y.length && x.every((id, i) => id === y[i]);
+}
+
+/** 将表单值转换为待提交的设置：空文本不提交，数字按原值 */
 function toDecl(v: SettingsValues): JobOverrides {
   return {
     title: v.title || undefined,
@@ -34,27 +56,35 @@ function toDecl(v: SettingsValues): JobOverrides {
 
 interface CreateProps {
   open: boolean;
-  // 打开时预填的应用和任务名（从执行器页点「创建」过来）
+  // 打开时预填的应用和任务名（从执行器页面点击「注册」进入）
   defaults: { app: string; name: string };
   onClose: () => void;
   onCreated: (job: JobView) => void;
 }
 
 export function CreateJobModal({ open, defaults, onClose, onCreated }: CreateProps) {
-  const [form] = Form.useForm<SettingsValues & { app: string; name: string }>();
+  const [form] = Form.useForm<FormValues & { app: string; name: string }>();
   const [saving, setSaving] = useState(false);
   const { message } = App.useApp();
   const apps = useFetch(() => appsApi.list(), [], {});
   const appOptions = (apps.data ?? []).map((a) => ({ value: a.app }));
+  const app = Form.useWatch("app", form) ?? "";
+  const name = Form.useWatch("name", form) ?? "";
 
   useEffect(() => {
-    if (open) form.setFieldsValue({ app: defaults.app, name: defaults.name, ...SETTINGS_DEFAULTS });
+    if (open) form.setFieldsValue({ app: defaults.app, name: defaults.name, ...SETTINGS_DEFAULTS, ...DEPENDENCY_DEFAULTS });
   }, [open, defaults.app, defaults.name, form]);
 
   const submit = async () => {
     const values = await form.validateFields();
     const { app, name, ...rest } = values;
-    const payload: JobCreatePayload = { app: app.trim(), name: name.trim(), ...toDecl(normalize(rest)) };
+    const payload: JobCreatePayload = {
+      app: app.trim(),
+      name: name.trim(),
+      ...toDecl(normalize(rest)),
+      // 未选择上游任务时触发条件不生效，不提交
+      ...(rest.upstream.length > 0 ? { depMode: rest.depMode, upstream: rest.upstream } : {}),
+    };
     setSaving(true);
     try {
       const job = await jobsApi.create(payload);
@@ -86,13 +116,14 @@ export function CreateJobModal({ open, defaults, onClose, onCreated }: CreatePro
     >
       <Form form={form} layout="vertical" className="form-stack">
         <JobSettingsFields>
-          <Form.Item name="app" label="应用" rules={[{ required: true, message: "填应用名" }]}>
+          <Form.Item name="app" label="应用" rules={[{ required: true, message: "请输入应用名" }]}>
             <AutoComplete options={appOptions} placeholder="billing" filterOption={(input, o) => (o?.value ?? "").includes(input)} />
           </Form.Item>
           <Form.Item name="name" label="任务名" rules={NAME_RULES}>
             <Input className="mono-input" placeholder="nightly-settle" />
           </Form.Item>
         </JobSettingsFields>
+        <JobDependencyFields app={(app ?? "").trim()} selfName={name} />
       </Form>
     </Drawer>
   );
@@ -104,51 +135,64 @@ interface EditProps {
   onSaved: (job: JobView) => void;
 }
 
-// 编辑抽屉：只提交改过的项；点过「恢复代码里的值」的项送 null
+// 编辑抽屉：打开时按编号读取任务详情（列表接口不返回 changed 等字段）；
+// 仅提交修改的项，点击过「恢复代码中的值」的项提交 null
 export function JobDrawer({ job, onClose, onSaved }: EditProps) {
-  const [form] = Form.useForm<SettingsValues>();
+  const [form] = Form.useForm<FormValues>();
   const [reverted, setReverted] = useState<string[]>([]);
   const [saving, setSaving] = useState(false);
   const { message } = App.useApp();
   const navigate = useNavigate();
+  const detail = useFetch(() => (job ? jobsApi.get(job.id) : Promise.resolve(null)), [job?.id]);
+  // 切换任务后，上一任务的详情尚未被新详情替换时不显示
+  const current = job && detail.data && detail.data.id === job.id ? detail.data : null;
 
   useEffect(() => {
-    if (job) {
-      form.setFieldsValue(settingsOf(job));
+    if (current) {
+      form.setFieldsValue({ ...settingsOf(current), ...dependencyOf(current) });
       setReverted([]);
     }
-  }, [job, form]);
+  }, [current, form]);
 
   const submit = async () => {
-    if (!job) return;
-    const values = normalize(await form.validateFields());
-    const before = settingsOf(job);
+    if (!current) return;
+    const raw = await form.validateFields();
+    const values: FormValues = { ...normalize(raw), depMode: raw.depMode, upstream: raw.upstream };
+    const before = settingsOf(current);
+    const depBefore = dependencyOf(current);
     const overrides: Record<string, unknown> = {};
     SETTINGS_KEYS.forEach((k) => {
       if (reverted.includes(k)) overrides[k] = null;
       else if (values[k] !== before[k]) overrides[k] = values[k];
     });
+    if (reverted.includes("upstream")) overrides.upstream = null;
+    else if (!sameIds(values.upstream, depBefore.upstream)) overrides.upstream = values.upstream;
+    if (reverted.includes("depMode")) overrides.depMode = null;
+    else if (values.upstream.length > 0 && values.depMode !== depBefore.depMode) overrides.depMode = values.depMode;
     if (Object.keys(overrides).length === 0) {
-      message.info("没有改动");
+      message.info("未做修改");
       onClose();
       return;
     }
     setSaving(true);
     try {
-      const saved = await jobsApi.update(job.id, overrides as JobOverrides);
+      const saved = await jobsApi.update(current.id, overrides as JobOverrides);
       message.success("已保存");
       onSaved(saved);
       onClose();
     } catch (e) {
-      message.error(errorMessage(e, "没保存上"));
+      message.error(errorMessage(e, "保存失败"));
     } finally {
       setSaving(false);
     }
   };
 
+  const addRevert = (key: string) => setReverted((r) => [...r, key]);
+  const overridden = current && current.fromCode ? current.changed : [];
+
   return (
     <Drawer
-      title={job?.title || job?.name}
+      title={current?.title || current?.name || job?.title || job?.name}
       open={!!job}
       onClose={onClose}
       width={560}
@@ -167,29 +211,47 @@ export function JobDrawer({ job, onClose, onSaved }: EditProps) {
       }
       footer={
         <div className="drawer-foot">
-          <span className="faint">只提交改过的项</span>
           <Button onClick={onClose}>取消</Button>
-          <Button type="primary" loading={saving} onClick={submit}>
+          <Button type="primary" loading={saving} disabled={!current} onClick={submit}>
             保存
           </Button>
         </div>
       }
     >
-      {job && (
-        <>
-          <div className="job-head mono muted">
-            {job.app} / {job.name} {!job.fromCode && <Tag bordered={false}>页面上登记的</Tag>}
-            {job.changed.length > 0 && (
-              <Tag bordered={false} color="processing">
-                和代码里不一样：{job.changed.length} 项
-              </Tag>
-            )}
+      {job &&
+        (current ? (
+          <>
+            <div className="job-head mono muted">
+              {current.app} / {current.name}
+              {!current.fromCode && <Tag bordered={false}>手动注册</Tag>}
+            </div>
+            <Form form={form} layout="vertical" className="form-stack">
+              <JobSettingsFields overridden={overridden} reverted={reverted} onRevert={addRevert} />
+              <JobDependencyFields
+                app={current.app}
+                selfId={current.id}
+                selfName={current.name}
+                upstream={current.upstream}
+                downstream={current.downstream}
+                overridden={overridden}
+                reverted={reverted}
+                onRevert={addRevert}
+              />
+            </Form>
+          </>
+        ) : detail.error ? (
+          <div className="state-box">
+            <h3>任务详情加载失败</h3>
+            <p>{detail.error}</p>
+            <div className="state-actions">
+              <Button onClick={() => detail.refresh()}>重试</Button>
+            </div>
           </div>
-          <Form form={form} layout="vertical" className="form-stack">
-            <JobSettingsFields overridden={job.fromCode ? job.changed : []} reverted={reverted} onRevert={(k) => setReverted((r) => [...r, k])} />
-          </Form>
-        </>
-      )}
+        ) : (
+          <div className="state-box">
+            <Spin />
+          </div>
+        ))}
     </Drawer>
   );
 }
@@ -199,9 +261,10 @@ interface RunProps {
   onClose: () => void;
 }
 
-// 立即执行：参数只对这一次生效
+// 手动执行弹窗：参数仅对本次执行生效；有下游任务时可选择在本次执行成功后继续触发下游任务
 export function RunJobModal({ job, onClose }: RunProps) {
   const [param, setParam] = useState("");
+  const [withDeps, setWithDeps] = useState(false);
   const [running, setRunning] = useState(false);
   const [run, setRun] = useState<{ id: string } | null>(null);
   const { message } = App.useApp();
@@ -210,6 +273,7 @@ export function RunJobModal({ job, onClose }: RunProps) {
   useEffect(() => {
     if (job) {
       setParam("");
+      setWithDeps(false);
       setRun(null);
     }
   }, [job]);
@@ -218,10 +282,10 @@ export function RunJobModal({ job, onClose }: RunProps) {
     if (!job) return;
     setRunning(true);
     try {
-      const created = await jobsApi.run(job.id, param.trim() ? param : undefined);
+      const created = await jobsApi.run(job.id, param.trim() ? param : undefined, withDeps);
       setRun(created);
     } catch (e) {
-      message.error(errorMessage(e, "没触发成"));
+      message.error(errorMessage(e, "触发失败"));
     } finally {
       setRunning(false);
     }
@@ -231,13 +295,13 @@ export function RunJobModal({ job, onClose }: RunProps) {
     <Modal
       title={
         <>
-          立即执行 <span className="mono muted">{job?.title || job?.name}</span>
+          手动执行 <span className="mono muted">{job?.title || job?.name}</span>
         </>
       }
       open={!!job}
       onCancel={onClose}
       okText={run ? "执行详情" : "执行"}
-      cancelText={run ? "关掉" : "取消"}
+      cancelText={run ? "关闭" : "取消"}
       confirmLoading={running}
       onOk={async () => {
         if (run) {
@@ -251,19 +315,27 @@ export function RunJobModal({ job, onClose }: RunProps) {
     >
       {run ? (
         <div>
-          已触发，执行记录 <a onClick={() => navigate(`/runs/${run.id}`)}>{run.id.slice(0, 8)}</a>
+          已触发，执行记录：<a onClick={() => navigate(`/runs/${run.id}`)}>{run.id.slice(0, 8)}</a>
         </div>
       ) : (
         <div className="form-stack">
-          <div className="faint">
-            这次执行用的是任务现在的设置：{job && !job.enabled ? "这个任务是停用的，要先启用" : ""}
-          </div>
+          {job && !job.enabled && <div className="faint">本次执行使用任务当前的设置：任务已停用，请先启用</div>}
           <div>
             <div className="field-label" style={{ marginBottom: 6 }}>
-              参数（只对这一次生效）
+              参数（仅对本次执行生效）
             </div>
-            <Input.TextArea rows={3} value={param} onChange={(e) => setParam(e.target.value)} placeholder={job?.param ? "不给就用任务自己的参数" : "可以不给"} className="mono-input" />
+            <Input.TextArea rows={3} value={param} onChange={(e) => setParam(e.target.value)} placeholder={job?.param ? "留空则使用任务的参数" : "可留空"} className="mono-input" />
           </div>
+          {(job?.downstream?.length ?? 0) > 0 && (
+            <div>
+              <Checkbox checked={withDeps} onChange={(e) => setWithDeps(e.target.checked)}>
+                触发下游任务
+              </Checkbox>
+              <div className="faint" style={{ marginLeft: 24, marginTop: 4 }}>
+                本次执行成功后继续触发下游任务
+              </div>
+            </div>
+          )}
         </div>
       )}
     </Modal>

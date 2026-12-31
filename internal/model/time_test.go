@@ -28,7 +28,7 @@ func TestTimeJSON(t *testing.T) {
 	}
 	var zero Time
 	if b, _ := json.Marshal(zero); string(b) != "null" {
-		t.Fatalf("零值应输出 null，现在是 %s", b)
+		t.Fatalf("零值应输出 null，实际为 %s", b)
 	}
 	var got Time
 	if err := json.Unmarshal([]byte(`"2026-12-23T18:20:30.123+08:00"`), &got); err != nil || !got.Time.Equal(tm.Time) {
@@ -36,11 +36,11 @@ func TestTimeJSON(t *testing.T) {
 	}
 	for _, s := range []string{"null", `""`} {
 		if err := json.Unmarshal([]byte(s), &got); err != nil || !got.Time.IsZero() {
-			t.Fatalf("%s 应读成零值，现在是 %v, %v", s, got.Time, err)
+			t.Fatalf("%s 应解析为零值，实际为 %v, %v", s, got.Time, err)
 		}
 	}
 	if err := json.Unmarshal([]byte(`"yesterday"`), &got); err == nil {
-		t.Fatal("不合法的时间应报错")
+		t.Fatal("不合法的时间应返回错误")
 	}
 }
 
@@ -57,11 +57,11 @@ func TestTimeScanAndValue(t *testing.T) {
 	}
 	var zero Time
 	if err := zero.Scan(nil); err != nil || !zero.Time.IsZero() {
-		t.Fatalf("空值应读成零值，现在是 %v, %v", zero.Time, err)
+		t.Fatalf("NULL 应解析为零值，实际为 %v, %v", zero.Time, err)
 	}
 	var bad Time
 	if err := bad.Scan("soon"); err == nil {
-		t.Fatal("不认识的取值应报错")
+		t.Fatal("无法识别的取值应返回错误")
 	}
 	if v, err := FromMillis(ms).Value(); err != nil || v != int64(ms) {
 		t.Fatalf("Value() = %v, %v", v, err)

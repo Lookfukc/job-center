@@ -21,14 +21,14 @@ import (
 
 var errAlreadyStarted = errors.New("执行器只能启动一次")
 
-// Executor 是嵌在业务程序里的执行器：报心跳、收中心的下发、跑任务、报结果。
-// 用 New 建一个，Register 登记任务，Start（或 Run）启动。
+// Executor 是嵌入业务程序的执行器：上报心跳、接收中心下发、运行任务、上报结果。
+// 使用 New 创建，Register 注册任务，Start（或 Run）启动。
 type Executor struct {
 	cfg    Config
 	log    *slog.Logger
 	client *http.Client
 
-	advertiseHost string // 报给中心的地址
+	advertiseHost string // 上报给中心的地址
 	advertisePort string
 
 	jobsMu sync.RWMutex
@@ -39,22 +39,22 @@ type Executor struct {
 	closing atomic.Bool
 
 	started  atomic.Bool
-	lifetime context.Context // 执行器这一辈子的上下文：跑任务、推日志、报结果都从它派生
+	lifetime context.Context // 执行器的生命周期上下文：运行任务、推送日志、上报结果均由它派生
 	stop     context.CancelFunc
-	wg       sync.WaitGroup // 还没跑完的任务，连同它们报结果的过程
+	wg       sync.WaitGroup // 未结束的任务及其上报结果的过程
 }
 
 var _ http.Handler = (*Executor)(nil)
 
-// New 按配置建一个执行器。
+// New 按配置创建一个执行器。
 //
-// 中心按 address 把执行下发过来，所以它必须是中心能访问到的 host:port。没写 Advertise 时这样推断：
-//   - Address 的主机是具体地址（10.0.0.5:9700、127.0.0.1:9700）：就用它。
-//   - Address 监听所有网卡（:9700、0.0.0.0:9700）：取本机第一块网卡上的 IPv4 地址。
-//   - 端口写 0（让系统挑一个空闲的）：监听之后换成实际的端口。
+// 中心按 address 下发执行，因此该地址必须是中心可访问的 host:port。未设置 Advertise 时按以下规则推断：
+//   - Address 的主机为具体地址（10.0.0.5:9700、127.0.0.1:9700）：直接使用。
+//   - Address 监听所有网卡（:9700、0.0.0.0:9700）：取本机第一块网卡的 IPv4 地址。
+//   - 端口为 0（由系统分配空闲端口）：监听后替换为实际端口。
 //
-// 容器里、或者机器上有好几块网卡时，推断可能不对，用 Advertise 明确写一个。
-// 配置里 enabled: false（Config.Disabled）时返回错误：关掉的执行器不建出来，见包级的 Run。
+// 在容器中或机器有多块网卡时，推断结果可能不正确，此时应通过 Advertise 明确指定。
+// 配置 enabled: false（Config.Disabled）时返回错误：已关闭的执行器不会创建，见包级 Run。
 func New(cfg Config) (*Executor, error) {
 	if cfg.Disabled {
 		return nil, errDisabled
@@ -88,12 +88,12 @@ func New(cfg Config) (*Executor, error) {
 	}, nil
 }
 
-// isUnspecified 判断一个监听地址的主机是不是「所有网卡」。
+// isUnspecified 判断监听地址的主机是否表示监听所有网卡。
 func isUnspecified(host string) bool {
 	return host == "" || host == "0.0.0.0" || host == "::"
 }
 
-// detectHost 取本机第一块网卡上的 IPv4 地址（回环的、链路本地的不要）；取不到返回 127.0.0.1。
+// detectHost 返回本机第一块网卡上的 IPv4 地址（不含回环地址和链路本地地址）；获取失败时返回 127.0.0.1。
 func detectHost() string {
 	addrs, err := net.InterfaceAddrs()
 	if err != nil {
@@ -113,7 +113,7 @@ func detectHost() string {
 	return "127.0.0.1"
 }
 
-// Address 返回报给中心的地址（host:port）。端口写 0 的要等 Start 之后才是实际的端口。
+// Address 返回上报给中心的地址（host:port）。端口为 0 时，须在 Start 之后才是实际端口。
 func (e *Executor) Address() string {
 	return net.JoinHostPort(e.advertiseHost, e.advertisePort)
 }
@@ -127,7 +127,7 @@ func (e *Executor) setActualPort(addr net.Addr) {
 	}
 }
 
-// Register 登记一个任务。要在 Start 之前调；重名、设置不合法都报错。
+// Register 注册一个任务。须在 Start 之前调用；重名或设置不合法时返回错误。
 func (e *Executor) Register(job Job) error {
 	if err := job.validate(); err != nil {
 		return err
@@ -141,7 +141,7 @@ func (e *Executor) Register(job Job) error {
 	return nil
 }
 
-// MustRegister 登记一个任务，出错直接 panic。设置是写死在代码里的，错了就是程序写错了。
+// MustRegister 注册一个任务，出错时直接 panic。任务设置固定在代码中，出错即程序编写错误。
 func (e *Executor) MustRegister(job Job) {
 	if err := e.Register(job); err != nil {
 		panic(err)
@@ -154,7 +154,7 @@ func (e *Executor) job(name string) *Job {
 	return e.jobs[name]
 }
 
-// Jobs 返回登记过的任务名，按字母顺序。
+// Jobs 返回已注册的任务名，按字母顺序排列。
 func (e *Executor) Jobs() []string {
 	e.jobsMu.RLock()
 	defer e.jobsMu.RUnlock()
@@ -181,12 +181,12 @@ func (e *Executor) specs() []jobSpec {
 	return out
 }
 
-// Start 监听端口、报心跳，一直跑到 ctx 结束，然后等正在跑的任务收尾（最多等 ShutdownTimeout）再返回。
-// ctx 是程序的主上下文最合适：程序退出时它取消，这里跟着退出。
+// Start 监听端口并上报心跳，运行至 ctx 结束，再等待运行中的任务结束（最多等待 ShutdownTimeout）后返回。
+// ctx 通常传入程序的主上下文：程序退出时 ctx 取消，Start 随之返回。
 func (e *Executor) Start(ctx context.Context) error {
 	ln, err := net.Listen("tcp", e.cfg.Address)
 	if err != nil {
-		return fmt.Errorf("执行器监听 %s 失败: %w", e.cfg.Address, err)
+		return fmt.Errorf("执行器监听 %s 失败：%w", e.cfg.Address, err)
 	}
 	e.setActualPort(ln.Addr())
 	done, err := e.begin(ctx)
@@ -202,7 +202,7 @@ func (e *Executor) Start(ctx context.Context) error {
 	select {
 	case err := <-serveErr:
 		if !errors.Is(err, http.ErrServerClosed) {
-			result = fmt.Errorf("执行器的 HTTP 服务出错: %w", err)
+			result = fmt.Errorf("执行器 HTTP 服务异常：%w", err)
 		}
 	case <-ctx.Done():
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -213,14 +213,14 @@ func (e *Executor) Start(ctx context.Context) error {
 	return result
 }
 
-// Run 就是 Start，只是自己听 SIGINT、SIGTERM：收到信号算 ctx 结束。一般放在 main 的最后一行。
+// Run 与 Start 相同，但自行监听 SIGINT、SIGTERM：收到信号视为 ctx 结束。通常放在 main 的最后一行。
 func (e *Executor) Run() error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	return e.Start(ctx)
 }
 
-// Attach 不自己监听端口，只报心跳、处理挂到你路由上的请求。程序里已经有 HTTP 服务时用它：
+// Attach 不自行监听端口，只上报心跳并处理挂载到程序路由上的请求。程序已有 HTTP 服务时使用：
 //
 //	h := exe.Handler()
 //	mux.Handle("/run", h)  // 下发执行：POST /run
@@ -228,10 +228,10 @@ func (e *Executor) Run() error {
 //	mux.Handle("/run/", h) // 查状态：GET /run/<runId>/status
 //	go func() { _ = exe.Attach(ctx) }()
 //
-// 中心只认 host:port，回调的也是这个地址的根路径，所以这三个接口要挂在根上，不能挂到子路径下面。
-// 业务自己有同名的 /run、/kill 时，Go 1.22 起可以写成 "POST /run"、"POST /kill"、"GET /run/{runId}/status"，
-// 只占这几个接口；再不行就用 Start 另开一个端口。
-// 这时 Address 不监听，只用来算报给中心的地址，中心要能访问到它。
+// 中心只识别 host:port，且回调该地址的根路径，因此这三个接口须挂载在根路径下，不支持子路径。
+// 业务自身已有同名的 /run、/kill 时，Go 1.22 起可写成 "POST /run"、"POST /kill"、"GET /run/{runId}/status"，
+// 仅占用这几个接口；否则使用 Start 在独立端口监听。
+// 此时 Address 不监听，仅用于计算上报给中心的地址，中心须能访问该地址。
 func (e *Executor) Attach(ctx context.Context) error {
 	done, err := e.begin(ctx)
 	if err != nil {
@@ -242,10 +242,10 @@ func (e *Executor) Attach(ctx context.Context) error {
 	return nil
 }
 
-// Handler 返回处理中心请求的 http.Handler，给 Attach 用。
+// Handler 返回处理中心请求的 http.Handler，供 Attach 使用。
 func (e *Executor) Handler() http.Handler { return e }
 
-// begin 报第一次心跳并进入心跳循环，返回收尾的函数（停心跳、等任务、报结果）。
+// begin 上报第一次心跳并进入心跳循环，返回收尾函数（停止心跳、等待任务、上报结果）。
 func (e *Executor) begin(ctx context.Context) (func(), error) {
 	if !e.started.CompareAndSwap(false, true) {
 		return nil, errAlreadyStarted
@@ -264,7 +264,7 @@ func (e *Executor) begin(ctx context.Context) (func(), error) {
 	}, nil
 }
 
-// shutdown 是收尾：不再收新的执行，等正在跑的任务，等不完的按失败报给中心。
+// shutdown 执行收尾：不再接收新的执行，等待运行中的任务，超时未结束的按失败上报给中心。
 func (e *Executor) shutdown() {
 	e.closing.Store(true)
 
@@ -280,7 +280,7 @@ func (e *Executor) shutdown() {
 	e.mu.Unlock()
 
 	if len(running) > 0 {
-		e.log.Info("执行器退出，等任务收尾", "running", len(running), "wait", e.cfg.ShutdownTimeout.String())
+		e.log.Info("执行器退出，等待任务结束", "running", len(running), "wait", e.cfg.ShutdownTimeout.String())
 	}
 	for _, r := range running {
 		r.cancel()
@@ -295,17 +295,17 @@ func (e *Executor) shutdown() {
 	case <-time.After(e.cfg.ShutdownTimeout):
 	}
 
-	// 等了还没完的：按「执行器关闭」报失败，中心好按任务的重试设置处理。
+	// 超时仍未结束的：按「执行器关闭」报失败，中心据此按任务的重试设置处理。
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	for _, r := range running {
-		e.finish(ctx, r, runFailed, "", "执行器关闭，任务没有跑完", true)
+		e.finish(ctx, r, runFailed, "", "执行器关闭，任务未完成", true)
 	}
 	e.stop()
 }
 
 // ServeHTTP 处理中心发来的请求：POST /run、POST /kill、GET /run/:runId/status。
-// 另有一个不用令牌的 GET /healthz，给容器的健康检查用。
+// 另提供无需令牌的 GET /healthz，供容器健康检查使用。
 func (e *Executor) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	if req.URL.Path == "/healthz" {
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
@@ -315,7 +315,7 @@ func (e *Executor) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		e.serve(w, req)
 		return
 	}
-	writeJSON(w, http.StatusUnauthorized, failure(http.StatusUnauthorized, "执行器接入令牌不对"))
+	writeJSON(w, http.StatusUnauthorized, failure(http.StatusUnauthorized, "执行器令牌错误"))
 }
 
 func (e *Executor) serve(w http.ResponseWriter, req *http.Request) {
@@ -328,18 +328,18 @@ func (e *Executor) serve(w http.ResponseWriter, req *http.Request) {
 	case req.Method == http.MethodGet && strings.HasPrefix(p, "/run/") && strings.HasSuffix(p, "/status"):
 		e.serveStatus(w, strings.TrimSuffix(strings.TrimPrefix(p, "/run/"), "/status"))
 	default:
-		writeJSON(w, http.StatusNotFound, failure(http.StatusNotFound, "执行器没有这个接口: "+req.Method+" "+p))
+		writeJSON(w, http.StatusNotFound, failure(http.StatusNotFound, "执行器不支持该接口："+req.Method+" "+p))
 	}
 }
 
-// serveRun 收下中心下发的一次执行，马上应答，任务在后台跑。
+// serveRun 接收中心下发的一次执行并立即应答，任务在后台运行。
 func (e *Executor) serveRun(w http.ResponseWriter, req *http.Request) {
 	var body runRequest
 	if !decodeJSON(w, req, &body) {
 		return
 	}
 	if !validRunID(body.RunID) {
-		writeJSON(w, http.StatusBadRequest, failure(http.StatusBadRequest, "runId 不合法"))
+		writeJSON(w, http.StatusBadRequest, failure(http.StatusBadRequest, "runId 非法：仅允许字母、数字、下划线、连字符"))
 		return
 	}
 	if err := e.accept(body); err != nil {
@@ -349,7 +349,7 @@ func (e *Executor) serveRun(w http.ResponseWriter, req *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]bool{"accepted": true})
 }
 
-// accept 记下一次执行。同一个 runId 重复送达的不跑第二遍；正在关闭时不收。
+// accept 记录一次执行。同一 runId 重复送达时不重复运行；正在关闭时不接收。
 func (e *Executor) accept(req runRequest) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -368,7 +368,7 @@ func (e *Executor) accept(req runRequest) error {
 	return nil
 }
 
-// serveKill 终止一次还在跑的执行。已经结束的、不认识的也都回 2xx。
+// serveKill 终止一次运行中的执行。已结束的或未知的执行同样返回 2xx。
 func (e *Executor) serveKill(w http.ResponseWriter, req *http.Request) {
 	var body struct {
 		RunID string `json:"runId"`
@@ -384,11 +384,11 @@ func (e *Executor) serveKill(w http.ResponseWriter, req *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]bool{"killed": killed})
 }
 
-// serveStatus 回答一次执行此刻的状态。应答体是裸 JSON，中心直接读。
+// serveStatus 返回一次执行的当前状态。应答体为 JSON 对象，中心直接读取。
 func (e *Executor) serveStatus(w http.ResponseWriter, id string) {
 	r := e.lookup(id)
 	if r == nil {
-		writeJSON(w, http.StatusNotFound, failure(http.StatusNotFound, "执行器不认识这次执行"))
+		writeJSON(w, http.StatusNotFound, failure(http.StatusNotFound, "执行器中不存在该执行"))
 		return
 	}
 	writeJSON(w, http.StatusOK, r.snapshot())
@@ -400,16 +400,16 @@ func (e *Executor) lookup(id string) *run {
 	return e.runs[id]
 }
 
-// execute 跑一次执行：起一个推日志的循环，跑任务方法，收尾时报结果。
+// execute 运行一次执行：启动推送日志的循环，运行任务方法，结束时上报结果。
 func (e *Executor) execute(r *run, job *Job, app string) {
 	defer e.wg.Done()
 	if job == nil || app != e.cfg.App {
 		e.finish(e.lifetime, r, runFailed, "",
-			fmt.Sprintf("执行器里没有这次执行对应的任务（应用 %s，任务 %s）", app, r.jobName), true)
+			fmt.Sprintf("执行器中不存在该执行对应的任务（应用 %s，任务 %s）", app, r.jobName), true)
 		return
 	}
 
-	// 设了超时：到点就按超时收场并报给中心，不等任务方法自己退出。
+	// 设置了超时：到期即按超时结束并上报中心，不等待任务方法自行返回。
 	var timer *time.Timer
 	if r.timeout > 0 {
 		timer = time.AfterFunc(r.timeout, func() {
@@ -437,7 +437,7 @@ func (e *Executor) execute(r *run, job *Job, app string) {
 	e.finish(e.lifetime, r, status, result, errMsg, true)
 }
 
-// invoke 调任务方法；任务 panic 了算这次执行失败，栈写进执行日志。
+// invoke 调用任务方法；任务 panic 时本次执行记为失败，堆栈写入执行日志。
 func invoke(r *run, h Handler) (result string, err error) {
 	defer func() {
 		if p := recover(); p != nil {
@@ -448,7 +448,7 @@ func invoke(r *run, h Handler) (result string, err error) {
 	return h(r.ctx)
 }
 
-// describeErr 把任务方法返回的错误写成一句话。
+// describeErr 将任务方法返回的错误转换为说明文字。
 func describeErr(err error) string {
 	switch {
 	case errors.Is(err, context.DeadlineExceeded):
@@ -460,7 +460,7 @@ func describeErr(err error) string {
 	}
 }
 
-// finish 给一次执行收场：记下结果、取消它的上下文，需要的话把结果报给中心。先到的那次算数，返回是不是它收的场。
+// finish 结束一次执行：记录结果、取消其上下文，按需将结果上报给中心。以首次调用为准，返回是否由本次调用结束。
 func (e *Executor) finish(ctx context.Context, r *run, status, result, errMsg string, report bool) bool {
 	r.mu.Lock()
 	if r.finished {
@@ -481,7 +481,7 @@ func (e *Executor) finish(ctx context.Context, r *run, status, result, errMsg st
 	return true
 }
 
-// flushLoop 在执行过程中隔一会儿把攒下的日志推给中心；stop 关闭后退出。
+// flushLoop 在执行过程中周期性地将缓存的日志推送给中心；stop 关闭后退出。
 func (e *Executor) flushLoop(ctx context.Context, r *run, stop <-chan struct{}) {
 	ticker := time.NewTicker(flushInterval)
 	defer ticker.Stop()
@@ -496,7 +496,7 @@ func (e *Executor) flushLoop(ctx context.Context, r *run, stop <-chan struct{}) 
 	}
 }
 
-// flush 推一批日志。没推出去的放回去下次再推；中心不认这次执行了就不再推。
+// flush 推送一批日志。推送失败的日志放回队列等待下次推送；中心不存在该执行时停止推送。
 func (e *Executor) flush(ctx context.Context, r *run) {
 	r.sendMu.Lock()
 	defer r.sendMu.Unlock()
@@ -509,15 +509,15 @@ func (e *Executor) flush(ctx context.Context, r *run) {
 		return
 	}
 	if isFinal(err) {
-		e.logAbandoned(r, "推日志", err)
+		e.logAbandoned(r, "推送日志", err)
 		r.dropLogs()
 		return
 	}
 	r.putBack(lines)
 }
 
-// report 把结果报给中心，一直失败就退避重试；中心给了明确的拒绝、或者重试太久，就放弃。
-// 每次重试时把还没推出去的日志一起带上。
+// report 将结果上报给中心，持续失败时退避重试；中心明确拒绝或重试时间过长时放弃。
+// 每次重试时附带尚未推送的日志。
 func (e *Executor) report(ctx context.Context, r *run) {
 	backoff := time.Second
 	for attempt := 1; ; attempt++ {
@@ -527,24 +527,24 @@ func (e *Executor) report(ctx context.Context, r *run) {
 		r.sendMu.Unlock()
 		if err == nil {
 			if attempt > 1 {
-				e.log.Info("结果报给中心了", "runId", r.id, "job", r.jobName, "attempt", attempt)
+				e.log.Info("执行结果已上报", "runId", r.id, "job", r.jobName, "attempt", attempt)
 			}
 			return
 		}
 		r.putBack(lines)
 
 		if isFinal(err) {
-			e.logAbandoned(r, "报结果", err)
+			e.logAbandoned(r, "上报结果", err)
 			return
 		}
 		if e.closing.Load() || time.Since(r.finishedAt) > reportTTL {
-			e.log.Error("报结果失败，不再重试", "runId", r.id, "job", r.jobName, "err", err)
+			e.log.Error("上报结果失败，停止重试", "runId", r.id, "job", r.jobName, "err", err)
 			return
 		}
 		if attempt <= 3 {
-			e.log.Warn("报结果失败，稍后重试", "runId", r.id, "job", r.jobName, "err", err)
+			e.log.Warn("上报结果失败，稍后重试", "runId", r.id, "job", r.jobName, "err", err)
 		} else {
-			e.log.Debug("报结果失败，稍后重试", "runId", r.id, "job", r.jobName, "attempt", attempt, "err", err)
+			e.log.Debug("上报结果失败，稍后重试", "runId", r.id, "job", r.jobName, "attempt", attempt, "err", err)
 		}
 		select {
 		case <-ctx.Done():
@@ -555,17 +555,17 @@ func (e *Executor) report(ctx context.Context, r *run) {
 	}
 }
 
-// logAbandoned 记一条「中心不要了」的日志：中心不认识这次执行是常事，其它拒绝是配置或程序的毛病。
+// logAbandoned 记录一条放弃上报的日志：中心不存在该执行属于常见情况，其他拒绝源于配置或程序错误。
 func (e *Executor) logAbandoned(r *run, what string, err error) {
 	notFound := isNotFound(err)
-	level, msg := e.log.Error, "被中心拒绝，放弃"
+	level, msg := e.log.Error, "：被调度中心拒绝，已放弃"
 	if notFound {
-		level, msg = e.log.Debug, "中心不认识这次执行，放弃"
+		level, msg = e.log.Debug, "：调度中心不存在该执行，已放弃"
 	}
 	level(what+msg, "runId", r.id, "job", r.jobName, "err", err)
 }
 
-// heartbeatLoop 先报一次心跳，之后按中心建议的间隔报；失败时隔一会儿再试。
+// heartbeatLoop 先上报一次心跳，之后按中心建议的间隔上报；失败时按 retryHeartbeat 的间隔重试。
 func (e *Executor) heartbeatLoop(ctx context.Context) {
 	interval := defaultHeartbeat
 	failing := 0
@@ -578,17 +578,17 @@ func (e *Executor) heartbeatLoop(ctx context.Context) {
 		if err != nil {
 			failing++
 			if failing == 1 {
-				e.log.Warn("报心跳失败，稍后重试", "center", e.cfg.Center, "err", err)
+				e.log.Warn("心跳上报失败，稍后重试", "center", e.cfg.Center, "err", err)
 			} else {
-				e.log.Debug("报心跳失败", "attempt", failing, "err", err)
+				e.log.Debug("心跳上报失败", "attempt", failing, "err", err)
 			}
 		} else {
 			if failing > 0 {
-				e.log.Info("调度中心重新连上", "center", e.cfg.Center)
+				e.log.Info("已重新连接调度中心", "center", e.cfg.Center)
 			}
 			failing = 0
 			if next > 0 {
-				interval = next // 中心建议的间隔从下一次起生效
+				interval = next // 中心建议的间隔自下一次起生效
 			}
 		}
 		wait := jitter(interval)
@@ -603,7 +603,7 @@ func (e *Executor) heartbeatLoop(ctx context.Context) {
 	}
 }
 
-// prune 把结束已久的执行从内存里丢掉，别越攒越多。
+// prune 从内存中清除已结束一段时间的执行，避免持续累积。
 func (e *Executor) prune() {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -659,7 +659,7 @@ func decodeJSON(w http.ResponseWriter, req *http.Request, v any) bool {
 	}
 	req.Body = http.MaxBytesReader(w, req.Body, 1<<20)
 	if err := json.NewDecoder(req.Body).Decode(v); err != nil {
-		writeJSON(w, http.StatusBadRequest, failure(http.StatusBadRequest, "请求内容读不出来: "+err.Error()))
+		writeJSON(w, http.StatusBadRequest, failure(http.StatusBadRequest, "请求体解析失败："+err.Error()))
 		return false
 	}
 	return true

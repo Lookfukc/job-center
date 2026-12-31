@@ -1,5 +1,6 @@
 import { Avatar, Dropdown, Layout, Menu, type MenuProps, Spin } from "antd";
 import {
+  ApartmentOutlined,
   BarChartOutlined,
   BellOutlined,
   ClockCircleOutlined,
@@ -29,10 +30,11 @@ import "./container.scss";
 
 const { Header, Sider, Content } = Layout;
 
-// 菜单各项的图标。菜单项本身在 perms.ts 里，按登录账号的权限挑出来
+// 菜单项的图标。菜单项定义在 perms.ts 中，按登录用户的权限筛选
 const ICONS: Record<string, ReactNode> = {
   overview: <DashboardOutlined />,
   jobs: <ScheduleOutlined />,
+  dependencies: <ApartmentOutlined />,
   runs: <HistoryOutlined />,
   executors: <ClusterOutlined />,
   alerts: <BellOutlined />,
@@ -51,20 +53,20 @@ function Container() {
   const { can, isAdmin } = useCan();
   const contentRef = useRef<HTMLDivElement>(null);
 
-  // 这个账号能打开的页面
+  // 当前用户可访问的页面
   const usersItem = { key: "/users", label: "用户管理", icon: <TeamOutlined /> };
   const menu: { key: string; label: string; icon: ReactNode }[] = PERM_PAGES.filter((p) => can(perm(p.key, "view"))).flatMap((p) => {
     const item = { key: p.path, label: p.title, icon: ICONS[p.key] };
     return isAdmin && p.key === "report" ? [item, usersItem] : [item];
   });
 
-  // 内容区自己滚动，切换页面后把它拉回顶部
+  // 内容区独立滚动，切换页面后滚动回顶部
   useEffect(() => {
     contentRef.current?.scrollTo({ top: 0 });
   }, [location.pathname]);
 
   useEffect(() => {
-    // 升级前留在浏览器里的资料没有角色这一栏：重新取一次
+    // 升级前保留在浏览器中的资料没有角色字段：重新获取
     if (!access_token || (user && typeof user.role === "string")) return;
     authApi
       .profile()
@@ -74,14 +76,14 @@ function Container() {
 
   const onMenuClick: MenuProps["onClick"] = (e) => navigate(e.key);
 
-  // 菜单高亮：执行详情归到「执行记录」
+  // 菜单高亮：执行详情归属于「执行记录」
   const selectedKey = menu.find((m) => location.pathname === m.key || location.pathname.startsWith(m.key + "/"))?.key ?? location.pathname;
 
   const onLogout = async () => {
     try {
       await authApi.logout();
     } catch {
-      // 中心那边作废不了也不拦着退出：本地的登录态照清
+      // 中心无法作废令牌时也不阻止退出：本地登录状态照常清除
     }
     setLogout();
     navigate("/login", { replace: true });

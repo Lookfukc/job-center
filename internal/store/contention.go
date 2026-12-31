@@ -7,15 +7,15 @@ import (
 	"time"
 )
 
-// 几份中心同时写库时，数据库会让其中的一方退让重来：MySQL 报死锁（1213）或等锁超时（1205），
-// PostgreSQL 报死锁（40P01）或并发更新冲突（40001），SQLite 报库被占用。都不是错，退让的那一方隔一会儿再做一遍就行。
+// 多个中心实例同时写库时，数据库会使其中一方退让重试：MySQL 报死锁（1213）或等锁超时（1205），
+// PostgreSQL 报死锁（40P01）或并发更新冲突（40001），SQLite 报数据库被占用。此类错误不属于故障，退让的一方稍后重试即可。
 var contentionMarks = []string{
 	"Deadlock found", "Lock wait timeout", // MySQL
 	"deadlock detected", "could not serialize access", "deadlock_detail", // PostgreSQL
 	"database is locked", "database table is locked", "SQLITE_BUSY", "SQLITE_LOCKED", // SQLite
 }
 
-// Contentious 说明 err 是不是数据库让这一方退让了（死锁、等锁超时）。
+// Contentious 判断 err 是否为数据库要求当前一方退让的错误（死锁、等锁超时）。
 func Contentious(err error) bool {
 	if err == nil {
 		return false
@@ -32,8 +32,8 @@ func Contentious(err error) bool {
 	return false
 }
 
-// RetryContention 做 fn；数据库让这一方退让了就隔一会儿再做一遍，最多 3 次。别的错原样返回。
-// fn 里的那一次写要能整个重来（一句写，或者一个事务）。
+// RetryContention 执行 fn；数据库要求当前一方退让时稍后重试，最多 3 次。其它错误直接返回。
+// fn 中的写入须可整体重试（单条语句或一个事务）。
 func RetryContention(ctx context.Context, fn func() error) error {
 	var err error
 	for attempt := 0; attempt < 3; attempt++ {

@@ -1,0 +1,42 @@
+// 报表「定时发送」弹窗
+.sched-status {
+  display: flex;
+  gap: 24px;
+  margin-bottom: 12px;
+  color: var(--tl-text-2);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+
+.sched-row {
+  display: flex;
+  gap: 16px;
+  align-items: flex-start;
+
+  .ant-form-item {
+    flex: 0 0 auto;
+    margin-bottom: 0;
+  }
+}
+
+.sched-note {
+  margin: 4px 0 0;
+  color: var(--tl-text-3);
+  font-size: 12px;
+  line-height: 1.7;
+
+  a {
+    margin-left: 8px;
+  }
+}
+
+.sched-footer {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.sched-footer-tip {
+  color: var(--tl-text-3);
+  font-size: 12px;
+}

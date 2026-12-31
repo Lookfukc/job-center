@@ -1,0 +1,74 @@
+// 依赖关系页面的样式
+
+.deps-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  font-size: 12px;
+  color: var(--tl-text-2);
+}
+
+.deps-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.deps-dot {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  flex: none;
+
+  &.is-ok {
+    background: var(--tl-ok);
+  }
+
+  &.is-err {
+    background: var(--tl-err);
+  }
+
+  &.is-off {
+    background: var(--tl-text-3);
+  }
+
+  &.is-other {
+    background: var(--tl-info);
+  }
+
+  // 没有依赖的任务为空心圆点
+  &.is-hollow {
+    background: var(--tl-elevated-bg);
+    border: 2px solid var(--tl-text-2);
+  }
+}
+
+.deps-chart {
+  width: 100%;
+}
+
+// 详情中的上游、下游列表
+.deps-rel {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+
+  a {
+    cursor: pointer;
+  }
+}
+
+.deps-run {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+// 占满整行的项
+.facts .deps-wide {
+  grid-column: 1 / -1;
+}

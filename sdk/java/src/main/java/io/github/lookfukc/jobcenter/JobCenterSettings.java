@@ -14,49 +14,52 @@ import java.util.regex.Pattern;
 import org.springframework.core.env.Environment;
 
 /**
- * 执行器的配置。前缀 {@code job-center}，从 Spring 的 {@link Environment} 里读，所以环境变量
- * {@code JOB_CENTER_SERVER}、{@code JOB_CENTER_SHUTDOWN_TIMEOUT} 这类写法也能对上（Spring 的宽松匹配）。
+ * 执行器的配置。前缀 {@code job-center}，从 Spring 的 {@link Environment} 读取，因此
+ * {@code JOB_CENTER_SERVER}、{@code JOB_CENTER_SHUTDOWN_TIMEOUT} 等环境变量同样生效（Spring 的宽松匹配）。
  *
  * <p>配置项：
  * <table border="1">
  * <caption>配置项、默认值与说明</caption>
  * <tr><th>配置</th><th>默认</th><th>说明</th></tr>
- * <tr><td>job-center.enabled</td><td>true</td><td>false 时什么都不创建</td></tr>
- * <tr><td>job-center.server</td><td>无</td><td>调度中心地址。没配就不启动执行器，只打一行 WARN</td></tr>
- * <tr><td>job-center.app</td><td>spring.application.name</td><td>配了 server 就必须有</td></tr>
- * <tr><td>job-center.token</td><td>无</td><td>执行器接入令牌，至少 16 个字符，配了 server 就必须有</td></tr>
- * <tr><td>job-center.port</td><td>9700</td><td>执行器自己的监听端口，0 表示随便挑一个</td></tr>
- * <tr><td>job-center.bind</td><td>空</td><td>只监听某个网卡（IP）。空表示所有网卡</td></tr>
- * <tr><td>job-center.advertise</td><td>自动推断</td><td>报给中心的 host:port</td></tr>
- * <tr><td>job-center.instance-name</td><td>主机名</td><td>只是显示用</td></tr>
- * <tr><td>job-center.version</td><td>空</td><td>只是显示用</td></tr>
- * <tr><td>job-center.shutdown-timeout</td><td>10s</td><td>关闭时等任务收尾的时间。写法 {@code 500ms}、{@code 10s}、{@code 1m30s}、{@code 2h}，光写数字按秒算</td></tr>
- * <tr><td>job-center.auto-create</td><td>false</td><td>这个应用在中心那边的设置，随心跳报给中心：执行器上报了、中心库里还没有的任务要不要自动建档</td></tr>
- * <tr><td>job-center.timezone</td><td>空</td><td>这个应用的任务按哪个时区算时间表（{@code Asia/Shanghai} 这样）。空表示 UTC</td></tr>
- * <tr><td>job-center.retention-days</td><td>30</td><td>这个应用的执行记录和日志在中心保留多少天，1–3650；{@code -1} 表示一直留着</td></tr>
- * <tr><td>job-center.log-level</td><td>info</td><td>任务日志报到中心的最低级别：debug、info、warn、error。低于它的不记、不报</td></tr>
+ * <tr><td>job-center.enabled</td><td>true</td><td>为 false 时不创建任何 bean</td></tr>
+ * <tr><td>job-center.server</td><td>无</td><td>调度中心地址。未配置时不启动执行器，只输出一行 WARN 日志</td></tr>
+ * <tr><td>job-center.app</td><td>spring.application.name</td><td>配置了 server 时必填</td></tr>
+ * <tr><td>job-center.token</td><td>无</td><td>执行器令牌，至少 16 个字符，配置了 server 时必填</td></tr>
+ * <tr><td>job-center.port</td><td>9700</td><td>执行器自身的监听端口，0 表示自动选择</td></tr>
+ * <tr><td>job-center.bind</td><td>空</td><td>只监听指定网卡（IP）。空表示监听所有网卡</td></tr>
+ * <tr><td>job-center.advertise</td><td>自动推断</td><td>上报给中心的 host:port</td></tr>
+ * <tr><td>job-center.instance-name</td><td>主机名</td><td>仅用于显示</td></tr>
+ * <tr><td>job-center.version</td><td>空</td><td>仅用于显示</td></tr>
+ * <tr><td>job-center.shutdown-timeout</td><td>10s</td><td>关闭时等待任务结束的时间。写法如 {@code 500ms}、{@code 10s}、
+ *     {@code 1m30s}、{@code 2h}，只写数字按秒计</td></tr>
+ * <tr><td>job-center.auto-create</td><td>false</td><td>应用在中心的设置，随心跳上报：执行器已上报但中心尚未注册的任务是否自动注册</td></tr>
+ * <tr><td>job-center.timezone</td><td>空</td><td>应用的任务按哪个时区计算定时表达式（如 {@code Asia/Shanghai}）。空表示 UTC</td></tr>
+ * <tr><td>job-center.retention-days</td><td>30</td><td>应用的执行记录和日志在中心的保留天数，1–3650；{@code -1} 表示永久保留</td></tr>
+ * <tr><td>job-center.log-level</td><td>info</td><td>任务日志上报中心的最低级别：debug、info、warn、error。
+ *     低于该级别的不记录、不上报</td></tr>
  * </table>
  *
- * <p>配了 server 时其余配置有错（令牌太短、端口越界……）会直接报错，应用起不来——带着错配置静默跑起来比启动失败更糟。
- * 这个类是不可变的，可以在多个线程里用。
+ * <p>配置了 server 时，其余配置有误（令牌过短、端口越界等）立即抛出异常，应用启动失败——携带错误配置静默启动，
+ * 后果比启动失败更严重。
+ * 本类不可变，可在多个线程中使用。
  */
 public final class JobCenterSettings {
     /** 配置前缀。 */
     public static final String PREFIX = "job-center";
     /** 执行器默认监听端口。 */
     public static final int DEFAULT_PORT = 9700;
-    /** 关闭时默认等任务收尾的时间。 */
+    /** 关闭时默认等待任务结束的时间。 */
     public static final Duration DEFAULT_SHUTDOWN_TIMEOUT = Duration.ofSeconds(10);
-    /** 接入令牌最短长度。 */
+    /** 执行器令牌的最短长度。 */
     public static final int MIN_TOKEN_LENGTH = 16;
     /** 执行记录默认保留的天数。 */
     public static final int DEFAULT_RETENTION_DAYS = 30;
-    /** 日志级别的先后：debug 最低，error 最高。 */
+    /** 日志级别顺序：debug 最低，error 最高。 */
     static final String[] LEVELS = { "debug", "info", "warn", "error" };
 
     private static final Pattern NAME = Pattern.compile("[A-Za-z0-9._-]{1,63}");
     private static final Pattern RUN_ID = Pattern.compile("[A-Za-z0-9_-]{1,64}");
-    // 一段是「数字 + 可选的单位」。数字和单位之间不留空白（"1 s 2" 不算 1 秒半截话），段与段之间可以有空格。
+    // 每段为「数字 + 可选单位」。数字与单位之间不留空白（"1 s 2" 不视为合法写法），段与段之间允许空格。
     private static final Pattern DURATION_PART = Pattern.compile("\\s*(\\d+(?:\\.\\d+)?)(ms|s|m|h)?");
 
     private final boolean enabled;
@@ -71,7 +74,7 @@ public final class JobCenterSettings {
     private final Duration shutdownTimeout;
     private final boolean autoCreate;
     private final String timezone;
-    /** 0 表示用默认值，-1 表示一直留着，其余是 1–3650。 */
+    /** 0 表示使用默认值，-1 表示永久保留，其余为 1–3650。 */
     private final int retentionDays;
     /** 空串表示 info。 */
     private final String logLevel;
@@ -93,7 +96,7 @@ public final class JobCenterSettings {
         this.logLevel = b.logLevel;
     }
 
-    /** 从 Spring 的 Environment 里读配置。只读不算，校验在 {@link #validate()}。 */
+    /** 从 Spring 的 Environment 读取配置。只读取不校验，校验见 {@link #validate()}。 */
     public static JobCenterSettings from(Environment env) {
         Builder b = builder();
         b.enabled = !isDisabled(env.getProperty(PREFIX + ".enabled"));
@@ -106,7 +109,7 @@ public final class JobCenterSettings {
         try {
             b.port = port.isEmpty() ? DEFAULT_PORT : Integer.parseInt(port);
         } catch (NumberFormatException e) {
-            throw new IllegalArgumentException("job-center.port 要是 0 到 65535 的整数，现在是 \"" + port + "\"");
+            throw new IllegalArgumentException("job-center.port 须为 0 到 65535 的整数，当前为 \"" + port + "\"");
         }
         b.advertise = trim(env.getProperty(PREFIX + ".advertise"));
         String name = trim(env.getProperty(PREFIX + ".instance-name"));
@@ -124,15 +127,15 @@ public final class JobCenterSettings {
             b.retentionDays = retention.isEmpty() ? 0 : Integer.parseInt(retention);
         } catch (NumberFormatException e) {
             throw new IllegalArgumentException(
-                    "job-center.retention-days 要是 1 到 3650 的整数（-1 表示一直留着），现在是 \"" + retention + "\"");
+                    "job-center.retention-days 须为 1 到 3650 的整数（-1 表示永久保留），当前为 \"" + retention + "\"");
         }
         b.logLevel = trim(env.getProperty(PREFIX + ".log-level")).toLowerCase(Locale.ROOT);
         return b.build();
     }
 
     /**
-     * 开关的取值：true、on、yes、1 算开，false、off、no、0 算关（不分大小写，和 {@link #isDisabled} 同一个规矩）。
-     * 别的值抛 IllegalArgumentException，错误信息里带上原文。
+     * 开关的取值：true、on、yes、1 视为开启，false、off、no、0 视为关闭（不区分大小写，与 {@link #isDisabled} 规则相同）。
+     * 其他值抛出 IllegalArgumentException，错误信息中包含原始值。
      */
     static boolean parseBoolean(String value) {
         String v = value.trim();
@@ -143,10 +146,10 @@ public final class JobCenterSettings {
         if ("true".equals(v) || "on".equals(v) || "yes".equals(v) || "1".equals(v)) {
             return true;
         }
-        throw new IllegalArgumentException("开关的值 \"" + value + "\" 不认识（写 true 或者 false）");
+        throw new IllegalArgumentException("开关的值 \"" + value + "\" 无法识别（应为 true 或 false）");
     }
 
-    /** job-center.enabled 的取值：false、off、no、0（不分大小写）算关，其余（包括没配）都算开，和 Spring 的布尔转换一个规矩。 */
+    /** job-center.enabled 的取值：false、off、no、0（不区分大小写）视为关闭，其余（包括未配置）视为开启，与 Spring 的布尔转换规则相同。 */
     static boolean isDisabled(String value) {
         if (value == null) {
             return false;
@@ -155,7 +158,7 @@ public final class JobCenterSettings {
         return "false".equalsIgnoreCase(v) || "off".equalsIgnoreCase(v) || "no".equalsIgnoreCase(v) || "0".equals(v);
     }
 
-    /** 从 Environment 里读配置并校验（配了 server 才校验）。 */
+    /** 从 Environment 读取配置并校验（配置了 server 时才校验）。 */
     public static JobCenterSettings fromEnvironment(Environment env) {
         JobCenterSettings s = from(env);
         s.validate();
@@ -171,22 +174,22 @@ public final class JobCenterSettings {
         return name != null && NAME.matcher(name).matches();
     }
 
-    /** 中心发来的 runId 的规则：字母、数字、下划线、连字符，1–64 位。 */
+    /** 中心下发的 runId 的规则：字母、数字、下划线、连字符，1–64 位。 */
     public static boolean isValidRunId(String runId) {
         return runId != null && RUN_ID.matcher(runId).matches();
     }
 
     /**
-     * 解析时间长度。写法像 {@code 500ms}、{@code 10s}、{@code 1m30s}、{@code 2h}，可以带小数，可以几段连着写；
-     * 光写一个数字按秒算。写错了抛 IllegalArgumentException，错误信息里带上原文。
+     * 解析时间长度。写法如 {@code 500ms}、{@code 10s}、{@code 1m30s}、{@code 2h}，可带小数，可多段连写；
+     * 只写数字按秒计。格式错误时抛出 IllegalArgumentException，错误信息中包含原始值。
      */
     public static Duration parseDuration(String text) {
         if (text == null) {
-            throw new IllegalArgumentException("时间长度不能为空");
+            throw new IllegalArgumentException("时间长度不得为空");
         }
         String s = text.trim();
         if (s.isEmpty()) {
-            throw new IllegalArgumentException("时间长度不能为空");
+            throw new IllegalArgumentException("时间长度不得为空");
         }
         Matcher m = DURATION_PART.matcher(s);
         long nanos = 0;
@@ -194,7 +197,7 @@ public final class JobCenterSettings {
         boolean any = false;
         while (end < s.length()) {
             if (!m.find() || m.start() != end) {
-                throw new IllegalArgumentException("时间长度 \"" + text + "\" 不认识（写成 500ms、10s、1m30s、2h，光写数字按秒算）");
+                throw new IllegalArgumentException("时间长度 \"" + text + "\" 无法识别（写法为 500ms、10s、1m30s、2h，只写数字按秒计）");
             }
             String number = m.group(1);
             String unit = m.group(2) == null ? "s" : m.group(2);
@@ -202,7 +205,7 @@ public final class JobCenterSettings {
             try {
                 value = Double.parseDouble(number);
             } catch (NumberFormatException e) {
-                throw new IllegalArgumentException("时间长度 \"" + text + "\" 不认识（数字写错了）");
+                throw new IllegalArgumentException("时间长度 \"" + text + "\" 无法识别（数字格式错误）");
             }
             double mult;
             switch (unit) {
@@ -220,22 +223,22 @@ public final class JobCenterSettings {
             }
             double n = value * mult;
             if (Double.isInfinite(n) || n > Long.MAX_VALUE - (double) nanos) {
-                throw new IllegalArgumentException("时间长度 \"" + text + "\" 太长了");
+                throw new IllegalArgumentException("时间长度 \"" + text + "\" 超出范围");
             }
             nanos += Math.round(n);
             any = true;
             end = m.end();
         }
         if (!any) {
-            throw new IllegalArgumentException("时间长度 \"" + text + "\" 不认识（写成 500ms、10s、1m30s、2h，光写数字按秒算）");
+            throw new IllegalArgumentException("时间长度 \"" + text + "\" 无法识别（写法为 500ms、10s、1m30s、2h，只写数字按秒计）");
         }
         if (nanos < 0) {
-            throw new IllegalArgumentException("时间长度 \"" + text + "\" 不能是负数");
+            throw new IllegalArgumentException("时间长度 \"" + text + "\" 不得为负数");
         }
         return Duration.ofNanos(nanos);
     }
 
-    /** 把 host:port 拆开，支持 [::1]:9700 这种写法。拆不开返回 null。 */
+    /** 拆分 host:port，支持 [::1]:9700 写法。无法拆分时返回 null。 */
     static String[] parseHostPort(String text) {
         if (text == null) {
             return null;
@@ -281,7 +284,7 @@ public final class JobCenterSettings {
         return p >= 1 && p <= 65535;
     }
 
-    /** 本机主机名。查一次就记下来（查它可能要等 DNS）。 */
+    /** 本机主机名。只查询一次并缓存（查询可能需要等待 DNS）。 */
     private static volatile String hostname;
 
     private static String hostname() {
@@ -304,10 +307,11 @@ public final class JobCenterSettings {
     }
 
     /**
-     * 校验配置。没配 server 时其余项都不查（反正不启动）；配了就把每一项都查一遍，有错抛 IllegalArgumentException，
-     * 错误信息里写清楚是哪一项、为什么错。
-     * 例外是 job-center.port、job-center.shutdown-timeout、job-center.retention-days 和 job-center.auto-create：它们在 {@link #from} 里
-     * 就要读成数字、时间长度和开关，写得读不出来时不管配没配 server 都直接报错——带着一个自己没发现的错配置跑起来更糟。
+     * 校验配置。未配置 server 时不检查其余项（执行器不启动）；配置了则逐项检查，有误时抛出 IllegalArgumentException，
+     * 错误信息中注明具体配置项及原因。
+     * 例外是 job-center.port、job-center.shutdown-timeout、job-center.retention-days 和 job-center.auto-create：
+     * 这些项在 {@link #from} 中即需解析为数字、时间长度和开关，无法解析时无论是否配置 server 均直接报错——
+     * 携带未被发现的错误配置运行，后果更严重。
      */
     public void validate() {
         if (server.isEmpty()) {
@@ -317,10 +321,10 @@ public final class JobCenterSettings {
         try {
             url = new URL(server);
         } catch (MalformedURLException e) {
-            throw new IllegalArgumentException("调度中心地址 \"" + server + "\" 不合法（写成 http://主机:端口）");
+            throw new IllegalArgumentException("调度中心地址 \"" + server + "\" 不合法（写法为 http://主机:端口）");
         }
         if (!"http".equals(url.getProtocol()) && !"https".equals(url.getProtocol())) {
-            throw new IllegalArgumentException("调度中心地址 \"" + server + "\" 不合法（只能是 http 或 https）");
+            throw new IllegalArgumentException("调度中心地址 \"" + server + "\" 不合法（仅支持 http 或 https）");
         }
         if (url.getHost().isEmpty()) {
             throw new IllegalArgumentException("调度中心地址 \"" + server + "\" 不合法（没有主机名）");
@@ -329,48 +333,48 @@ public final class JobCenterSettings {
             throw new IllegalArgumentException("调度中心地址 \"" + server + "\" 不合法（只写协议、主机和端口，不带查询参数、#片段或用户名密码）");
         }
         if (app.isEmpty()) {
-            throw new IllegalArgumentException("应用名没有配置（job-center.app 或 spring.application.name 至少配一个）");
+            throw new IllegalArgumentException("应用名未配置（job-center.app 或 spring.application.name 至少配置一个）");
         }
         if (!isValidName(app)) {
             throw new IllegalArgumentException("应用名 \"" + app + "\" 不合法（字母、数字、点、下划线、连字符，1–63 位）");
         }
         if (token.isEmpty()) {
-            throw new IllegalArgumentException("执行器接入令牌没有配置（job-center.token）");
+            throw new IllegalArgumentException("执行器令牌未配置（job-center.token）");
         }
         for (int i = 0; i < token.length(); i++) {
             if (Character.isWhitespace(token.charAt(i))) {
-                throw new IllegalArgumentException("执行器接入令牌不能包含空白字符");
+                throw new IllegalArgumentException("执行器令牌不得包含空白字符");
             }
         }
         if (token.length() < MIN_TOKEN_LENGTH) {
-            throw new IllegalArgumentException("执行器接入令牌太短，至少 " + MIN_TOKEN_LENGTH + " 个字符，现在是 " + token.length() + " 个");
+            throw new IllegalArgumentException("执行器令牌长度不足：至少 " + MIN_TOKEN_LENGTH + " 个字符，当前为 " + token.length() + " 个");
         }
         if (port < 0 || port > 65535) {
-            throw new IllegalArgumentException("执行器监听端口 " + port + " 不合法（0 到 65535，0 表示随便挑一个）");
+            throw new IllegalArgumentException("执行器监听端口 " + port + " 不合法（0 到 65535，0 表示自动选择）");
         }
         if (!advertise.isEmpty() && parseHostPort(advertise) == null) {
-            throw new IllegalArgumentException("job-center.advertise \"" + advertise + "\" 不合法（写成中心能访问到的 host:port）");
+            throw new IllegalArgumentException("job-center.advertise \"" + advertise + "\" 不合法（写法为中心可访问的 host:port）");
         }
         if (shutdownTimeout == null || shutdownTimeout.isNegative()) {
-            throw new IllegalArgumentException("job-center.shutdown-timeout 不能是负数");
+            throw new IllegalArgumentException("job-center.shutdown-timeout 不得为负数");
         }
         if (!timezone.isEmpty()) {
             try {
                 ZoneId.of(timezone);
             } catch (DateTimeException e) {
-                throw new IllegalArgumentException("job-center.timezone \"" + timezone + "\" 不认识（写成 Asia/Shanghai 这样的时区名）");
+                throw new IllegalArgumentException("job-center.timezone \"" + timezone + "\" 无法识别（写法为 Asia/Shanghai 等时区名）");
             }
         }
-        // 0 是没写：用中心的默认值
+        // 0 表示未配置：使用中心的默认值
         if (retentionDays != 0 && retentionDays != -1 && (retentionDays < 1 || retentionDays > 3650)) {
-            throw new IllegalArgumentException("job-center.retention-days 只能是 1 到 3650（-1 表示一直留着），现在是 " + retentionDays);
+            throw new IllegalArgumentException("job-center.retention-days 须为 1 到 3650（-1 表示永久保留），当前为 " + retentionDays);
         }
         if (!logLevel.isEmpty() && levelRank(logLevel) < 0) {
-            throw new IllegalArgumentException("job-center.log-level \"" + logLevel + "\" 不认识（可选 debug、info、warn、error）");
+            throw new IllegalArgumentException("job-center.log-level \"" + logLevel + "\" 无法识别（可选 debug、info、warn、error）");
         }
     }
 
-    /** 日志级别的先后：debug 是 0，info 是 1，warn 是 2，error 是 3；不认识返回 -1。 */
+    /** 日志级别顺序：debug 为 0，info 为 1，warn 为 2，error 为 3；无法识别时返回 -1。 */
     static int levelRank(String level) {
         for (int i = 0; i < LEVELS.length; i++) {
             if (LEVELS[i].equals(level)) {
@@ -380,12 +384,12 @@ public final class JobCenterSettings {
         return -1;
     }
 
-    /** 任务日志记的最低级别，见 {@link #levelRank(String)}。没配 log-level 时是 info。 */
+    /** 任务日志记录的最低级别，见 {@link #levelRank(String)}。未配置 log-level 时为 info。 */
     public int minLevel() {
         return logLevel.isEmpty() ? levelRank("info") : levelRank(logLevel);
     }
 
-    /** 中心地址，已经去掉首尾空白和末尾的斜杠。没配就是空串。 */
+    /** 中心地址，已去掉首尾空白和末尾斜杠。未配置时为空串。 */
     public String server() {
         return server;
     }
@@ -402,7 +406,7 @@ public final class JobCenterSettings {
         return token;
     }
 
-    /** 只监听的网卡（IP），空串表示所有网卡。 */
+    /** 只监听的网卡（IP），空串表示监听所有网卡。 */
     public String bind() {
         return bind;
     }
@@ -411,7 +415,7 @@ public final class JobCenterSettings {
         return port;
     }
 
-    /** 手工指定的对外地址，空串表示自动推断。 */
+    /** 手动指定的对外地址，空串表示自动推断。 */
     public String advertise() {
         return advertise;
     }
@@ -428,27 +432,27 @@ public final class JobCenterSettings {
         return shutdownTimeout;
     }
 
-    /** 执行器上报了、中心库里还没有的任务要不要自动建档。 */
+    /** 执行器已上报但中心尚未注册的任务是否自动注册。 */
     public boolean autoCreate() {
         return autoCreate;
     }
 
-    /** 这个应用的任务按哪个时区算时间表，空串表示 UTC。 */
+    /** 应用的任务按哪个时区计算定时表达式，空串表示 UTC。 */
     public String timezone() {
         return timezone;
     }
 
-    /** 这个应用的执行记录保留多少天：0 是默认的 30 天，-1 是一直留着。 */
+    /** 应用的执行记录保留天数：0 表示默认 30 天，-1 表示永久保留。 */
     public int retentionDays() {
         return retentionDays;
     }
 
-    /** 任务日志记的最低级别，空串表示 info。 */
+    /** 任务日志记录的最低级别，空串表示 info。 */
     public String logLevel() {
         return logLevel;
     }
 
-    /** 不带令牌的摘要，打日志用。 */
+    /** 不含令牌的摘要，用于日志输出。 */
     @Override
     public String toString() {
         return "server=" + server + " app=" + app + " port=" + port + " advertise=" + advertise
@@ -457,7 +461,7 @@ public final class JobCenterSettings {
                 + " logLevel=" + logLevel;
     }
 
-    /** 一步步拼配置，测试和不走 Spring 的场合用。 */
+    /** 逐步构建配置，用于测试和不使用 Spring 的场景。 */
     public static final class Builder {
         private boolean enabled = true;
         private String server = "";
@@ -466,7 +470,7 @@ public final class JobCenterSettings {
         private String bind = "";
         private int port = DEFAULT_PORT;
         private String advertise = "";
-        /** null 表示没设，建对象时才去查主机名。 */
+        /** null 表示未设置，创建对象时才查询主机名。 */
         private String instanceName;
         private String version = "";
         private Duration shutdownTimeout = DEFAULT_SHUTDOWN_TIMEOUT;
@@ -550,12 +554,12 @@ public final class JobCenterSettings {
             return this;
         }
 
-        /** 中心地址去掉末尾的斜杠。 */
+        /** 设置中心地址并去掉末尾斜杠。 */
         public Builder center(String value) {
             return server(value);
         }
 
-        /** 不校验，只拼出对象。校验用 {@link JobCenterSettings#validate()}。 */
+        /** 不校验，只构建对象。校验见 {@link JobCenterSettings#validate()}。 */
         public JobCenterSettings build() {
             String s = server;
             while (s.endsWith("/")) {

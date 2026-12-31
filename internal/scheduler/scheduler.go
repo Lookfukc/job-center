@@ -1,7 +1,7 @@
-// Package scheduler 是中心的心脏：只有主实例在跑的一个循环。
+// Package scheduler 是调度中心的调度循环，仅主实例运行。
 //
-// 每一拍做四件事：把到点的任务登记成执行、把排队的执行发给执行器、到看门狗那儿过一遍正在执行的（该续的续、该终止的终止）、
-// 隔一阵清一次旧记录。主实例靠库里的一把锁选出：谁拿着锁谁调度，拿着的要赶在过期之前续期。
+// 每一拍执行四项工作：为到点的任务创建执行记录、向执行器下发排队中的执行、由看门狗检查正在执行的执行（续租或终止）、
+// 定期清理过期记录。主实例通过数据库锁选出：持有锁的实例执行调度，并须在锁过期前续期。
 package scheduler
 
 import (
@@ -23,23 +23,23 @@ import (
 	"github.com/Lookfukc/job-center/internal/store"
 )
 
-// LockLeader 是「主实例」这把锁的名字。
+// LockLeader 是主实例锁的名称。
 const LockLeader = "leader"
 
 const (
-	leaderTTL      = 30 * time.Second // 主实例的锁多久不过期就算易主
-	leasePoll      = 30 * time.Second // 正在执行的执行隔多久去问一次执行器
-	defaultLease   = 5 * time.Minute  // 不限超时的执行，发出去多久后开始问
-	timeoutGrace   = 30 * time.Second // 超时之后再留多久给执行器报结果，过了才去终止
+	leaderTTL      = 30 * time.Second // 主实例锁超过该时长未续期即视为易主
+	leasePoll      = 30 * time.Second // 向执行器查询正在执行的执行的间隔
+	defaultLease   = 5 * time.Minute  // 未设置超时的执行在下发后的首次查询等待时长
+	timeoutGrace   = 30 * time.Second // 超时后留给执行器上报结果的宽限时长，超过后终止
 	deliverTimeout = 10 * time.Second
 	writeTimeout   = 5 * time.Second
-	checkWorkers   = 32              // 看门狗同时问几个执行器
-	statusTimeout  = 3 * time.Second // 问一次执行器的下落最多等多久
+	checkWorkers   = 32              // 看门狗并发查询执行器的上限
+	statusTimeout  = 3 * time.Second // 单次查询执行器的超时时长
 
-	// batch 是一拍里每一类最多处理多少条：到点的任务、等着下发的执行、租约到期要问的执行。多出来的下一拍接着处理。
+	// batch 是每拍每类记录的处理上限：到点的任务、待下发的执行、租约到期的执行。剩余部分在下一拍处理。
 	batch = 500
-	// triggerWorkers 是一拍里同时登记到点任务的上限，claimWorkers 是同时认领、下发的上限。
-	// 每一个都是要提交的事务，几个一起做才不被提交的耗时卡住；再多的排在这两个上限后面等。
+	// triggerWorkers 是每拍并发创建执行记录的上限，claimWorkers 是并发认领、下发的上限。
+	// 每项操作都需提交事务，并发执行可避免受提交耗时限制；超出上限的排队等待。
 	triggerWorkers = 8
 	claimWorkers   = 16
 )
@@ -53,7 +53,7 @@ type Scheduler struct {
 	log      *slog.Logger
 	client   *executor.Client
 	instance string
-	interval time.Duration // 多久一拍
+	interval time.Duration // 每拍间隔
 	now      func() time.Time
 
 	leading  atomic.Bool
@@ -61,16 +61,16 @@ type Scheduler struct {
 	stopOnce sync.Once
 	done     chan struct{}
 
-	// OnTick 每跑完一拍调用一次；ok 为假是这一拍出了 panic（进程照旧崩）。给指标用，没设就不调用。
+	// OnTick 在每拍结束后调用；ok 为假表示本拍发生 panic（进程仍会退出）。供指标使用，未设置时不调用。
 	OnTick    func(ok bool)
-	wg        sync.WaitGroup // 没发完的下发请求
+	wg        sync.WaitGroup // 尚未完成的下发请求
 	lastClean time.Time
 
 	mu sync.Mutex
-	rr map[string]int // 每个应用轮流下发数到谁了
+	rr map[string]int // 每个应用的轮询下发计数
 }
 
-// New 建调度循环。instance 是这个中心自己的名字；interval 是多久一拍（线上 1 秒，测试可以调小）。
+// New 创建调度循环。instance 是本中心的实例标识；interval 是每拍间隔（生产环境 1 秒，测试可调小）。
 func New(db *gorm.DB, log *slog.Logger, client *executor.Client, jobsSvc *jobs.Service, runsSvc *runs.Service, settings *apps.Service, instance string, interval time.Duration) *Scheduler {
 	if interval <= 0 {
 		interval = time.Second
@@ -82,15 +82,15 @@ func New(db *gorm.DB, log *slog.Logger, client *executor.Client, jobsSvc *jobs.S
 	}
 }
 
-// Leading 说明这个实例此刻是不是主实例（在不在调度）。
+// Leading 表示本实例当前是否为主实例（是否在调度）。
 func (s *Scheduler) Leading() bool { return s.leading.Load() }
 
-// Run 跑调度循环，直到 ctx 结束或者 Stop 被调用。返回前把主实例的锁放掉。
+// Run 运行调度循环，直到 ctx 结束或 Stop 被调用。返回前释放主实例锁。
 func (s *Scheduler) Run(ctx context.Context) {
 	defer close(s.done)
 	t := time.NewTicker(s.interval)
 	defer t.Stop()
-	s.tick(ctx) // 启动后先跑一拍，不等第一个节拍
+	s.tick(ctx) // 启动后立即执行一拍，不等待第一个节拍
 	for {
 		select {
 		case <-ctx.Done():
@@ -105,7 +105,7 @@ func (s *Scheduler) Run(ctx context.Context) {
 	}
 }
 
-// Stop 让循环停下来，等在途的下发请求发完（最多等 10 秒）。没在跑的 Stop 不起作用。
+// Stop 停止调度循环，并等待进行中的下发请求完成（最多等待 10 秒）。循环未运行时不起作用。
 func (s *Scheduler) Stop() {
 	s.stopOnce.Do(func() { close(s.stop) })
 	select {
@@ -115,7 +115,7 @@ func (s *Scheduler) Stop() {
 	s.wg.Wait()
 }
 
-// tick 是一拍：先续主实例的锁，拿到才干活。
+// tick 执行一拍：先续期主实例锁，持有锁时才执行调度。
 func (s *Scheduler) tick(ctx context.Context) {
 	if s.OnTick != nil {
 		defer func() {
@@ -128,7 +128,7 @@ func (s *Scheduler) tick(ctx context.Context) {
 	}
 	held, err := store.TryLock(ctx, s.db, LockLeader, s.instance, leaderTTL)
 	if err != nil {
-		s.log.Warn("取主实例的锁失败", "err", err)
+		s.log.Warn("获取主实例锁失败", "err", err)
 		return
 	}
 	was := s.leading.Swap(held)
@@ -137,10 +137,11 @@ func (s *Scheduler) tick(ctx context.Context) {
 		return
 	case !was:
 		s.log.Info("成为主实例，开始调度")
-		s.lastClean = time.Time{} // 换了主实例，头一拍就清一次旧记录
+		s.lastClean = time.Time{} // 主实例变更后，首拍即清理一次过期记录
 	}
 	now := s.now()
 	s.triggerDue(ctx, now)
+	s.dependencies(ctx, now)
 	s.dispatch(ctx, now)
 	s.watchdog(ctx, now)
 	s.sweep(ctx, now)
@@ -151,21 +152,21 @@ func (s *Scheduler) stepDown() {
 	ctx, cancel := context.WithTimeout(context.Background(), writeTimeout)
 	defer cancel()
 	if err := store.ReleaseLock(ctx, s.db, LockLeader, s.instance); err != nil {
-		s.log.Warn("放掉主实例的锁失败", "err", err)
+		s.log.Warn("释放主实例锁失败", "err", err)
 	}
 }
 
-// triggerDue 把到点的任务登记成执行。
+// triggerDue 为到点的任务创建执行记录。
 //
-// 每个登记都是一个要提交的事务，一个一个来会被提交的耗时卡住（一秒只能登记几十个），到点的任务多了会越积越晚。
-// 所以几个一起登记：这一批里同一个任务只出现一次，不同任务各改各的行，互不影响。
+// 每次创建都需提交事务，串行执行受提交耗时限制（每秒仅能创建几十个），到点任务较多时触发会逐渐延迟。
+// 因此并发创建：同一批中同一任务只出现一次，不同任务修改各自的行，互不影响。
 func (s *Scheduler) triggerDue(ctx context.Context, now time.Time) {
 	var due []model.Job
 	err := s.db.WithContext(ctx).
 		Where("enabled = ? AND missing = ? AND next_trigger > 0 AND next_trigger <= ?", true, false, model.FromTime(now)).
 		Order("next_trigger").Limit(batch).Find(&due).Error
 	if err != nil {
-		s.log.Warn("查到点的任务失败", "err", err)
+		s.log.Warn("查询到点任务失败", "err", err)
 		return
 	}
 	var wg sync.WaitGroup
@@ -177,34 +178,34 @@ func (s *Scheduler) triggerDue(ctx context.Context, now time.Time) {
 			defer wg.Done()
 			defer func() { <-sem }()
 			if _, err := s.jobs.TriggerCron(ctx, job.ID, job.NextTrigger.Time); err != nil {
-				s.log.Warn("登记定时执行失败", "app", job.App, "name", job.Name, "err", err)
+				s.log.Warn("创建定时执行记录失败", "app", job.App, "name", job.Name, "err", err)
 			}
 		}(due[i])
 	}
 	wg.Wait()
 }
 
-// planned 是这一拍里要对一次排队的执行做的事：发给某个实例；或者不发了，直接把它结束掉。
+// planned 是本拍对一条排队中执行的处理计划：下发到某个实例，或不下发而直接结束。
 type planned struct {
 	run     *model.JobRun
-	address string // 发给谁。空串是不发，按 skip、why 结束它
-	skip    string // 不发时结束成什么状态（跳过、失败）
-	why     string // 不发的原因
+	address string // 下发目标地址；空串表示不下发，按 skip、why 结束
+	skip    string // 不下发时结束的状态（跳过、失败）
+	why     string // 不下发的原因
 	lease   time.Time
-	// exclusive：「排队」的任务，认领的时候再确认一次这个任务上没有在执行的
+	// exclusive 为真时（「排队」的任务），认领时再次确认该任务没有正在执行的执行
 	exclusive bool
 }
 
-// dispatch 把排着队、到该发的时候的执行发给在线的实例。
-// 串行、合并的任务要等前一次跑完；分片广播的任务按上报了它的在线实例数分成几片，一片发一个。
+// dispatch 将到达下发时刻的排队中执行下发到在线实例。
+// 阻塞策略为「排队」或「合并」的任务须等待前一次执行结束；分片广播的任务按上报该任务的在线实例数展开分片，每片下发到一个实例。
 //
-// 先把这一批挨个看一遍、定下来每次执行发给谁（只读库），再几个一起认领、下发：认领是要提交的事务，
-// 一个一个来会被提交的耗时卡住，一拍发不了几个。
+// 先逐条确定每次执行的下发目标（只读数据库），再并发认领、下发：认领需提交事务，
+// 串行执行受提交耗时限制，每拍下发的数量有限。
 func (s *Scheduler) dispatch(ctx context.Context, now time.Time) {
 	due, err := s.runs.Due(ctx, now, batch)
 	if err != nil || len(due) == 0 {
 		if err != nil {
-			s.log.Warn("查排队的执行失败", "err", err)
+			s.log.Warn("查询待下发的执行失败", "err", err)
 		}
 		return
 	}
@@ -214,16 +215,16 @@ func (s *Scheduler) dispatch(ctx context.Context, now time.Time) {
 	}
 	var rows []model.Job
 	if err := s.db.WithContext(ctx).Where("id IN ?", ids).Find(&rows).Error; err != nil {
-		s.log.Warn("查排队的执行对应的任务失败", "err", err)
+		s.log.Warn("查询待下发执行对应的任务失败", "err", err)
 		return
 	}
 	byID := map[uint64]*model.Job{}
 	for i := range rows {
 		byID[rows[i].ID] = &rows[i]
 	}
-	live := map[string][]model.Instance{}     // 每个应用在线的实例，用到才查
-	carriers := map[string][]model.Instance{} // 每个应用里上报了某个任务的在线实例，用到才算
-	started := map[uint64]bool{}              // 这一拍已经安排发出去的、要等前一次跑完的任务
+	live := map[string][]model.Instance{}     // 每个应用的在线实例，首次使用时查询
+	carriers := map[string][]model.Instance{} // 每个应用中上报了某任务的在线实例，首次使用时计算
+	started := map[uint64]bool{}              // 本拍已安排下发、须等待前一次执行结束的任务
 	var plan []planned
 	for i := range due {
 		run := &due[i]
@@ -236,17 +237,17 @@ func (s *Scheduler) dispatch(ctx context.Context, now time.Time) {
 			plan = append(plan, planned{run: run, skip: model.RunSkipped, why: "任务已停用"})
 			continue
 		case job.Missing:
-			plan = append(plan, planned{run: run, skip: model.RunSkipped, why: "代码里已经没有这个任务"})
+			plan = append(plan, planned{run: run, skip: model.RunSkipped, why: "代码中已删除该任务"})
 			continue
 		}
-		// 串行、合并：等前一次跑完再发。分片广播里的某一片（重试）是一次执行里的一份，不用等
+		// 阻塞策略为「排队」或「合并」时须等待前一次执行结束。分片广播的单个分片（重试）是一次执行的组成部分，无需等待
 		if !run.Sharded() && waits(job) && (started[run.JobID] || s.hasRunning(ctx, run.JobID)) {
-			continue // 等前一次跑完，下一拍再看
+			continue // 等待前一次执行结束，下一拍重新判断
 		}
 		instances, ok := live[run.App]
 		if !ok {
 			if instances, err = s.jobs.Live(ctx, run.App, now); err != nil {
-				s.log.Warn("查在线的实例失败", "app", run.App, "err", err)
+				s.log.Warn("查询在线实例失败", "app", run.App, "err", err)
 				continue
 			}
 			live[run.App] = instances
@@ -260,7 +261,7 @@ func (s *Scheduler) dispatch(ctx context.Context, now time.Time) {
 		if len(fit) == 0 {
 			why := "应用没有在线的执行器"
 			if len(instances) > 0 {
-				why = "没有在线的实例承载这个任务（执行器没有上报它）"
+				why = "应用没有在线的执行器上报该任务"
 			}
 			plan = append(plan, planned{run: run, skip: model.RunFailed, why: why})
 			continue
@@ -271,10 +272,10 @@ func (s *Scheduler) dispatch(ctx context.Context, now time.Time) {
 		}
 		switch {
 		case run.Sharded():
-			// 分片广播里的某一片（重试）：分片号不变，挑一个实例重跑
+			// 分片广播的单个分片（重试）：分片号不变，选择一个实例重新执行
 			plan = append(plan, planned{run: run, address: fit[run.ShardIndex%len(fit)].Address, lease: lease})
 		case job.RouteStrategy == model.RouteShard:
-			// 展开出来的几片算一次执行：这个任务这一拍不再发别的
+			// 展开的分片合计为一次执行：该任务本拍不再下发其它执行
 			started[run.JobID] = true
 			shards, err := s.runs.Split(ctx, run, len(fit))
 			if err != nil {
@@ -284,7 +285,7 @@ func (s *Scheduler) dispatch(ctx context.Context, now time.Time) {
 			for j := range shards {
 				plan = append(plan, planned{run: &shards[j], address: fit[j].Address, lease: lease})
 			}
-			s.log.Info("分片广播", "app", run.App, "name", run.JobName, "shards", len(shards))
+			s.log.Info("已展开分片广播", "app", run.App, "name", run.JobName, "shards", len(shards))
 		default:
 			plan = append(plan, planned{run: run, address: s.route(ctx, job, run.App, fit), lease: lease, exclusive: oneAtATime(job)})
 		}
@@ -308,10 +309,10 @@ func (s *Scheduler) dispatch(ctx context.Context, now time.Time) {
 	wg.Wait()
 }
 
-// start 把一次排队的执行标成正在执行、发给 address。没抢到（别的路径已经结束了它，或者库里出错了）就算了，下一拍还会看到它。
+// start 将一条排队中的执行标记为正在执行并下发到 address。未认领成功（其它路径已结束该执行，或数据库操作失败）时不再处理，下一拍重新判断。
 //
-// exclusive 为真时，「排队」的任务上还有在执行的就不发：认领的时候在库里再确认一次，
-// 两份中心同时当主实例时各自前面看到的那一眼都不算数，只认这一次。
+// exclusive 为真时，「排队」的任务存在正在执行的执行则不下发：认领时在数据库中再次确认；
+// 两个中心实例同时为主实例时，此前各自的判断均不生效，仅以该次确认为准。
 func (s *Scheduler) start(ctx context.Context, run *model.JobRun, address string, now, lease time.Time, exclusive bool) {
 	ok, err := s.runs.Claim(ctx, run.JobID, run.ID, address, now, lease, exclusive)
 	if err != nil || !ok {
@@ -321,7 +322,7 @@ func (s *Scheduler) start(ctx context.Context, run *model.JobRun, address string
 	go s.deliver(run, address)
 }
 
-// oneAtATime 说明任务是不是「排队」：前一次跑完之前不发下一次。合并不是：它允许一条在跑、一条在等。
+// oneAtATime 判断任务的阻塞策略是否为「排队」：前一次执行结束前不下发下一次。「合并」不属于此类：允许一条正在执行、一条排队中。
 func oneAtATime(job *model.Job) bool {
 	block := job.BlockStrategy
 	if block == "" {
@@ -330,7 +331,7 @@ func oneAtATime(job *model.Job) bool {
 	return block == model.BlockSerial
 }
 
-// waits 说明任务发一次之前要不要等前一次跑完：串行和合并都是。
+// waits 判断任务下发前是否须等待前一次执行结束：「排队」和「合并」均须等待。
 func waits(job *model.Job) bool {
 	block := job.BlockStrategy
 	if block == "" {
@@ -339,7 +340,7 @@ func waits(job *model.Job) bool {
 	return block == model.BlockSerial || block == model.BlockMerge
 }
 
-// route 按任务的路由策略，从上报了这个任务的在线实例里挑一个。没有可选的返回空。
+// route 按任务的路由策略从上报该任务的在线实例中选择一个。无可选实例时返回空字符串。
 func (s *Scheduler) route(ctx context.Context, job *model.Job, app string, live []model.Instance) string {
 	if len(live) == 0 {
 		return ""
@@ -358,18 +359,18 @@ func (s *Scheduler) route(ctx context.Context, job *model.Job, app string, live 
 	return live[0].Address
 }
 
-// sticky 是「故障转移」的选法：上一次在这个任务上执行成功的实例还在线，就继续发给它；
-// 最近一次成功之后有实例失败过，就换一个在线的实例，优先换以前成功过的。
+// sticky 是「故障转移」路由策略的选择方式：上次在该任务上执行成功的实例仍在线时继续下发到该实例；
+// 最近一次成功之后有实例失败过时，改选其它在线实例，优先选择曾成功的实例。
 func (s *Scheduler) sticky(ctx context.Context, jobID uint64, live []model.Instance) string {
-	var history []model.JobRun // 这个任务发出去过的执行，最近结束的在前
+	var history []model.JobRun // 该任务已下发的执行记录，最近结束的在前
 	err := s.db.WithContext(ctx).
 		Where("job_id = ? AND address <> '' AND status IN ?", jobID, model.FinalStatuses()).
 		Order("finished DESC, triggered DESC").Limit(50).Find(&history).Error
 	if err != nil {
 		return live[0].Address
 	}
-	var succeeded []string   // 成功过的实例，最近成功的在前
-	bad := map[string]bool{} // 最近一次成功之后失败过（或结果不明）的实例
+	var succeeded []string   // 执行成功过的实例地址，最近成功的在前
+	bad := map[string]bool{} // 最近一次成功之后失败过（或失联）的实例
 	for _, r := range history {
 		if !addressIn(live, r.Address) {
 			continue
@@ -387,7 +388,7 @@ func (s *Scheduler) sticky(ctx context.Context, jobID uint64, live []model.Insta
 		}
 	}
 	if len(candidates) == 0 {
-		candidates = live // 在线的都失败过，没有别的可换
+		candidates = live // 在线实例均失败过，无其它实例可替换
 	}
 	for _, addr := range succeeded {
 		if addressIn(candidates, addr) {
@@ -397,7 +398,7 @@ func (s *Scheduler) sticky(ctx context.Context, jobID uint64, live []model.Insta
 	return candidates[0].Address
 }
 
-// reporting 从在线的实例里挑出上报了这个任务的。没上报的实例里没有这段代码，发给它也跑不了。
+// reporting 从在线实例中筛选出上报了该任务的实例。未上报的实例不包含该任务的代码，无法执行。
 func reporting(live []model.Instance, jobName string) []model.Instance {
 	out := make([]model.Instance, 0, len(live))
 	for _, inst := range live {
@@ -415,7 +416,7 @@ func reporting(live []model.Instance, jobName string) []model.Instance {
 	return out
 }
 
-// deliver 把一次执行发给执行器。发不出去就结束它：确定没送到的算失败（按重试设置重试），送到了却没拿到应答的算结果不明。
+// deliver 将一次执行下发到执行器。下发失败时结束该执行：确定未送达的记为失败（按重试设置重试），已送达但未收到应答的记为失联。
 func (s *Scheduler) deliver(run *model.JobRun, address string) {
 	defer s.wg.Done()
 	ctx, cancel := context.WithTimeout(context.Background(), deliverTimeout)
@@ -430,19 +431,19 @@ func (s *Scheduler) deliver(run *model.JobRun, address string) {
 		return
 	}
 	s.log.Warn("下发执行失败", "runId", run.ID, "address", address, "err", err)
-	status, msg := model.RunFailed, "下发失败: "+err.Error()
+	status, msg := model.RunFailed, "下发失败："+err.Error()
 	if errors.Is(err, executor.ErrUncertain) {
-		status, msg = model.RunLost, "发给了执行器却没拿到应答，结果不明: "+err.Error()
+		status, msg = model.RunLost, "执行器失联，结果未知（已下发但未收到应答）："+err.Error()
 	}
 	s.finish(context.Background(), run.ID, status, "", msg)
 }
 
-// watchdog 过一遍租约到期的执行：去执行器那儿问一句，按回答续租、落结果或者终止。
-// 问是并行的：执行器连不上时每一次都要等到超时，一个一个问会把这一拍拖得很长，到点的任务跟着晚触发。
+// watchdog 检查租约到期的执行：向执行器查询状态，按应答续租、记录结果或终止。
+// 查询并发执行：执行器不可达时每次查询都须等待至超时，串行查询会显著延长本拍耗时，导致到点任务延迟触发。
 func (s *Scheduler) watchdog(ctx context.Context, now time.Time) {
 	expired, err := s.runs.Expired(ctx, now, batch)
 	if err != nil {
-		s.log.Warn("查租约到期的执行失败", "err", err)
+		s.log.Warn("查询租约到期的执行失败", "err", err)
 		return
 	}
 	free := make(chan struct{}, checkWorkers)
@@ -459,21 +460,21 @@ func (s *Scheduler) watchdog(ctx context.Context, now time.Time) {
 	wg.Wait()
 }
 
-// check 问一次执行的下落。
+// check 向执行器查询一次执行的状态。
 func (s *Scheduler) check(ctx context.Context, run *model.JobRun, now time.Time) {
 	ask, cancel := context.WithTimeout(ctx, statusTimeout)
 	defer cancel()
 	status, err := s.client.Status(ask, run.Address, run.ID)
 	switch {
 	case errors.Is(err, executor.ErrUnknown):
-		s.finish(ctx, run.ID, model.RunLost, "", "执行器不认识这次执行（多半是重启过），结果不明")
+		s.finish(ctx, run.ID, model.RunLost, "", "执行器失联，结果未知：执行器中不存在该执行记录")
 		return
 	case err != nil:
 		if live, lerr := s.jobs.Live(ctx, run.App, now); lerr == nil && !addressIn(live, run.Address) {
-			s.finish(ctx, run.ID, model.RunLost, "", "执行它的实例失联了，结果不明")
+			s.finish(ctx, run.ID, model.RunLost, "", "执行器失联，结果未知：执行该执行的实例已离线")
 			return
 		}
-		s.renew(ctx, run.ID, now) // 实例还在线，只是这一下没问出来：下一轮再问
+		s.renew(ctx, run.ID, now) // 实例仍在线，仅本次查询失败：下一轮重新查询
 		return
 	}
 	switch status.Status {
@@ -490,14 +491,14 @@ func (s *Scheduler) check(ctx context.Context, run *model.JobRun, now time.Time)
 		}
 		return
 	}
-	s.renew(ctx, run.ID, now) // 还在跑，隔一阵再问
+	s.renew(ctx, run.ID, now) // 仍在执行，稍后重新查询
 }
 
 func (s *Scheduler) renew(ctx context.Context, runID string, now time.Time) {
 	_ = s.runs.Extend(ctx, runID, now.Add(leasePoll))
 }
 
-// finish 用独立的上下文结束一次执行：看门狗的上下文可能已经被问执行器那一步拖过期了。
+// finish 使用独立的上下文结束一次执行：看门狗的上下文可能已因查询执行器而超时。
 func (s *Scheduler) finish(ctx context.Context, runID, status, result, msg string) error {
 	if ctx.Err() != nil {
 		ctx = context.Background()
@@ -525,8 +526,8 @@ func addressIn(live []model.Instance, address string) bool {
 	return false
 }
 
-// sweep 每小时清一次各个应用保留期之外、已经结束的执行记录和它们的日志（保留天数写在各应用自己的执行器配置里，
-// -1 的永久保留），以及一天没报心跳的实例。
+// sweep 每小时清理一次各应用保留期之外已结束的执行记录及其日志（保留天数由各应用的执行器配置决定，
+// -1 表示永久保留），以及超过 24 小时未上报心跳的实例。
 func (s *Scheduler) sweep(ctx context.Context, now time.Time) {
 	if !s.lastClean.IsZero() && now.Sub(s.lastClean) < time.Hour {
 		return
@@ -553,7 +554,7 @@ func (s *Scheduler) sweep(ctx context.Context, now time.Time) {
 				plans = append(plans, plan{app, until})
 			}
 		}
-		for i := 0; i < 50; i++ { // 每轮每个应用删 1000 条，最多 50 轮：剩下的下个小时再删
+		for i := 0; i < 50; i++ { // 每轮每个应用删除 1000 条，最多 50 轮：剩余部分在下个小时删除
 			n := 0
 			for _, p := range plans {
 				removed, err := s.runs.Clean(ctx, p.app, p.until, 1000)

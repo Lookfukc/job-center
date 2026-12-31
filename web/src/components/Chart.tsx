@@ -1,30 +1,30 @@
 import { useEffect, useRef } from "react";
 import * as echarts from "echarts/core";
 import type { EChartsType } from "echarts/core";
-import { BarChart, ScatterChart } from "echarts/charts";
-import type { BarSeriesOption, ScatterSeriesOption } from "echarts/charts";
+import { BarChart, GraphChart, ScatterChart } from "echarts/charts";
+import type { BarSeriesOption, GraphSeriesOption, ScatterSeriesOption } from "echarts/charts";
 import { GridComponent, LegendComponent, TooltipComponent } from "echarts/components";
 import type { GridComponentOption, LegendComponentOption, TooltipComponentOption } from "echarts/components";
 import { CanvasRenderer } from "echarts/renderers";
 import { useTheme } from "@/hooks/useTheme";
 
-// 只装用到的这几块，不把整套图表库都打进包里
-echarts.use([BarChart, ScatterChart, GridComponent, LegendComponent, TooltipComponent, CanvasRenderer]);
+// 只注册用到的模块，不将整个图表库打包
+echarts.use([BarChart, ScatterChart, GraphChart, GridComponent, LegendComponent, TooltipComponent, CanvasRenderer]);
 
-/** 一张图的配置。只列项目里用到的配置项，写错了类型检查会拦下。 */
+/** 图表配置。只包含项目用到的配置项，类型错误会被类型检查拦截。 */
 export type ChartOption = echarts.ComposeOption<
-  BarSeriesOption | ScatterSeriesOption | GridComponentOption | LegendComponentOption | TooltipComponentOption
+  BarSeriesOption | ScatterSeriesOption | GraphSeriesOption | GridComponentOption | LegendComponentOption | TooltipComponentOption
 >;
 
-/** 画图用的颜色，取自页面的配色变量（container.scss 里的 --tl-*）。 */
+/** 绘图颜色，取自页面的配色变量（container.scss 中的 --tl-*）。 */
 export interface ChartTheme {
-  /** 主要的文字 */
+  /** 主要文字 */
   text: string;
-  /** 次要的文字、坐标轴的刻度 */
+  /** 次要文字、坐标轴刻度 */
   sub: string;
   /** 网格线、坐标轴线 */
   line: string;
-  /** 提示框的底色、点周围的一圈边 */
+  /** 提示框底色、数据点边框 */
   card: string;
   ok: string;
   err: string;
@@ -34,7 +34,7 @@ export interface ChartTheme {
   neutral: string;
 }
 
-/** 按页面此刻的主题取颜色。dark 是 ThemeProvider 里的 isDark，只用来挑兜底值。 */
+/** 按页面当前主题读取颜色。dark 为 ThemeProvider 中的 isDark，仅用于选择默认值。 */
 export function chartTheme(dark: boolean): ChartTheme {
   const read = (name: string, fallback: string) =>
     getComputedStyle(document.documentElement).getPropertyValue(name).trim() || fallback;
@@ -53,14 +53,14 @@ export function chartTheme(dark: boolean): ChartTheme {
 }
 
 interface Props {
-  /** 按给定的配色生成这张图的配置。数据变了才换一个新的函数，图才会重画。 */
+  /** 按给定配色生成图表配置。数据变化时才传入新函数，图表才重新绘制。 */
   build: (t: ChartTheme) => ChartOption;
   height?: number;
-  /** 点到图上的某个数据上。data 是那个点带的数据。 */
+  /** 点击图表中的数据项时调用。data 为该数据项携带的数据。 */
   onClick?: (data: unknown) => void;
 }
 
-/** 页面里的一张图：跟着容器变宽变窄，换了主题按新配色重画。 */
+/** 页面中的图表：随容器尺寸变化，主题切换后按新配色重新绘制。 */
 export function Chart({ build, height = 240, onClick }: Props) {
   const ref = useRef<HTMLDivElement>(null);
   const { isDark } = useTheme();
@@ -81,8 +81,8 @@ export function Chart({ build, height = 240, onClick }: Props) {
   }, []);
 
   useEffect(() => {
-    // 配色变量挂在 <html> 的主题类上，那个类由 ThemeProvider 在它自己的 effect 里换；
-    // 父组件的 effect 晚于子组件执行，所以等下一帧再取颜色，拿到的才是新主题的。
+    // 配色变量挂载于 <html> 的主题类上，该类由 ThemeProvider 在其自身的 effect 中切换；
+    // 父组件的 effect 晚于子组件执行，因此等待下一帧读取颜色，得到的才是新主题的值。
     const frame = requestAnimationFrame(() => chart.current?.setOption(build(chartTheme(isDark)), true));
     return () => cancelAnimationFrame(frame);
   }, [build, isDark]);
@@ -100,5 +100,5 @@ export function Chart({ build, height = 240, onClick }: Props) {
   return <div ref={ref} className="chart" style={{ height }} />;
 }
 
-// 图表库比较大，概览页按需加载：用到图的页面打开时才下载它
+// 图表库体积较大，按需加载：打开使用图表的页面时才下载
 export default Chart;

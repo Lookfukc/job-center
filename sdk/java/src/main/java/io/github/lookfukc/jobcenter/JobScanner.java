@@ -23,15 +23,15 @@ import org.springframework.util.ClassUtils;
 import org.springframework.util.ReflectionUtils;
 
 /**
- * 所有单例都建好之后扫一遍：带 {@link JobCenterJob} 的方法、类型是 {@link JobDefinition} 的 bean，都登记到执行器里。
- * 这一步在执行器启动之前，所以第一次心跳就带着完整的任务清单。
+ * 所有单例创建完成后执行一次扫描：带 {@link JobCenterJob} 的方法、类型为 {@link JobDefinition} 的 bean，都注册到执行器。
+ * 扫描在执行器启动之前执行，因此首次心跳即携带完整的任务清单。
  *
- * <p>bean 被代理了也能找到：JDK 动态代理沿着 {@link Advised} 找到目标对象，CGLIB 代理取它的父类。调用时还是走代理对象，
- * 所以事务、缓存这类通知照样生效。
+ * <p>bean 被代理时同样能找到：JDK 动态代理沿 {@link Advised} 找到目标对象，CGLIB 代理取其父类。调用时仍经过代理对象，
+ * 因此事务、缓存等通知仍然生效。
  *
- * <p>懒加载（{@code @Lazy}）的 bean 不会被这里提前创建：先看它声明的类，真要跑任务时才从容器里取。
- * 代价是懒加载 bean 声明的类型如果是接口，只能看到接口上写了注解的方法——注解写在实现类的方法上时，
- * 要么把注解挪到接口方法上，要么登记一个 {@link JobDefinition} bean。
+ * <p>懒加载（{@code @Lazy}）的 bean 不会被扫描提前创建：扫描只查看它声明的类，任务实际执行时才从容器获取。
+ * 限制在于：懒加载 bean 声明的类型如果是接口，只能识别接口上标注注解的方法——注解写在实现类的方法上时，
+ * 须将注解移到接口方法上，或改为注册一个 {@link JobDefinition} bean。
  */
 final class JobScanner implements SmartInitializingSingleton {
     private final Log log = LogFactory.getLog(JobScanner.class);
@@ -46,7 +46,7 @@ final class JobScanner implements SmartInitializingSingleton {
     @Override
     public void afterSingletonsInstantiated() {
         List<RegisteredJob> found = new ArrayList<>();
-        // JobDefinition bean 只有拿到手才知道里面写了什么，所以这类是会创建的
+        // JobDefinition bean 只有获取实例后才能知道其内容，因此这类 bean 会被创建
         Set<String> definitionBeans = new HashSet<>(
                 Arrays.asList(beanFactory.getBeanNamesForType(JobDefinition.class)));
         for (String name : beanFactory.getBeanDefinitionNames()) {
@@ -54,7 +54,7 @@ final class JobScanner implements SmartInitializingSingleton {
                 continue;
             }
             BeanDefinition definition = beanFactory.getBeanDefinition(name);
-            // 抽象的父定义、非单例、框架自己的内部 bean 都不看
+            // 跳过抽象父定义、非单例和框架内部 bean
             if (definition.isAbstract() || !definition.isSingleton()
                     || definition.getRole() == BeanDefinition.ROLE_INFRASTRUCTURE) {
                 continue;
@@ -65,14 +65,14 @@ final class JobScanner implements SmartInitializingSingleton {
             }
             try {
                 if (beanFactory.containsSingleton(name)) {
-                    // 已经建好的：拿现成的实例看，代理也能解开
+                    // 已创建的 bean：检查现有实例，代理同样可解包
                     collectInstance(name, beanFactory.getBean(name), found);
                 } else if (type != null) {
-                    // 懒加载的：只看声明的类，不创建
+                    // 懒加载的：只检查声明的类，不创建实例
                     collectClass(name, type, found);
                 }
             } catch (RuntimeException e) {
-                throw new IllegalStateException("扫 bean " + name + " 上的任务失败: " + e.getMessage(), e);
+                throw new IllegalStateException("扫描 bean " + name + " 的任务失败: " + e.getMessage(), e);
             }
         }
         for (String name : definitionBeans) {
@@ -89,11 +89,11 @@ final class JobScanner implements SmartInitializingSingleton {
                 definitions++;
             }
         }
-        log.info("job-center 登记了 " + found.size() + " 个任务（注解方法 " + annotations + "，JobDefinition bean "
+        log.info("job-center 已注册 " + found.size() + " 个任务（注解方法 " + annotations + "，JobDefinition bean "
                 + definitions + "）");
     }
 
-    /** bean 声明的类型。看不出来（比如要等 FactoryBean 造出来才知道）就是 null。 */
+    /** bean 声明的类型。无法确定时（例如需要等 FactoryBean 创建后才能确定）返回 null。 */
     private Class<?> typeOf(String name) {
         try {
             return beanFactory.getType(name);
@@ -122,7 +122,7 @@ final class JobScanner implements SmartInitializingSingleton {
         return "注解方法 " + targetClass.getName() + "." + method.getName() + "()（bean " + beanName + "）";
     }
 
-    /** 已经建好的 bean：解开代理找目标类，调用时尽量走代理对象。 */
+    /** 已创建的 bean：解开代理找到目标类，调用时尽量经过代理对象。 */
     private void collectInstance(String beanName, Object bean, List<RegisteredJob> out) {
         if (isOwnInstance(bean)) {
             return;
@@ -147,7 +147,7 @@ final class JobScanner implements SmartInitializingSingleton {
             Object invokeTarget = bean;
             Method invokeMethod = method;
             if (!targetClass.isInstance(bean)) {
-                // JDK 动态代理：找代理实现的接口上的同一个方法，这样通知才会生效
+                // JDK 动态代理：在代理实现的接口上查找同一个方法，使通知生效
                 Method onInterface = findInterfaceMethod(bean.getClass(), method);
                 if (onInterface != null) {
                     invokeMethod = onInterface;
@@ -163,7 +163,7 @@ final class JobScanner implements SmartInitializingSingleton {
         }
     }
 
-    /** 还没创建的 bean：只看声明的类。任务真要跑的时候再从容器里取，那时候它可能已经是代理了。 */
+    /** 尚未创建的 bean：只检查声明的类。任务实际执行时才从容器获取，此时它可能已经是代理。 */
     private void collectClass(String beanName, Class<?> type, List<RegisteredJob> out) {
         Class<?> targetClass = ClassUtils.getUserClass(type);
         for (Map.Entry<Method, JobCenterJob> e : annotatedMethods(targetClass).entrySet()) {
@@ -176,7 +176,7 @@ final class JobScanner implements SmartInitializingSingleton {
     }
 
     private void warnBypass(String source) {
-        log.warn("任务 " + source + " 不在 bean 实现的接口上，只能绕过代理直接调目标对象（事务这类通知不生效）");
+        log.warn("任务 " + source + " 不在 bean 实现的接口上，只能绕过代理直接调用目标对象（事务等通知不生效）");
     }
 
     private static Object invoke(Object target, Method method, JobContext ctx) throws Throwable {
@@ -192,7 +192,7 @@ final class JobScanner implements SmartInitializingSingleton {
             try {
                 return iface.getMethod(method.getName(), method.getParameterTypes());
             } catch (NoSuchMethodException ignored) {
-                // 换下一个接口
+                // 继续检查下一个接口
             }
         }
         return null;
@@ -206,15 +206,15 @@ final class JobScanner implements SmartInitializingSingleton {
         Class<?> ret = method.getReturnType();
         if (ret != void.class && ret != String.class) {
             throw new IllegalArgumentException(
-                    "任务 " + name + "（" + source + "）的返回值只能是 void 或 String，现在是 " + ret.getName());
+                    "任务 " + name + "（" + source + "）的返回值仅支持 void 或 String，当前为 " + ret.getName());
         }
         Class<?>[] params = method.getParameterTypes();
         if (params.length > 1 || (params.length == 1 && params[0] != JobContext.class)) {
-            throw new IllegalArgumentException("任务 " + name + "（" + source + "）的参数只能是空或者一个 JobContext");
+            throw new IllegalArgumentException("任务 " + name + "（" + source + "）的参数仅支持空或一个 JobContext");
         }
     }
 
-    /** 跑的时候才从容器里取 bean。取出来是 JDK 代理、而方法不在它的接口上时，只能拿目标对象来调。 */
+    /** 任务执行时才从容器获取 bean。获取到的是 JDK 代理且方法不在其接口上时，只能调用目标对象。 */
     private final class LazyInvocation implements RegisteredJob.Invocation {
         private final String beanName;
         private final Method method;
@@ -239,7 +239,7 @@ final class JobScanner implements SmartInitializingSingleton {
                 } else {
                     target = ((Advised) bean).getTargetSource().getTarget();
                     if (target == null || !method.getDeclaringClass().isInstance(target)) {
-                        throw new IllegalStateException("任务 " + source + " 调不了：bean 是代理，接口上没有这个方法，也拿不到目标对象");
+                        throw new IllegalStateException("任务 " + source + " 无法调用：bean 是代理，接口上没有该方法，也无法获取目标对象");
                     }
                     if (warned.compareAndSet(false, true)) {
                         warnBypass(source);

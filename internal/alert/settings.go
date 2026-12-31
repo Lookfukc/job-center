@@ -1,8 +1,8 @@
-// Package alert 做告警：任务连续失败、应用的执行器全部掉线时，往企业微信、飞书、钉钉的群机器人或者邮箱里发通知，
-// 恢复了再发一条。
+// Package alert 负责告警：任务连续失败、应用的执行器全部离线时，向企业微信、飞书、钉钉的群机器人或邮箱发送通知，
+// 恢复后再发送一条恢复通知。
 //
-// 告警设置整个中心一份，存在库里的 alert_settings 表里，在控制台的「告警设置」页上改。
-// 出了事先记一条到 alert_events（待发送），由主实例每隔几秒发一轮；静默期内同一件事不重复发。
+// 告警设置整个中心仅一份，存储在 alert_settings 表中，在控制台「告警设置」页修改。
+// 发生异常时先向 alert_events 写入一条记录（待发送），由主实例每隔数秒发送一轮；静默期内同一对象不重复发送。
 package alert
 
 import (
@@ -21,7 +21,7 @@ import (
 	"github.com/Lookfukc/job-center/internal/model"
 )
 
-// 四个渠道的名字。
+// 四个渠道的名称。
 const (
 	ChannelWeCom    = "wecom"
 	ChannelFeishu   = "feishu"
@@ -31,41 +31,41 @@ const (
 
 // 邮件的三种加密方式。
 const (
-	EncryptSSL      = "ssl"      // 一连上就是 TLS，一般是 465 端口
-	EncryptStartTLS = "starttls" // 连上之后再升级成 TLS，一般是 587 端口
-	EncryptNone     = "none"     // 不加密。只在可信的内网里、发信中继不要求加密时用
+	EncryptSSL      = "ssl"      // 建立连接即使用 TLS，通常为 465 端口
+	EncryptStartTLS = "starttls" // 建立连接后升级为 TLS，通常为 587 端口
+	EncryptNone     = "none"     // 不加密。仅在可信内网且发信中继不要求加密时使用
 )
 
-// DefaultSilenceMinutes 是静默时间的默认值：同一件事通知过之后 30 分钟内不再重复通知。
+// DefaultSilenceMinutes 是静默时间的默认值：同一对象通知过之后 30 分钟内不再重复通知。
 const DefaultSilenceMinutes = 30
 
-// Bot 是一个群机器人：Webhook 地址，外加可选的签名密钥（飞书叫「签名校验」，钉钉叫「加签」）。
+// Bot 是一个群机器人：Webhook 地址及可选的签名密钥（飞书称「签名校验」，钉钉称「加签」）。
 type Bot struct {
 	Enabled   bool   `json:"enabled"`
 	Webhook   string `json:"webhook"`
-	Secret    string `json:"secret"` // 读出来时是空的，由 SecretSet 说明库里有没有
+	Secret    string `json:"secret"` // 读取时为空，由 SecretSet 表示库中是否已设置
 	SecretSet bool   `json:"secretSet"`
 }
 
-// Email 是用邮箱发通知时要的东西：一个能发信的 SMTP 账号，和收件人。
+// Email 是通过邮箱发送通知所需的配置：可发信的 SMTP 账号和收件人。
 type Email struct {
 	Enabled     bool     `json:"enabled"`
 	Host        string   `json:"host"`
 	Port        int      `json:"port"`
-	Encryption  string   `json:"encryption"` // ssl、starttls、none，见上面的常量
-	User        string   `json:"user"`       // 登录 SMTP 的账号
-	Password    string   `json:"password"`   // 密码或者授权码。读出来时是空的，由 PasswordSet 说明库里有没有
+	Encryption  string   `json:"encryption"` // ssl、starttls、none，见上述常量
+	User        string   `json:"user"`       // SMTP 登录账号
+	Password    string   `json:"password"`   // 密码或授权码。读取时为空，由 PasswordSet 表示库中是否已设置
 	PasswordSet bool     `json:"passwordSet"`
-	From        string   `json:"from"` // 发件人地址，不写就是登录账号
+	From        string   `json:"from"` // 发件人地址，未设置时使用登录账号
 	Recipients  []string `json:"recipients"`
 }
 
-// Settings 是「告警设置」页上的全部内容。
+// Settings 是「告警设置」页的全部设置。
 type Settings struct {
 	Enabled         bool `json:"enabled"`         // 总开关
-	FailStreak      int  `json:"failStreak"`      // 任务连续失败几次才通知：1 是第一次失败就通知，0 是失败不通知
-	ExecutorOffline bool `json:"executorOffline"` // 应用的执行器全部掉线时通知
-	SilenceMinutes  int  `json:"silenceMinutes"`  // 同一件事通知过之后，多少分钟内不再重复通知
+	FailStreak      int  `json:"failStreak"`      // 触发通知所需的任务连续失败次数：1 表示首次失败即通知，0 表示失败不通知
+	ExecutorOffline bool `json:"executorOffline"` // 应用的执行器全部离线时通知
+	SilenceMinutes  int  `json:"silenceMinutes"`  // 同一对象通知后不再重复通知的分钟数
 
 	WeCom    Bot   `json:"wecom"`
 	Feishu   Bot   `json:"feishu"`
@@ -75,17 +75,17 @@ type Settings struct {
 	UpdatedAt model.Time `json:"updatedAt,omitempty"` // 最近一次保存的时刻，只读
 }
 
-// Default 是还没保存过时的设置：开启、第一次失败就通知、执行器全部掉线也通知、静默 30 分钟，渠道都没填。
+// Default 是尚未保存时的默认设置：开启、首次失败即通知、执行器全部离线时通知、静默 30 分钟，渠道均未填写。
 func Default() Settings {
 	return Settings{Enabled: true, FailStreak: 1, ExecutorOffline: true, SilenceMinutes: DefaultSilenceMinutes}
 }
 
-// Silence 是静默时间。
+// Silence 返回静默时长。
 func (s Settings) Silence() time.Duration {
 	return time.Duration(s.SilenceMinutes) * time.Minute
 }
 
-// Channels 返回启用着的渠道，顺序固定。
+// Channels 返回已启用的渠道，顺序固定。
 func (s Settings) Channels() []string {
 	out := make([]string, 0, 4)
 	for _, c := range []struct {
@@ -99,7 +99,7 @@ func (s Settings) Channels() []string {
 	return out
 }
 
-// View 是给页面看的设置：密钥和密码不回传，只说明库里有没有。
+// View 返回供控制台使用的设置：密钥和密码不回传，仅由 SecretSet、PasswordSet 表示数据库中是否已设置。
 func (s Settings) View() Settings {
 	v := s
 	mask := func(b *Bot) {
@@ -114,7 +114,7 @@ func (s Settings) View() Settings {
 	return v
 }
 
-// Normalize 填上没写的默认值，去掉首尾空白。
+// Normalize 为未填写的项填充默认值，并去除首尾空白。
 func (s Settings) Normalize() Settings {
 	if s.SilenceMinutes <= 0 {
 		s.SilenceMinutes = DefaultSilenceMinutes
@@ -168,13 +168,13 @@ var webhookPrefixes = map[string][]string{
 	ChannelDingTalk: {"https://oapi.dingtalk.com/robot/send?access_token="},
 }
 
-// Validate 检查各项能不能用：启用的渠道要填全，地址要是对应平台的。
+// Validate 检查各项是否可用：启用的渠道须填写完整，Webhook 地址须为对应平台的地址。
 func (s Settings) Validate() error {
 	if s.FailStreak > 100 {
-		return apperr.BadRequest("failStreak 要在 0 到 100 之间")
+		return apperr.BadRequest("failStreak 取值范围是 0 到 100")
 	}
 	if s.SilenceMinutes > 7*24*60 {
-		return apperr.BadRequest("silenceMinutes 不能超过 10080（一个星期）")
+		return apperr.BadRequest("silenceMinutes 不得超过 10080（一周）")
 	}
 	for _, c := range []struct {
 		channel string
@@ -192,7 +192,7 @@ func (s Settings) Validate() error {
 	return nil
 }
 
-// Check 检查 channel 这一个渠道（不管有没有启用）填得对不对。页面上试发之前用它。
+// Check 检查单个渠道 channel 的填写是否正确，不要求已启用。控制台测试发送前调用。
 func (s Settings) Check(channel string) error {
 	switch channel {
 	case ChannelEmail:
@@ -208,11 +208,11 @@ func (s Settings) Check(channel string) error {
 			bot = s.DingTalk
 		}
 		if strings.TrimSpace(bot.Webhook) == "" {
-			return apperr.BadRequest("%s的 Webhook 地址没填：在群机器人的设置里复制", botName(channel))
+			return apperr.BadRequest("%s的 Webhook 地址未填写：从群机器人的设置中复制", botName(channel))
 		}
 		return s.checkBot(channel, bot)
 	}
-	return apperr.BadRequest("没有 %s 这个渠道", channel)
+	return apperr.BadRequest("不支持的告警渠道：%s", channel)
 }
 
 func botName(channel string) string {
@@ -233,7 +233,7 @@ func (s Settings) checkBot(channel string, b Bot) error {
 	u := strings.ToLower(strings.TrimSpace(b.Webhook))
 	if u == "" {
 		if b.Enabled {
-			return apperr.BadRequest("%s的 Webhook 地址没填：在群机器人的设置里复制", botName(channel))
+			return apperr.BadRequest("%s的 Webhook 地址未填写：从群机器人的设置中复制", botName(channel))
 		}
 		return nil
 	}
@@ -242,46 +242,46 @@ func (s Settings) checkBot(channel string, b Bot) error {
 			return nil
 		}
 	}
-	return apperr.BadRequest("%s的 Webhook 地址不对：要以 %s 开头", botName(channel), webhookPrefixes[channel][0])
+	return apperr.BadRequest("%s的 Webhook 地址不正确：须以 %s 开头", botName(channel), webhookPrefixes[channel][0])
 }
 
 func (s Settings) checkEmail(e Email) error {
 	name := botName(ChannelEmail)
 	if e.Host == "" {
-		return apperr.BadRequest("%s的 SMTP 服务器没填，比如 smtp.qq.com", name)
+		return apperr.BadRequest("%s的 SMTP 服务器未填写，如 smtp.qq.com", name)
 	}
 	if e.Port < 1 || e.Port > 65535 {
-		return apperr.BadRequest("%s的端口不对：%d", name, e.Port)
+		return apperr.BadRequest("%s的端口不正确：%d", name, e.Port)
 	}
 	switch e.Encryption {
 	case EncryptSSL, EncryptStartTLS, EncryptNone:
 	default:
-		return apperr.BadRequest("%s的加密方式只能是 ssl、starttls 或者 none", name)
+		return apperr.BadRequest("%s的加密方式仅支持 ssl、starttls、none", name)
 	}
 	if e.User == "" {
-		return apperr.BadRequest("%s的登录账号没填", name)
+		return apperr.BadRequest("%s的登录账号未填写", name)
 	}
 	if e.Password == "" {
-		return apperr.BadRequest("%s的密码（授权码）没填", name)
+		return apperr.BadRequest("%s的密码（授权码）未填写", name)
 	}
 	if e.From != "" {
 		if _, err := mail.ParseAddress(e.From); err != nil {
-			return apperr.BadRequest("%s的发件人地址不对：%s", name, e.From)
+			return apperr.BadRequest("%s的发件人地址不正确：%s", name, e.From)
 		}
 	}
 	if len(e.Recipients) == 0 {
-		return apperr.BadRequest("%s至少要有一个收件人", name)
+		return apperr.BadRequest("%s须至少填写一个收件人", name)
 	}
 	for _, r := range e.Recipients {
 		addr, err := mail.ParseAddress(r)
 		if err != nil || addr.Address != r {
-			return apperr.BadRequest("%s的收件人不对：%s（写成 name@example.com 这样）", name, r)
+			return apperr.BadRequest("%s的收件人地址不正确：%s（格式如 name@example.com）", name, r)
 		}
 	}
 	return nil
 }
 
-// merge 把页面没重填的密钥和密码换成库里原来的：留空表示不改。换了地址或者账号的就不沿用。
+// merge 将控制台未重新填写的密钥和密码替换为数据库中的原值：留空表示不修改。更换地址或账号后不沿用。
 func (s *Settings) mergeSecrets(old Settings) {
 	keep := func(cur, prev Bot) Bot {
 		if cur.Secret == "" && cur.Webhook == prev.Webhook {
@@ -297,7 +297,7 @@ func (s *Settings) mergeSecrets(old Settings) {
 	}
 }
 
-// load 读库里的设置；还没保存过就是默认值。
+// load 读取数据库中的设置；尚未保存时返回默认值。
 func (s *Service) load(ctx context.Context) (Settings, error) {
 	var row model.AlertSetting
 	err := s.db.WithContext(ctx).First(&row, 1).Error
@@ -309,7 +309,7 @@ func (s *Service) load(ctx context.Context) (Settings, error) {
 	}
 	var st Settings
 	if err := json.Unmarshal([]byte(row.Value), &st); err != nil {
-		return Default(), fmt.Errorf("告警设置读不出来: %w", err)
+		return Default(), fmt.Errorf("告警设置解析失败：%w", err)
 	}
 	st.UpdatedAt = row.Updated
 	return st.Normalize(), nil
@@ -319,7 +319,7 @@ func isMissing(err error) bool {
 	return errors.Is(err, gorm.ErrRecordNotFound)
 }
 
-// Settings 返回现在的设置（内存里缓存的那份，每隔一分钟和每次保存之后更新）。
+// Settings 返回当前设置（内存中的缓存，每隔一分钟及每次保存后更新）。
 func (s *Service) Settings() Settings {
 	if st := s.cache.Load(); st != nil {
 		return *st
@@ -327,7 +327,7 @@ func (s *Service) Settings() Settings {
 	return Default()
 }
 
-// Save 存下设置并返回存好的那份（密钥和密码已经换回真值）。密钥和密码留空表示不改。
+// Save 保存设置并返回保存后的设置（密钥和密码已替换为实际值）。密钥和密码留空表示不修改。
 func (s *Service) Save(ctx context.Context, in Settings) (Settings, error) {
 	old, err := s.load(ctx)
 	if err != nil {
@@ -352,11 +352,11 @@ func (s *Service) Save(ctx context.Context, in Settings) (Settings, error) {
 	}
 	stored := in
 	s.cache.Store(&stored)
-	s.log.Info("保存了告警设置", "enabled", in.Enabled, "failStreak", in.FailStreak, "channels", strings.Join(in.Channels(), ","))
+	s.log.Info("告警设置已保存", "enabled", in.Enabled, "failStreak", in.FailStreak, "channels", strings.Join(in.Channels(), ","))
 	return in, nil
 }
 
-// Test 按给定的设置往 channel 发一条测试消息，看这个渠道通不通。密钥和密码留空时用库里存的。
+// Test 按给定设置向 channel 发送一条测试消息，验证该渠道是否可用。密钥和密码留空时使用数据库中的值。
 func (s *Service) Test(ctx context.Context, in Settings, channel string) error {
 	old, err := s.load(ctx)
 	if err != nil {
@@ -368,7 +368,7 @@ func (s *Service) Test(ctx context.Context, in Settings, channel string) error {
 		return err
 	}
 	now := s.now()
-	msg := Message{Title: "测试消息", Text: "收到这一条，说明 job-center 的告警通知能发到这里。", OK: true, At: now}
+	msg := Message{Title: "测试消息", Text: "收到本消息，说明 job-center 的告警通知可发送至该渠道。", OK: true, At: now}
 	if err := in.Send(ctx, s.client, channel, msg); err != nil {
 		return apperr.BadRequest("发送失败：%s", err.Error())
 	}

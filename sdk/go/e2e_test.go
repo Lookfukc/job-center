@@ -1,10 +1,10 @@
 //go:build e2e
 
-// 端到端测试：把调度中心编译出来起一个，让 SDK 真的连上去跑一圈。
-// 单测里的中心是假的，这里验证的是 SDK 和真中心的接口对得上：心跳建档、手动执行、
-// 定时触发、日志、失败、人工终止、超时。
+// 端到端测试：编译并启动调度中心，由 SDK 实际连接并运行一轮。
+// 单元测试中的中心为模拟实现，此处验证 SDK 与真实中心的接口一致：心跳注册、手动执行、
+// 定时触发、日志、失败、手动终止、超时。
 //
-// 默认不跑，要显式打开（中心在仓库根目录，所以要先把它构建一遍）：
+// 默认不运行，须显式启用（中心位于仓库根目录，须先构建）：
 //
 //	go test -tags e2e -count=1 -v ./...
 package jobcenter_test
@@ -43,14 +43,14 @@ func TestSDKAgainstCenter(t *testing.T) {
 	center := startCenter(t)
 	a := &api{base: center.base, client: &http.Client{Timeout: 10 * time.Second}}
 
-	// 管理员登录，拿调用管理接口的令牌。
+	// 以管理员登录，获取调用管理接口的令牌。
 	data := a.call(t, http.MethodPost, "/api/v1/auth/login", map[string]string{"userName": adminUser, "password": adminPassword})
 	a.token = fmt.Sprint(obj(data)["access_token"])
 	if a.token == "" {
-		t.Fatal("登录没返回 access_token")
+		t.Fatal("登录未返回 access_token")
 	}
 
-	// hang：一直挂着，直到被终止。slow：挂 2 秒以上，等中心按超时终止。
+	// hang：持续运行直到被终止。slow：运行 2 秒以上，由中心按超时终止。
 	hangStarted := make(chan error, 1)
 	hangStopped := make(chan error, 1)
 	slowStopped := make(chan error, 1)
@@ -60,15 +60,15 @@ func TestSDKAgainstCenter(t *testing.T) {
 		App:     appName,
 		Name:    "inst-1",
 		Version: "e2e",
-		Address: "127.0.0.1:0", // 中心也在本机，不走网卡
-		// 这个应用在中心那边的设置：随心跳报上去
+		Address: "127.0.0.1:0", // 中心同在本机，不经过网卡
+		// 应用在中心侧的设置：随心跳上报
 		AutoCreate:    true,
 		Timezone:      "Asia/Shanghai",
 		RetentionDays: 7,
 		Logger:        testLogger(t),
 	})
 	if err != nil {
-		t.Fatalf("新建执行器: %v", err)
+		t.Fatalf("创建执行器失败: %v", err)
 	}
 	exe.MustRegister(jobcenter.Job{
 		Name:  "hello",
@@ -83,7 +83,7 @@ func TestSDKAgainstCenter(t *testing.T) {
 	exe.MustRegister(jobcenter.Job{
 		Name: "boom",
 		Run: func(ctx context.Context) (string, error) {
-			jobcenter.Logger(ctx).Warn("马上失败")
+			jobcenter.Logger(ctx).Warn("立即失败")
 			return "", errors.New("故意失败")
 		},
 	})
@@ -115,11 +115,11 @@ func TestSDKAgainstCenter(t *testing.T) {
 		select {
 		case <-exited:
 		case <-time.After(20 * time.Second):
-			t.Error("执行器没有停下来")
+			t.Error("执行器未停止")
 		}
 	})
 
-	// 执行器报第一次心跳时任务清单跟着上去，这个应用开了自动建档，中心就给它们建了档。
+	// 执行器上报第一次心跳时附带任务清单，该应用开启了自动注册，中心据此注册这些任务。
 	var jobs map[string]any
 	deadline := time.Now().Add(15 * time.Second)
 	for {
@@ -127,17 +127,17 @@ func TestSDKAgainstCenter(t *testing.T) {
 			break
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("中心给上报的任务建档：15 秒后只有 %d 个: %v\n上报清单: %s", len(jobs), keys(jobs),
+			t.Fatalf("中心应注册上报的任务：15 秒后仅有 %d 个: %v\n上报清单: %s", len(jobs), keys(jobs),
 				a.call(t, http.MethodGet, "/api/v1/reported?app="+appName, nil))
 		}
 		time.Sleep(200 * time.Millisecond)
 	}
 	if cron := obj(jobs["hello"])["cron"]; cron != "*/5 * * * * *" {
-		t.Errorf("中心记下的定时表达式是 %v，想要 */5 * * * * *", cron)
+		t.Errorf("中心记录的定时表达式为 %v，应为 */5 * * * * *", cron)
 	}
 	jobParam, _ := obj(jobs["hello"])["param"].(string)
 
-	// 心跳带上去的应用设置，中心记在了这个应用名下。
+	// 心跳携带的应用设置由中心记录在该应用名下。
 	var app map[string]any
 	for _, row := range list(a.call(t, http.MethodGet, "/api/v1/apps", nil)) {
 		if obj(row)["app"] == appName {
@@ -145,56 +145,56 @@ func TestSDKAgainstCenter(t *testing.T) {
 		}
 	}
 	if app == nil {
-		t.Fatal("应用一览里没有这个应用")
+		t.Fatal("应用列表中不存在该应用")
 	}
 	for key, want := range map[string]any{"autoCreate": true, "timezone": "Asia/Shanghai", "retentionDays": float64(7)} {
 		if app[key] != want {
-			t.Errorf("应用的 %s 是 %v，想要 %v", key, app[key], want)
+			t.Errorf("应用的 %s 为 %v，应为 %v", key, app[key], want)
 		}
 	}
 
 	// 中心看到的执行器实例。
 	instances := list(a.call(t, http.MethodGet, "/api/v1/instances?app="+appName, nil))
 	if len(instances) != 1 {
-		t.Fatalf("中心看到 %d 个实例，想要 1 个", len(instances))
+		t.Fatalf("中心的在线实例数为 %d，应为 1", len(instances))
 	}
 	inst := obj(instances[0])
 	for key, want := range map[string]any{"name": "inst-1", "version": "e2e", "live": true, "jobs": float64(4)} {
 		if inst[key] != want {
-			t.Errorf("实例的 %s 是 %v，想要 %v", key, inst[key], want)
+			t.Errorf("实例的 %s 为 %v，应为 %v", key, inst[key], want)
 		}
 	}
 
-	// 手动执行：参数、返回值、日志都走一遍。
+	// 手动执行：验证参数、返回值和日志。
 	runID := trigger(t, a, jobs, "hello", "中心")
 	run := waitRun(t, a, runID, 10*time.Second)
 	if run["status"] != "success" || run["result"] != "你好，中心" || run["trigger"] != "manual" || num(run, "attempt") != 0 {
-		t.Fatalf("hello 的执行记录不对: status=%v result=%v trigger=%v attempt=%v", run["status"], run["result"], run["trigger"], run["attempt"])
+		t.Fatalf("hello 的执行记录错误: status=%v result=%v trigger=%v attempt=%v", run["status"], run["result"], run["trigger"], run["attempt"])
 	}
 	lines := logLines(t, a, runID)
 	if !containsLine(lines, "开始问好") || !containsLine(lines, "中心") {
-		t.Errorf("中心存的日志里没有任务写的那两行: %v", lines)
+		t.Errorf("中心存储的日志中没有任务写入的两行: %v", lines)
 	}
 	if obj(jobs["hello"])["param"] != jobParam {
-		t.Error("只对一次执行生效的参数改掉了任务的参数")
+		t.Error("仅对单次执行生效的参数修改了任务的参数")
 	}
 
-	// 失败：错误原样带回中心。
+	// 失败：错误按原值带回中心。
 	runID = trigger(t, a, jobs, "boom", "")
 	run = waitRun(t, a, runID, 10*time.Second)
 	if run["status"] != "failed" || !strings.Contains(fmt.Sprint(run["error"]), "故意失败") {
-		t.Fatalf("boom 应该失败并带回原因: status=%v error=%v", run["status"], run["error"])
+		t.Fatalf("boom 应失败并带回原因: status=%v error=%v", run["status"], run["error"])
 	}
 	if n := num(run, "logLines"); n < 1 {
-		t.Errorf("失败的那次执行中心存了 %v 行日志，任务写过一行", n)
+		t.Errorf("失败的执行中心存储了 %v 行日志，任务写入了一行", n)
 	}
 
-	// 定时触发：hello 每 5 秒一次，走的是任务自己的参数。
+	// 定时触发：hello 每 5 秒一次，使用任务自身的参数。
 	waitFor(t, "定时触发 hello", 15*time.Second, func() bool {
 		for _, r := range runs(t, a, "hello") {
 			if obj(r)["trigger"] == "cron" && obj(r)["status"] == "success" {
 				if obj(r)["result"] != "你好，"+jobParam {
-					t.Errorf("定时执行用的参数不对: result=%v，任务的参数是 %q", obj(r)["result"], jobParam)
+					t.Errorf("定时执行使用的参数错误: result=%v，任务的参数为 %q", obj(r)["result"], jobParam)
 				}
 				return true
 			}
@@ -202,39 +202,39 @@ func TestSDKAgainstCenter(t *testing.T) {
 		return false
 	})
 
-	// 人工终止：中心改状态，通知执行器，任务的 ctx 被取消。
+	// 手动终止：中心修改状态并通知执行器，任务的 ctx 被取消。
 	runID = trigger(t, a, jobs, "hang", "")
 	waitSignal(t, "hang 开始执行", hangStarted, 10*time.Second)
 	run = obj(a.call(t, http.MethodGet, "/api/v1/runs/"+runID, nil))
 	if run["status"] != "running" {
-		t.Fatalf("hang 应该正在执行，现在是 %v", run["status"])
+		t.Fatalf("hang 应处于运行中，实际为 %v", run["status"])
 	}
 	killed := obj(a.call(t, http.MethodPost, "/api/v1/runs/"+runID+"/kill", map[string]string{"reason": "不需要了"}))
 	if killed["status"] != "killed" || !strings.Contains(fmt.Sprint(killed["error"]), "不需要了") {
-		t.Fatalf("终止之后的状态不对: status=%v error=%v", killed["status"], killed["error"])
+		t.Fatalf("终止后的状态错误: status=%v error=%v", killed["status"], killed["error"])
 	}
 	if err := waitSignal(t, "hang 的 ctx 被取消", hangStopped, 5*time.Second); !errors.Is(err, context.Canceled) {
-		t.Errorf("hang 的 ctx 错误是 %v，想要 context.Canceled", err)
+		t.Errorf("hang 的 ctx 错误为 %v，应为 context.Canceled", err)
 	}
 
-	// 超时：任务 2 秒没结束。SDK 到点自己取消、报失败（协议「给 SDK 的说明」第 5 条）；
-	// 中心要留 30 秒宽限才动手，所以这里应该是 failed。万一中心先记了，就是 killed。
+	// 超时：任务 2 秒内未结束。SDK 到期后自行取消并上报失败（协议「给 SDK 的说明」第 5 条）；
+	// 中心保留 30 秒宽限期后才处理，因此此处应为 failed；若中心先记录则为 killed。
 	runID = trigger(t, a, jobs, "slow", "")
 	run = waitRun(t, a, runID, 15*time.Second)
 	if (run["status"] != "failed" && run["status"] != "killed") || !strings.Contains(fmt.Sprint(run["error"]), "超时") {
-		t.Fatalf("slow 应该按超时结束: status=%v error=%v", run["status"], run["error"])
+		t.Fatalf("slow 应按超时结束: status=%v error=%v", run["status"], run["error"])
 	}
 	if err := waitSignal(t, "slow 的 ctx 被取消", slowStopped, 5*time.Second); !errors.Is(err, context.Canceled) {
-		t.Errorf("slow 的 ctx 错误是 %v，想要 context.Canceled", err)
+		t.Errorf("slow 的 ctx 错误为 %v，应为 context.Canceled", err)
 	}
 
-	// 再终止一次已经结束的执行：原样返回，不报错。
+	// 再次终止已结束的执行：按原值返回，不报错。
 	if again := obj(a.call(t, http.MethodPost, "/api/v1/runs/"+runID+"/kill", nil)); again["status"] != run["status"] {
-		t.Errorf("终止已经结束的执行返回了 %v", again)
+		t.Errorf("终止已结束的执行返回了 %v", again)
 	}
 }
 
-// cron.go 里的常量和方法生成的时间表，中心都要认：每个都在中心上真的建一个任务，看算不算得出下一次触发时间。
+// cron.go 中的常量和函数生成的定时表达式须全部被中心识别：每项均在中心实际创建一个任务，检查能否计算出下一次触发时间。
 func TestCronHelpersAgainstCenter(t *testing.T) {
 	center := startCenter(t)
 	a := &api{base: center.base, client: &http.Client{Timeout: 10 * time.Second}}
@@ -256,15 +256,15 @@ func TestCronHelpersAgainstCenter(t *testing.T) {
 	for _, s := range specs {
 		job := obj(a.call(t, http.MethodPost, "/api/v1/jobs", map[string]any{"app": "cron-check", "name": s.name, "cron": s.cron}))
 		if job["cron"] != s.cron {
-			t.Errorf("%s：中心记下的时间表是 %v，想要 %q", s.name, job["cron"], s.cron)
+			t.Errorf("%s：中心记录的定时表达式为 %v，应为 %q", s.name, job["cron"], s.cron)
 		}
 		if next, _ := job["nextTrigger"].(string); !strings.HasPrefix(next, "20") {
-			t.Errorf("%s（%s）：中心没有算出下一次触发时间: %v", s.name, s.cron, job["nextTrigger"])
+			t.Errorf("%s（%s）：中心未计算出下一次触发时间: %v", s.name, s.cron, job["nextTrigger"])
 		}
 	}
 }
 
-// center 是跑起来的调度中心。
+// center 是运行中的调度中心实例。
 type center struct {
 	base string
 	cmd  *exec.Cmd
@@ -272,7 +272,7 @@ type center struct {
 	out  bytes.Buffer
 }
 
-// startCenter 把仓库根目录的调度中心编译出来，用一个临时数据目录起一个，等它能访问了再返回。
+// startCenter 编译仓库根目录的调度中心，使用临时数据目录启动，待其可访问后返回。
 func startCenter(t *testing.T) *center {
 	t.Helper()
 	tmp := t.TempDir()
@@ -293,13 +293,13 @@ func startCenter(t *testing.T) *center {
 	}
 
 	addr := freeAddr(t)
-	// 给中心写一份临时的配置文件：自动建档、时区这些是跟着应用走的，在下面执行器的配置里给
+	// 为中心写入临时配置文件：自动注册、时区等设置随应用生效，在下方执行器的配置中提供
 	configFile := filepath.Join(tmp, "config.yaml")
 	conf := fmt.Sprintf(
 		"address: %q\ndatabase: %q\nadmin_user: %q\nadmin_password: %q\nexecutor_token: %q\n",
 		addr, "sqlite://"+filepath.ToSlash(filepath.Join(tmp, "data", "job-center.db")), adminUser, adminPassword, executorToken)
 	if err := os.WriteFile(configFile, []byte(conf), 0o600); err != nil {
-		t.Fatalf("写调度中心的配置文件: %v", err)
+		t.Fatalf("写入调度中心配置文件失败: %v", err)
 	}
 	c := &center{base: "http://" + addr, cmd: exec.Command(bin, "-c", configFile)}
 	c.cmd.Stdout = &centerWriter{c: c}
@@ -313,7 +313,7 @@ func startCenter(t *testing.T) *center {
 		if t.Failed() {
 			log := c.output()
 			if len(log) > 8000 {
-				log = "…（前面省略）…\n" + log[len(log)-8000:]
+				log = "…（前文省略）…\n" + log[len(log)-8000:]
 			}
 			t.Logf("调度中心的输出:\n%s", log)
 		}
@@ -331,7 +331,7 @@ func startCenter(t *testing.T) *center {
 			}
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("调度中心 30 秒内没有就绪:\n%s", c.output())
+			t.Fatalf("调度中心 30 秒内未就绪:\n%s", c.output())
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
@@ -352,7 +352,7 @@ func (c *center) output() string {
 	return c.out.String()
 }
 
-// freeAddr 找一个现在没人用的本机端口。关掉监听到中心真正用上它之间有个极短的空档，本机测试够用。
+// freeAddr 获取一个当前未被占用的本机端口。关闭监听到中心实际使用之间存在极短的间隔，本机测试可以接受。
 func freeAddr(t *testing.T) string {
 	t.Helper()
 	l, err := net.Listen("tcp", "127.0.0.1:0")
@@ -366,14 +366,14 @@ func freeAddr(t *testing.T) string {
 	return addr
 }
 
-// api 调中心的管理接口。token 空着就是不带令牌。
+// api 调用中心的管理接口。token 为空时不携带令牌。
 type api struct {
 	base   string
 	token  string
 	client *http.Client
 }
 
-// call 发一个请求，返回应答里的 data（已经解成 map / 列表 / 数字 / 字符串）；HTTP 状态或业务码不对就直接判失败。
+// call 发送一个请求，返回应答中的 data（已解析为 map / 列表 / 数字 / 字符串）；HTTP 状态或业务码不正确时直接判定失败。
 func (a *api) call(t *testing.T, method, path string, body any) any {
 	t.Helper()
 	var r io.Reader
@@ -399,7 +399,7 @@ func (a *api) call(t *testing.T, method, path string, body any) any {
 	defer resp.Body.Close()
 	raw, err := io.ReadAll(resp.Body)
 	if err != nil {
-		t.Fatalf("%s %s: 读应答: %v", method, path, err)
+		t.Fatalf("%s %s: 读取应答失败: %v", method, path, err)
 	}
 	var env struct {
 		Code int             `json:"code"`
@@ -415,13 +415,13 @@ func (a *api) call(t *testing.T, method, path string, body any) any {
 	var data any
 	if len(env.Data) > 0 {
 		if err := json.Unmarshal(env.Data, &data); err != nil {
-			t.Fatalf("%s %s: data 解不开: %v", method, path, err)
+			t.Fatalf("%s %s: data 解析失败: %v", method, path, err)
 		}
 	}
 	return data
 }
 
-// jobMap 是这个应用的任务，按任务名索引。
+// jobMap 返回该应用的任务，按任务名索引。
 func jobMap(t *testing.T, a *api) map[string]any {
 	t.Helper()
 	m := map[string]any{}
@@ -433,7 +433,7 @@ func jobMap(t *testing.T, a *api) map[string]any {
 	return m
 }
 
-// trigger 在页面上点一次「立即执行」。param 是只对这一次生效的参数，空串是不带。
+// trigger 相当于在控制台手动执行一次。param 为仅对本次执行生效的参数，空串表示不携带。
 func trigger(t *testing.T, a *api, jobs map[string]any, name, param string) string {
 	t.Helper()
 	var body any
@@ -442,18 +442,18 @@ func trigger(t *testing.T, a *api, jobs map[string]any, name, param string) stri
 	}
 	run := obj(a.call(t, http.MethodPost, "/api/v1/jobs/"+fmt.Sprint(obj(jobs[name])["id"])+"/run", body))
 	if run["status"] != "running" && run["status"] != "queued" {
-		t.Fatalf("执行 %s 登记下来的状态是 %v", name, run["status"])
+		t.Fatalf("执行 %s 创建后的状态为 %v", name, run["status"])
 	}
 	return fmt.Sprint(run["id"])
 }
 
-// runs 是某个任务的执行记录。
+// runs 返回某个任务的执行记录。
 func runs(t *testing.T, a *api, jobName string) []any {
 	t.Helper()
 	return list(obj(a.call(t, http.MethodGet, "/api/v1/runs?app="+appName+"&jobName="+jobName+"&pageSize=200", nil))["items"])
 }
 
-// waitRun 等一次执行结束，返回最终的记录。
+// waitRun 等待一次执行结束，返回最终记录。
 func waitRun(t *testing.T, a *api, runID string, limit time.Duration) map[string]any {
 	t.Helper()
 	path := "/api/v1/runs/" + runID
@@ -469,7 +469,7 @@ func waitRun(t *testing.T, a *api, runID string, limit time.Duration) map[string
 	return run
 }
 
-// logLines 是中心存下来的某次执行的日志行。
+// logLines 返回中心存储的某次执行的日志行。
 func logLines(t *testing.T, a *api, runID string) []string {
 	t.Helper()
 	var lines []string
@@ -488,7 +488,7 @@ func containsLine(lines []string, want string) bool {
 	return false
 }
 
-// keys 是 map 里所有的键，排好序，只为打日志。
+// keys 返回 map 的全部键，已排序，仅用于日志输出。
 func keys(m map[string]any) []string {
 	s := make([]string, 0, len(m))
 	for k := range m {
@@ -503,20 +503,20 @@ func waitFor(t *testing.T, what string, limit time.Duration, cond func() bool) {
 	deadline := time.Now().Add(limit)
 	for !cond() {
 		if time.Now().After(deadline) {
-			t.Fatalf("等了 %s：%s", limit, what)
+			t.Fatalf("等待 %s 超时：%s", limit, what)
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
 }
 
-// waitSignal 等任务方法里发出来的信号，拿不到就判失败；拿到的话把信号里的错误原样交回去。
+// waitSignal 等待任务方法中发出的信号，超时则判定失败；收到后按原值返回信号中的错误。
 func waitSignal(t *testing.T, what string, ch <-chan error, limit time.Duration) error {
 	t.Helper()
 	select {
 	case err := <-ch:
 		return err
 	case <-time.After(limit):
-		t.Fatalf("等了 %s：%s", limit, what)
+		t.Fatalf("等待 %s 超时：%s", limit, what)
 		return nil
 	}
 }
@@ -532,7 +532,7 @@ func (w testWriter) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-// obj、list、num 把 JSON 解出来的值换成好用的样子；对不上类型时返回空值。
+// obj、list、num 将 JSON 解析出的值转换为便于使用的类型；类型不匹配时返回空值。
 func obj(v any) map[string]any {
 	m, _ := v.(map[string]any)
 	return m

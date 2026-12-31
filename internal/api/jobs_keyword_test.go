@@ -8,7 +8,7 @@ import (
 	"testing"
 )
 
-// 按关键词找任务：任务名或标题里包含这几个字的，% 和 _ 按字面匹配，不当通配符。
+// 按关键词搜索任务：匹配名称或标题包含关键词的任务，% 和 _ 按字面匹配，不作为通配符。
 func TestListJobsKeyword(t *testing.T) {
 	_, r := newTestAPI(t)
 	token := login(t, r)
@@ -17,7 +17,7 @@ func TestListJobsKeyword(t *testing.T) {
 	} {
 		createJob(t, r, token, "orders", j[0], map[string]any{"title": j[1]})
 	}
-	createJob(t, r, token, "billing", "report.v1", nil) // 别的应用里的同名任务不该被搜到
+	createJob(t, r, token, "billing", "report.v1", nil) // 其他应用中的同名任务不应被搜索到
 
 	for kw, want := range map[string][]string{
 		"report":    {"report.v1", "reportXv1"},
@@ -36,7 +36,7 @@ func TestListJobsKeyword(t *testing.T) {
 		}
 		items, ok := data(t, body)["items"].([]any)
 		if !ok {
-			t.Fatalf("keyword=%q: 响应里没有 items: %v", kw, body)
+			t.Fatalf("keyword=%q: 响应中没有 items: %v", kw, body)
 		}
 		var got []string
 		for _, it := range items {
@@ -45,7 +45,7 @@ func TestListJobsKeyword(t *testing.T) {
 		sort.Strings(got)
 		sort.Strings(want)
 		if strings.Join(got, ",") != strings.Join(want, ",") {
-			t.Errorf("keyword=%q: 搜到 %v，应是 %v", kw, got, want)
+			t.Errorf("keyword=%q: 搜索结果 %v，应为 %v", kw, got, want)
 		}
 	}
 }

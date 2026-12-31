@@ -1,6 +1,6 @@
-# 推一个 v 开头的 tag（如 v0.1.0）：
-#   1. 构建多平台镜像，推到 ghcr.io/<所有者>/job-center
-#   2. 构建各平台的可执行文件，连同校验和挂到一个 GitHub Release 上
+# 推送以 v 开头的 tag（如 v0.1.0）后：
+#   1. 构建多平台镜像并推送到 ghcr.io/<所有者>/job-center
+#   2. 构建各平台的可执行文件，连同校验和附加到一个 GitHub Release 上
 name: Release
 
 on:
@@ -55,7 +55,7 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
-      # 页面要编进可执行文件里，先构建页面
+      # 控制台须编译进可执行文件，先构建控制台
       - uses: actions/setup-node@v7
         with:
           node-version: 22

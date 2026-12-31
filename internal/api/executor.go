@@ -10,12 +10,13 @@ import (
 )
 
 type heartbeatResponse struct {
-	HeartbeatSec int        `json:"heartbeatSec"` // 建议多久报一次心跳；超过三倍没报，中心就当这个实例下线了
+	// 建议的心跳间隔（秒）；超过三倍间隔未上报时，中心将实例判定为离线
+	HeartbeatSec int        `json:"heartbeatSec"`
 	ServerTime   model.Time `json:"serverTime"`
 }
 
-// POST /api/v1/executor/heartbeat：执行器报心跳，带上它承载的任务清单。
-// 应用在线的执行器上报的任务清单变了（代码里加了任务、删了任务、改了设置），中心在这里跟上。
+// POST /api/v1/executor/heartbeat：执行器上报心跳，并附带其承载的任务清单。
+// 应用在线执行器上报的任务清单发生变化时（代码中新增、删除任务或修改设置），中心在此同步。
 func (a *API) executorHeartbeat(c *gin.Context) {
 	var req jobs.HeartbeatRequest
 	if !respond.Bind(c, &req) {
@@ -29,11 +30,11 @@ func (a *API) executorHeartbeat(c *gin.Context) {
 }
 
 type reportResponse struct {
-	Applied bool   `json:"applied"` // 中心有没有采纳这次上报：已经结束的执行不采纳
+	Applied bool   `json:"applied"` // 中心是否采纳本次上报：已结束的执行不采纳
 	Status  string `json:"status"`
 }
 
-// POST /api/v1/executor/runs/:runId/report：执行器报一次执行的结果（成功或失败），可以带上最后一批日志。
+// POST /api/v1/executor/runs/:runId/report：执行器上报一次执行的结果（成功或失败），可附带最后一批日志。
 func (a *API) executorReport(c *gin.Context) {
 	var req runs.ReportRequest
 	if !respond.Bind(c, &req) {
@@ -52,11 +53,11 @@ type executorLogsRequest struct {
 }
 
 type executorLogsResponse struct {
-	Accepted int  `json:"accepted"` // 保存了多少行
-	Dropped  bool `json:"dropped"`  // 有行因为超过保存上限没有保存
+	Accepted int  `json:"accepted"` // 保存的行数
+	Dropped  bool `json:"dropped"`  // 有行因超过保存上限而未保存
 }
 
-// POST /api/v1/executor/runs/:runId/logs：执行器分批推上来一次执行的日志。
+// POST /api/v1/executor/runs/:runId/logs：执行器分批上报一次执行的日志。
 func (a *API) executorLogs(c *gin.Context) {
 	var req executorLogsRequest
 	if !respond.Bind(c, &req) {

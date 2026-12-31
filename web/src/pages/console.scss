@@ -233,6 +233,14 @@ $mono: ui-monospace, "SF Mono", "Cascadia Code", Consolas, "Liberation Mono", mo
   color: var(--tl-text-2);
 }
 
+// 一组「名字 + 输入框」：筛选栏换行时不拆开
+.toolbar .filter {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+}
+
 .toolbar-count {
   font-size: 12.5px;
   color: var(--tl-text-3);
@@ -491,9 +499,14 @@ $mono: ui-monospace, "SF Mono", "Cascadia Code", Consolas, "Liberation Mono", mo
     color: var(--tl-warn);
     border-color: var(--tl-warn-line);
   }
+
+  &.is-dep {
+    color: var(--tl-lost);
+    border-color: var(--tl-lost-line);
+  }
 }
 
-// 一小块短标签：表格里的「改过 2 项」「代码里没有」这类
+// 短标签：表格中的「已修改 2 项」「代码中已删除」等
 .chip {
   display: inline-flex;
   align-items: center;
@@ -1184,6 +1197,12 @@ $mono: ui-monospace, "SF Mono", "Cascadia Code", Consolas, "Liberation Mono", mo
   align-items: center;
   gap: 8px;
   white-space: nowrap;
+
+  // 并排的那段长文字：窄的时候省略，不把旁边的东西挤出去
+  > .ellipsis {
+    flex: 0 1 auto;
+    min-width: 0;
+  }
 }
 
 .cell-note {

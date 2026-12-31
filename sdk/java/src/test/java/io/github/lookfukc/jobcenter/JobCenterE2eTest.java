@@ -34,17 +34,17 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 
 /**
- * 端到端：真的 Spring Boot 程序 + 真的调度中心（仓库根目录编译出来的那个二进制）。
- * 默认不跑，{@code mvn -Pe2e verify} 或 {@code make java-e2e} 才跑。
+ * 端到端测试：真实的 Spring Boot 程序 + 真实的调度中心（仓库根目录编译出的二进制）。
+ * 默认不运行，{@code mvn -Pe2e verify} 或 {@code make java-e2e} 时才运行。
  *
- * <p>调度中心二进制的位置按顺序找：系统属性 jobcenter.bin、环境变量 JOB_CENTER_BIN、仓库的 bin/job-center[.exe]。
+ * <p>调度中心二进制的位置按顺序查找：系统属性 jobcenter.bin、环境变量 JOB_CENTER_BIN、仓库的 bin/job-center[.exe]。
  *
- * <p>两个用例各管各的程序，谁先跑都行（Boot 2.1 带的 JUnit 5.3 没有指定执行顺序的写法，所以不依赖顺序）。
+ * <p>两个用例各自管理自己的程序，执行顺序无关（Boot 2.1 附带的 JUnit 5.3 不支持指定执行顺序，因此不依赖顺序）。
  */
 @Tag("e2e")
 class JobCenterE2eTest {
     private static final String APP = "e2e-app";
-    /** 「关程序」那个用例自己起的应用，用的是另一个应用名。 */
+    /** 「关闭程序」用例单独启动的应用，使用另一个应用名。 */
     private static final String CLOSING_APP = "e2e-app-shutdown";
     private static final String ADMIN = "admin";
     private static final String PASSWORD = "e2e-password-0001";
@@ -63,12 +63,14 @@ class JobCenterE2eTest {
         Map<String, Object> login = obj(call("POST", "/api/v1/auth/login",
                 mapOf("userName", ADMIN, "password", PASSWORD)));
         adminToken = String.valueOf(login.get("access_token"));
-        assertTrue(adminToken != null && !"null".equals(adminToken), "登录没返回 access_token：" + login);
+        assertTrue(adminToken != null && !"null".equals(adminToken), "登录未返回 access_token：" + login);
         app = startApp(APP, "e2e-inst");
     }
 
-    /** 起一个真的 Spring Boot 程序（不带 web，任务在一个被 @Import 进来的 bean 上）。
-     *  中心也在本机：执行器只听回环地址，报给中心的也是回环地址（先用随机端口探出实际端口）。 */
+    /**
+     * 启动一个真实的 Spring Boot 程序（不带 web，任务位于一个通过 @Import 引入的 bean 上）。
+     * 中心同样在本机：执行器只监听回环地址，上报给中心的也是回环地址（先用随机端口获取实际端口）。
+     */
     private static ConfigurableApplicationContext startApp(String appName, String instanceName) throws IOException {
         int port = freePort();
         return new SpringApplicationBuilder(E2eApp.class)
@@ -81,7 +83,7 @@ class JobCenterE2eTest {
                         "job-center.instance-name=" + instanceName,
                         "job-center.version=e2e",
                         "job-center.shutdown-timeout=5s",
-                        // 这个应用在中心那边的设置：随心跳报上去
+                        // 应用在中心的设置：随心跳上报
                         "job-center.auto-create=true",
                         "job-center.timezone=Asia/Shanghai",
                         "job-center.retention-days=7",
@@ -111,9 +113,9 @@ class JobCenterE2eTest {
 
     @Test
     void starterAgainstTheRealCenter() throws Exception {
-        // 执行器报第一次心跳时任务清单跟着上去；这个应用开了自动建档，中心就给它们建了档。
+        // 执行器上报首次心跳时携带任务清单；该应用启用了自动注册，中心据此自动注册这些任务。
         Map<String, Map<String, Object>> jobs = awaitJobs(APP, 4);
-        assertEquals("*/5 * * * * *", jobs.get("hello").get("cron"), "中心记下的定时表达式");
+        assertEquals("*/5 * * * * *", jobs.get("hello").get("cron"), "中心记录的定时表达式");
         assertEquals("问好", jobs.get("hello").get("title"));
         assertEquals("世界", jobs.get("hello").get("param"));
 
@@ -124,9 +126,9 @@ class JobCenterE2eTest {
         assertEquals("e2e-inst", inst.get("name"));
         assertEquals("e2e", inst.get("version"));
         assertEquals(Boolean.TRUE, inst.get("live"));
-        assertEquals(4L, num(inst, "jobs"), "实例报的任务数：" + inst);
+        assertEquals(4L, num(inst, "jobs"), "实例上报的任务数：" + inst);
 
-        // 心跳带上去的应用设置，中心记在了这个应用名下。
+        // 心跳携带的应用设置，中心记录在该应用名下。
         Map<String, Object> app = null;
         for (Object item : list(call("GET", "/api/v1/apps", null))) {
             Map<String, Object> row = Json.asObject(item);
@@ -134,31 +136,31 @@ class JobCenterE2eTest {
                 app = row;
             }
         }
-        assertTrue(app != null, "应用一览里没有 " + APP);
+        assertTrue(app != null, "应用列表中没有 " + APP);
         assertEquals(Boolean.TRUE, app.get("autoCreate"), String.valueOf(app));
         assertEquals("Asia/Shanghai", app.get("timezone"), String.valueOf(app));
         assertEquals(7L, num(app, "retentionDays"), String.valueOf(app));
 
-        // 手动执行：参数、返回值、日志都走一遍。
+        // 手动执行：验证参数、返回值、日志。
         String runId = trigger(jobs, "hello", "中心");
         Map<String, Object> run = waitRun(runId, WAIT);
         assertEquals("success", run.get("status"), String.valueOf(run));
         assertEquals("你好，中心", run.get("result"));
         assertEquals("manual", run.get("trigger"));
-        assertEquals(0L, num(run, "attempt"), "第一次执行 attempt 是 0");
+        assertEquals(0L, num(run, "attempt"), "首次执行 attempt 为 0");
         List<String> lines = logLines(runId);
-        assertTrue(containsLine(lines, "开始问好") && containsLine(lines, "中心"), "中心存的日志：" + lines);
-        assertEquals("世界", awaitJobs(APP, 4).get("hello").get("param"), "只对一次执行生效的参数不该改掉任务的参数");
+        assertTrue(containsLine(lines, "开始问好") && containsLine(lines, "中心"), "中心存储的日志：" + lines);
+        assertEquals("世界", awaitJobs(APP, 4).get("hello").get("param"), "仅对单次执行生效的参数不应修改任务的参数");
 
-        // 失败：错误原样带回中心，任务写的日志也带回去。
+        // 失败：错误信息返回中心，任务输出的日志也一并上报。
         runId = trigger(jobs, "boom", "");
         run = waitRun(runId, WAIT);
         assertEquals("failed", run.get("status"), String.valueOf(run));
         assertTrue(String.valueOf(run.get("error")).contains("故意失败"), String.valueOf(run));
-        assertTrue(num(run, "logLines") >= 1, "失败的那次执行中心存了 " + num(run, "logLines") + " 行日志");
-        assertTrue(containsLine(logLines(runId), "马上失败"), "任务写的「马上失败」应该在日志里");
+        assertTrue(num(run, "logLines") >= 1, "失败的执行中心存储了 " + num(run, "logLines") + " 行日志");
+        assertTrue(containsLine(logLines(runId), "马上失败"), "任务输出的「马上失败」应出现在日志中");
 
-        // 定时触发：hello 每 5 秒一次，走的是任务自己的参数。
+        // 定时触发：hello 每 5 秒一次，使用任务自身的参数。
         final long deadline = System.currentTimeMillis() + WAIT;
         Map<String, Object> cronRun = null;
         while (cronRun == null && System.currentTimeMillis() < deadline) {
@@ -173,34 +175,34 @@ class JobCenterE2eTest {
             }
         }
         assertNotNull(cronRun, WAIT + "ms 内没有定时触发成功的 hello");
-        assertEquals("你好，世界", cronRun.get("result"), "定时执行用的参数不对");
+        assertEquals("你好，世界", cronRun.get("result"), "定时执行使用的参数不正确");
 
-        // 人工终止：中心改状态，通知执行器，任务线程被中断。
+        // 手动终止：中心更新状态，通知执行器，任务线程被中断。
         CountDownLatch hangStarted = new CountDownLatch(1);
         CountDownLatch hangStopped = new CountDownLatch(1);
         E2eJobs.hangStarted = hangStarted;
         E2eJobs.hangStopped = hangStopped;
         runId = trigger(jobs, "hang", "");
-        assertTrue(hangStarted.await(WAIT, TimeUnit.MILLISECONDS), "hang 应该开始执行");
+        assertTrue(hangStarted.await(WAIT, TimeUnit.MILLISECONDS), "hang 应已开始执行");
         run = obj(call("GET", "/api/v1/runs/" + runId, null));
-        assertEquals("running", run.get("status"), "hang 应该正在执行：" + run);
+        assertEquals("running", run.get("status"), "hang 应处于执行中：" + run);
         Map<String, Object> killed = obj(call("POST", "/api/v1/runs/" + runId + "/kill", mapOf("reason", "不需要了")));
         assertEquals("killed", killed.get("status"), String.valueOf(killed));
         assertTrue(String.valueOf(killed.get("error")).contains("不需要了"), String.valueOf(killed));
-        assertTrue(hangStopped.await(WAIT, TimeUnit.MILLISECONDS), "终止之后任务线程应该被中断");
+        assertTrue(hangStopped.await(WAIT, TimeUnit.MILLISECONDS), "终止后任务线程应被中断");
 
-        // 超时：slow 限 2 秒。执行器到点自己取消、报失败；中心留 30 秒宽限才动手，所以这里应该是 failed。
+        // 超时：slow 限时 2 秒。执行器到期后自行取消并上报失败；中心保留 30 秒宽限才处理，因此此处应为 failed。
         runId = trigger(jobs, "slow", "");
         run = waitRun(runId, WAIT);
         assertEquals("failed", run.get("status"), String.valueOf(run));
         assertTrue(String.valueOf(run.get("error")).contains("超时"), String.valueOf(run));
 
-        // 再终止一次已经结束的执行：原样返回，不报错。
+        // 再次终止已结束的执行：返回当前状态，不报错。
         Map<String, Object> again = obj(call("POST", "/api/v1/runs/" + runId + "/kill", mapOf()));
         assertEquals(run.get("status"), again.get("status"), String.valueOf(again));
     }
 
-    /** Crons 里的常量和方法生成的时间表，中心都要认：每个都真的在中心上建一个任务，看算不算得出下一次触发时间。 */
+    /** Crons 中的常量和方法生成的定时表达式，中心均应接受：每项都在中心实际创建一个任务，验证能否计算出下一次触发时间。 */
     @Test
     void cronHelpersAreAcceptedByTheCenter() throws Exception {
         Map<String, String> specs = new LinkedHashMap<>();
@@ -216,12 +218,12 @@ class JobCenterE2eTest {
         specs.put("first-day", Crons.monthly(1, 9, 30));
         for (Map.Entry<String, String> e : specs.entrySet()) {
             Map<String, Object> job = obj(call("POST", "/api/v1/jobs", mapOf("app", "cron-check", "name", e.getKey(), "cron", e.getValue())));
-            assertEquals(e.getValue(), job.get("cron"), "中心记下的 " + e.getKey() + " 的时间表");
-            assertTrue(String.valueOf(job.get("nextTrigger")).startsWith("20"), e.getKey() + " 没有算出下一次触发时间：" + job);
+            assertEquals(e.getValue(), job.get("cron"), "中心记录的 " + e.getKey() + " 的定时表达式");
+            assertTrue(String.valueOf(job.get("nextTrigger")).startsWith("20"), e.getKey() + " 未计算出下一次触发时间：" + job);
         }
     }
 
-    /** 关掉 Spring Boot 程序：执行器跟着停，正在跑的任务按取消报给中心。这个用例自己起一个程序（另一个应用名），关的也是它。 */
+    /** 关闭 Spring Boot 程序：执行器随之停止，运行中的任务按取消上报给中心。本用例单独启动一个程序（另一个应用名），关闭的也是该程序。 */
     @Test
     void closingTheAppStopsTheExecutorAndCancelsRunningJobs() throws Exception {
         ConfigurableApplicationContext closing = startApp(CLOSING_APP, "e2e-closing");
@@ -232,19 +234,19 @@ class JobCenterE2eTest {
             E2eJobs.hangStarted = hangStarted;
             E2eJobs.hangStopped = hangStopped;
             String runId = trigger(jobs, "hang", "");
-            assertTrue(hangStarted.await(WAIT, TimeUnit.MILLISECONDS), "hang 应该开始执行");
+            assertTrue(hangStarted.await(WAIT, TimeUnit.MILLISECONDS), "hang 应已开始执行");
 
             long t0 = System.nanoTime();
             closing.close();
             long waitedMs = (System.nanoTime() - t0) / 1_000_000;
-            assertTrue(waitedMs < 15_000, "关闭最多等 shutdown-timeout（5 秒），实际 " + waitedMs + "ms");
-            assertTrue(hangStopped.await(WAIT, TimeUnit.MILLISECONDS), "任务线程应该被中断");
+            assertTrue(waitedMs < 15_000, "关闭最多等待 shutdown-timeout（5 秒），实际 " + waitedMs + "ms");
+            assertTrue(hangStopped.await(WAIT, TimeUnit.MILLISECONDS), "任务线程应被中断");
 
             Map<String, Object> run = waitRun(runId, WAIT);
-            assertEquals("failed", run.get("status"), "被取消的任务按失败报：" + run);
+            assertEquals("failed", run.get("status"), "被取消的任务按失败上报：" + run);
             assertEquals("任务被取消", run.get("error"), String.valueOf(run));
         } finally {
-            // 关过再关一次没事；中间断言失败时也不把它留着
+            // 重复关闭无副作用；中途断言失败时也不遗留进程
             closing.close();
         }
     }
@@ -258,7 +260,7 @@ class JobCenterE2eTest {
     static class E2eApp {
     }
 
-    /** 任务都写在这个 bean 上。 */
+    /** 任务均定义在该 bean 上。 */
     public static class E2eJobs {
         static volatile CountDownLatch hangStarted = new CountDownLatch(1);
         static volatile CountDownLatch hangStopped = new CountDownLatch(1);
@@ -275,30 +277,30 @@ class JobCenterE2eTest {
             throw new IllegalStateException("故意失败");
         }
 
-        /** 一直挂着，直到被终止：被中断时记一笔。 */
+        /** 一直阻塞直到被终止：被中断时记录标记。 */
         @JobCenterJob(name = "hang", timeoutSec = 120)
         public String hang() throws InterruptedException {
             hangStarted.countDown();
             try {
                 Thread.sleep(120_000);
-                return "不该跑到这";
+                return "不应执行到此";
             } catch (InterruptedException e) {
                 hangStopped.countDown();
                 throw e;
             }
         }
 
-        /** 限 2 秒，但要睡 30 秒：按超时结束。 */
+        /** 限时 2 秒，但休眠 30 秒：按超时结束。 */
         @JobCenterJob(name = "slow", timeoutSec = 2)
         public String slow() throws InterruptedException {
             Thread.sleep(30_000);
-            return "不该跑到这";
+            return "不应执行到此";
         }
     }
 
     // ------------------------------------------------------------------ 调度中心
 
-    /** 编译好的调度中心二进制；找不到就跳过。 */
+    /** 编译好的调度中心二进制；找不到时跳过。 */
     private static Path centerBinary() {
         String fromProperty = System.getProperty("jobcenter.bin");
         String fromEnv = System.getenv("JOB_CENTER_BIN");
@@ -307,7 +309,7 @@ class JobCenterE2eTest {
             return Paths.get(configured);
         }
         String exe = System.getProperty("os.name", "").toLowerCase().contains("win") ? ".exe" : "";
-        // 测试的工作目录是 sdk/java，仓库根在上面两层
+        // 测试的工作目录是 sdk/java，仓库根目录在上两层
         return Paths.get("..", "..", "bin", "job-center" + exe).toAbsolutePath().normalize();
     }
 
@@ -318,7 +320,7 @@ class JobCenterE2eTest {
         dataDir.deleteOnExit();
         String addr = "127.0.0.1:" + freePort();
         centerBase = "http://" + addr;
-        // 给中心写一份临时的配置文件：自动建档、时区这些是跟着应用走的，在上面执行器的配置里给
+        // 为中心写入临时配置文件：自动注册、时区等设置跟随应用，在上方执行器配置中给出
         Path configFile = dataDir.toPath().resolve("config.yaml");
         Files.write(configFile, String.join("\n",
                 "address: \"" + addr + "\"",
@@ -343,7 +345,7 @@ class JobCenterE2eTest {
                     }
                 }
             } catch (IOException ignored) {
-                // 进程退了
+                // 进程已退出
             }
         }, "center-output");
         drain.setDaemon(true);
@@ -357,10 +359,10 @@ class JobCenterE2eTest {
                     return;
                 }
             } catch (IOException notUpYet) {
-                // 还没起来
+                // 尚未启动
             }
             if (System.currentTimeMillis() > deadline) {
-                fail("调度中心 " + WAIT + "ms 内没有就绪，输出：\n" + tailOfCenterOutput());
+                fail("调度中心 " + WAIT + "ms 内未就绪，输出：\n" + tailOfCenterOutput());
             }
             Thread.sleep(100);
         }
@@ -381,9 +383,9 @@ class JobCenterE2eTest {
 
     // ------------------------------------------------------------------ 管理接口
 
-    /** 发一个请求，返回应答里的 data（已经解成 map / 列表 / 数字 / 字符串）；HTTP 状态或业务码不对就直接判失败。 */
+    /** 发送一个请求，返回应答中的 data（已解析为 map / 列表 / 数字 / 字符串）；HTTP 状态或业务码不符时直接判定失败。 */
     private static Object call(String method, String path, Map<String, Object> body) throws IOException {
-        // POST 一律带正文：不带正文的 POST，HttpURLConnection 会偷偷改成 GET
+        // POST 一律携带正文：不带正文的 POST，HttpURLConnection 会自动改为 GET
         String json = body == null ? null : Json.write(body);
         String[] r = Http.call(method, centerBase + path, json, "Authorization", "Bearer " + adminToken);
         Map<String, Object> env = Json.asObject(Json.parse(r[1]));
@@ -392,7 +394,7 @@ class JobCenterE2eTest {
         return env.get("data");
     }
 
-    /** 某个应用的任务，按任务名索引；等到有 n 个为止。 */
+    /** 某应用的任务，按任务名索引；等待数量达到 n 个为止。 */
     private static Map<String, Map<String, Object>> awaitJobs(String appName, int n) throws Exception {
         long deadline = System.currentTimeMillis() + WAIT;
         Map<String, Map<String, Object>> jobs = jobMap(appName);
@@ -400,7 +402,7 @@ class JobCenterE2eTest {
             Thread.sleep(200);
             jobs = jobMap(appName);
         }
-        assertEquals(n, jobs.size(), appName + " 在中心建档的任务：" + jobs.keySet());
+        assertEquals(n, jobs.size(), appName + " 在中心注册的任务：" + jobs.keySet());
         return jobs;
     }
 
@@ -415,16 +417,16 @@ class JobCenterE2eTest {
         return m;
     }
 
-    /** 在页面上点一次「立即执行」，返回执行 id。 */
+    /** 相当于在控制台手动执行一次任务，返回执行 id。 */
     private static String trigger(Map<String, Map<String, Object>> jobs, String name, String param) throws IOException {
         Map<String, Object> body = param.isEmpty() ? mapOf() : mapOf("param", param);
         Map<String, Object> run = obj(call("POST", "/api/v1/jobs/" + jobs.get(name).get("id") + "/run", body));
         assertEquals(true, "running".equals(run.get("status")) || "queued".equals(run.get("status")),
-                "执行 " + name + " 登记下来的状态是 " + run.get("status"));
+                "执行 " + name + " 创建后的状态为 " + run.get("status"));
         return String.valueOf(run.get("id"));
     }
 
-    /** 等一次执行结束，返回最终的记录。 */
+    /** 等待一次执行结束，返回最终记录。 */
     private static Map<String, Object> waitRun(String runId, long limit) throws Exception {
         long deadline = System.currentTimeMillis() + limit;
         Map<String, Object> run = obj(call("GET", "/api/v1/runs/" + runId, null));
@@ -434,11 +436,11 @@ class JobCenterE2eTest {
             run = obj(call("GET", "/api/v1/runs/" + runId, null));
         }
         assertTrue(!"running".equals(run.get("status")) && !"queued".equals(run.get("status")),
-                "等了 " + limit + "ms，执行 " + runId + " 还是 " + run.get("status"));
+                "等待 " + limit + "ms 后，执行 " + runId + " 仍为 " + run.get("status"));
         return run;
     }
 
-    /** 中心存下来的某次执行的日志行。 */
+    /** 中心存储的某次执行的日志行。 */
     private static List<String> logLines(String runId) throws IOException {
         List<String> lines = new ArrayList<>();
         Map<String, Object> data = obj(call("GET", "/api/v1/runs/" + runId + "/logs?limit=5000", null));
@@ -468,12 +470,12 @@ class JobCenterE2eTest {
     }
 
     private static Map<String, Object> obj(Object v) {
-        assertNotNull(v, "应答里没有 data");
+        assertNotNull(v, "应答中没有 data");
         return Json.asObject(v);
     }
 
     private static List<Object> list(Object v) {
-        assertNotNull(v, "应答里没有 data");
+        assertNotNull(v, "应答中没有 data");
         Object items = v instanceof Map ? ((Map<?, ?>) v).get("items") : v;
         return items == null ? new ArrayList<>() : Json.asArray(items);
     }

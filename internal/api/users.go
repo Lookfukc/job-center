@@ -11,9 +11,14 @@ import (
 	"github.com/Lookfukc/job-center/internal/respond"
 )
 
-// GET /api/v1/users：全部账号。只有管理员能调。
+// GET /api/v1/users?page=&pageSize=&keyword=：分页列出用户，按用户名升序；keyword 在用户名中模糊匹配，
+// 不区分大小写。响应为 listResponse，items 中每一项与单个用户接口相同。仅管理员可调用。
 func (a *API) listUsers(c *gin.Context) {
-	users, err := a.auth.List(c.Request.Context())
+	page, size, ok := paging(c)
+	if !ok {
+		return
+	}
+	users, total, err := a.auth.List(c.Request.Context(), c.Query("keyword"), page, size)
 	if err != nil {
 		respond.Fail(c, a.log, err)
 		return
@@ -22,26 +27,61 @@ func (a *API) listUsers(c *gin.Context) {
 	for i := range users {
 		items = append(items, viewAdmin(&users[i]))
 	}
+	respond.OK(c, listResponse{Items: items, Total: total, Page: page, PageSize: size})
+}
+
+// userOption 是下拉框使用的用户最小信息。
+type userOption struct {
+	UserName string `json:"userName"`
+	Enabled  bool   `json:"enabled"`
+}
+
+// GET /api/v1/users/options：全部用户的最小清单（用户名、启用状态），按用户名升序，供下拉框使用。仅管理员可调用。
+func (a *API) userOptions(c *gin.Context) {
+	users, err := a.auth.Options(c.Request.Context())
+	if err != nil {
+		respond.Fail(c, a.log, err)
+		return
+	}
+	items := make([]userOption, 0, len(users))
+	for i := range users {
+		items = append(items, userOption{UserName: users[i].Username, Enabled: users[i].Enabled})
+	}
 	respond.OK(c, items)
 }
 
-// POST /api/v1/users：新建一个账号。部署后第一次启动建的那个账号是管理员，这里新建的默认是普通用户。
+// GET /api/v1/users/:id：按编号获取用户，结构与列表中的每一项相同。仅管理员可调用。
+func (a *API) getUser(c *gin.Context) {
+	id, ok := userIDParam(c)
+	if !ok {
+		return
+	}
+	user, err := a.auth.Find(c.Request.Context(), id)
+	if err != nil {
+		respond.Fail(c, a.log, err)
+		return
+	}
+	respond.OK(c, viewAdmin(user))
+}
+
+// POST /api/v1/users：创建用户。部署后首次启动时创建的用户为管理员，此处创建的用户默认为普通用户。
 func (a *API) createUser(c *gin.Context) {
 	var req auth.UserInput
 	if !respond.Bind(c, &req) {
 		return
 	}
+	a.operate(c, Entry{Module: model.ModuleUser, Operation: model.OpCreate, Description: "创建用户 " + req.UserName, Params: userParams(req)})
 	user, err := a.auth.Create(c.Request.Context(), req)
 	if err != nil {
 		respond.Fail(c, a.log, err)
 		return
 	}
-	a.audit(c, "新建了用户", "userName", user.Username, "role", roleOf(user))
 	respond.OK(c, viewAdmin(user))
 }
 
-// PUT /api/v1/users/:id：改一个账号的角色、功能勾选、应用范围、启停。请求体里给了的项被改，没给的不动。
-// 停用一个账号，它所有的登录立刻失效。
+// PUT /api/v1/users/:id：修改用户的角色、菜单权限、应用权限和启用状态。
+// 请求体中提供的项被修改，未提供的项保持不变。
+// 停用用户后，其所有登录立即失效。
 func (a *API) updateUser(c *gin.Context) {
 	id, ok := userIDParam(c)
 	if !ok {
@@ -55,12 +95,13 @@ func (a *API) updateUser(c *gin.Context) {
 		respond.Fail(c, nil, auth.ErrSelfLockout)
 		return
 	}
+	a.operate(c, Entry{Module: model.ModuleUser, Operation: model.OpUpdate, Description: "修改用户", Params: userParams(req)})
 	user, err := a.auth.Update(c.Request.Context(), id, req)
 	if err != nil {
 		respond.Fail(c, a.log, err)
 		return
 	}
-	a.audit(c, "修改了用户", "userName", user.Username, "role", roleOf(user), "enabled", user.Enabled)
+	a.operate(c, Entry{Module: model.ModuleUser, Operation: model.OpUpdate, Description: "修改用户 " + user.Username, Params: userParams(req)})
 	respond.OK(c, viewAdmin(user))
 }
 
@@ -68,7 +109,7 @@ type resetPasswordRequest struct {
 	NewPassword string `json:"newPassword" binding:"required"`
 }
 
-// POST /api/v1/users/:id/password：给一个账号重置密码，它所有的登录立刻失效。
+// POST /api/v1/users/:id/password：重置用户密码，其所有登录立即失效。
 func (a *API) resetPassword(c *gin.Context) {
 	id, ok := userIDParam(c)
 	if !ok {
@@ -83,15 +124,15 @@ func (a *API) resetPassword(c *gin.Context) {
 		respond.Fail(c, a.log, err)
 		return
 	}
+	a.operate(c, Entry{Module: model.ModuleUser, Operation: model.OpPassword, Description: "重置用户 " + user.Username + " 的密码", Params: map[string]any{"userId": id, "userName": user.Username}})
 	if err := a.auth.ResetPassword(c.Request.Context(), id, req.NewPassword); err != nil {
 		respond.Fail(c, a.log, err)
 		return
 	}
-	a.audit(c, "重置了用户的密码", "userName", user.Username)
 	respond.OK(c, nil)
 }
 
-// DELETE /api/v1/users/:id：删掉一个账号和它的全部登录。启用的最后一个管理员删不掉。
+// DELETE /api/v1/users/:id：删除用户及其全部登录。最后一个启用的管理员无法被删除。
 func (a *API) deleteUser(c *gin.Context) {
 	id, ok := userIDParam(c)
 	if !ok {
@@ -106,15 +147,15 @@ func (a *API) deleteUser(c *gin.Context) {
 		respond.Fail(c, a.log, err)
 		return
 	}
+	a.operate(c, Entry{Module: model.ModuleUser, Operation: model.OpDelete, Description: "删除用户 " + user.Username, Params: map[string]any{"userId": id, "userName": user.Username}})
 	if err := a.auth.Delete(c.Request.Context(), id); err != nil {
 		respond.Fail(c, a.log, err)
 		return
 	}
-	a.audit(c, "删除了用户", "userName", user.Username)
 	respond.OK(c, nil)
 }
 
-// userIDParam 读地址里的用户编号；不合法的直接回 400。
+// userIDParam 从路径读取用户编号；不合法时直接返回 400。
 func userIDParam(c *gin.Context) (uint64, bool) {
 	id, err := strconv.ParseUint(c.Param("id"), 10, 64)
 	if err != nil || id == 0 {
@@ -124,10 +165,31 @@ func userIDParam(c *gin.Context) (uint64, bool) {
 	return id, true
 }
 
-// roleOf 是接口里账号的角色：管理员，或者普通用户。
+// roleOf 返回接口中用户的角色：管理员或普通用户。
 func roleOf(a *model.Admin) string {
 	if a.IsAdmin() {
 		return model.RoleAdmin
 	}
 	return model.RoleUser
+}
+
+// userParams 是操作日志记录的用户参数：密码只记录是否提供，不记录明文。
+func userParams(req auth.UserInput) map[string]any {
+	m := map[string]any{"userName": req.UserName}
+	if req.Password != "" {
+		m["password"] = "******"
+	}
+	if req.Role != nil {
+		m["role"] = *req.Role
+	}
+	if req.Permissions != nil {
+		m["permissions"] = req.Permissions
+	}
+	if req.Apps != nil {
+		m["apps"] = req.Apps
+	}
+	if req.Enabled != nil {
+		m["enabled"] = *req.Enabled
+	}
+	return m
 }

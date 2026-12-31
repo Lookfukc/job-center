@@ -9,6 +9,7 @@ import {
   FileExcelOutlined,
   HistoryOutlined,
   ReloadOutlined,
+  SendOutlined,
   StopOutlined,
 } from "@ant-design/icons";
 import dayjs, { type Dayjs } from "dayjs";
@@ -19,12 +20,14 @@ import { errorMessage } from "@/api/request";
 import { barChart, stackCounts, statsRate } from "@/components/runBars";
 import { useFetch } from "@/hooks/useFetch";
 import { fmtCount, fmtDuration } from "@/utils/format";
+import { PAGE_SIZE, PAGE_SIZE_OPTIONS } from "@/utils/paging";
 import type { RunJobStats } from "@/types";
 import { exportReportExcel } from "./exportExcel";
 import { exportNodeImage } from "./exportImage";
+import ScheduleModal from "./ScheduleModal";
 import "../Overview/charts.scss";
 
-// 图表库单独打包，进这个页面时才加载
+// 图表库单独打包，进入该页面时才加载
 const Chart = lazy(() => import("@/components/Chart"));
 
 const MODES = [
@@ -35,24 +38,25 @@ const MODES = [
 const HOUR_LABELS = Array.from({ length: 24 }, (_, h) => String(h).padStart(2, "0"));
 
 const pct = (n: number | null) => (n === null ? "—" : `${n}%`);
-/** 耗时：一次都没跑完过时写「—」 */
+/** 耗时：无已完成的执行时显示「—」 */
 const took = (ms: number) => (ms > 0 ? fmtDuration(ms) : "—");
-/** 一个任务的成功率：成功 ÷ 已经结束的次数，待执行、执行中的不算 */
+/** 单个任务的成功率：成功 ÷ 已结束的次数，待执行、执行中的不计入 */
 const jobRate = (j: RunJobStats) => (j.total > j.running ? Math.round((j.success / (j.total - j.running)) * 100) : null);
 
 function Report() {
   const [params, setParams] = useSearchParams();
   const { message } = AntdApp.useApp();
   const { can } = useCan();
-  // 图表那一块：下载图片时画的是它
+  // 图表区域：下载图片时截取该节点
   const captureRef = useRef<HTMLDivElement>(null);
   const [busy, setBusy] = useState<"image" | "excel" | null>(null);
+  const [scheduleOpen, setScheduleOpen] = useState(false);
 
   const raw = params.get("range") ?? "today";
   const mode = MODES.some((m) => m.value === raw) ? raw : "today";
   const today = dayjs().startOf("day");
 
-  // 统计的时间段：两头都是当地一天的起点，from 含、to 不含
+  // 统计的时间段：首尾均为本地一天的起点，from 包含、to 不包含
   let from = today;
   let to = today.add(1, "day");
   if (mode === "week") {
@@ -69,7 +73,7 @@ function Report() {
   }
   const fromIso = from.toISOString();
   const toIso = to.toISOString();
-  // 下载的文件名里的日期：一天写一个，多天写「起到止」
+  // 下载文件名中的日期：单天显示一个日期，多天显示「起至止」
   const stamp =
     from.isSame(to.subtract(1, "day"), "day") ? from.format("YYYY-MM-DD") : `${from.format("YYYY-MM-DD")}到${to.subtract(1, "day").format("YYYY-MM-DD")}`;
 
@@ -78,11 +82,11 @@ function Report() {
   const by = s?.byStatus ?? {};
   const rate = statsRate(s);
 
-  // 点数字、点任务进去，看的就是同一段时间里的执行记录
+  // 点击数字或任务时查看同一时间段内的执行记录
   const runsLink = (extra = "") => `/runs?from=${encodeURIComponent(fromIso)}&to=${encodeURIComponent(toIso)}${extra}`;
   const jobRuns = (j: RunJobStats) => runsLink(`&jobId=${encodeURIComponent(j.jobId)}`);
 
-  // 一天按小时画，多天按天画；trend 是导出 Excel 用的同一份数
+  // 单天按小时绘制，多天按天绘制；trend 为导出 Excel 使用的同一份数据
   const { chart, period, byDay, trend } = useMemo(() => {
     const start = dayjs(fromIso);
     const end = dayjs(toIso).subtract(1, "day");
@@ -159,7 +163,6 @@ function Report() {
     {
       title: "次数",
       dataIndex: "total",
-      defaultSortOrder: "descend",
       sorter: (a, b) => a.total - b.total,
       render: (v: number) => <span className="num">{fmtCount(v)}</span>,
     },
@@ -200,7 +203,7 @@ function Report() {
       <div className="page-head">
         <div>
           <h1 className="page-title">报表</h1>
-          <p className="page-sub">按触发时刻统计，重试的每次各算一次</p>
+          <p className="page-sub">按触发时刻统计，每次重试各计一次</p>
         </div>
         <div className="page-actions">
           <Segmented options={MODES} value={mode} onChange={(v) => pick(String(v))} />
@@ -213,6 +216,11 @@ function Report() {
               onChange={pickDays}
             />
           )}
+          {can(P.reportSchedule) && (
+            <Button icon={<SendOutlined />} onClick={() => setScheduleOpen(true)}>
+              定时发送
+            </Button>
+          )}
           {can(P.reportExportData) && (
             <Button icon={<FileExcelOutlined />} loading={busy === "excel"} disabled={stats.loading || !s} onClick={exportExcel}>
               导出数据
@@ -222,7 +230,7 @@ function Report() {
         </div>
       </div>
 
-      {stats.error && <Alert className="notice" type="error" showIcon message={errorMessage(stats.error, "统计没取到")} />}
+      {stats.error && <Alert className="notice" type="error" showIcon message={errorMessage(stats.error, "统计数据加载失败")} />}
 
       <>
         <Spin spinning={stats.loading}>
@@ -233,7 +241,7 @@ function Report() {
                 执行次数
               </div>
               <div className="kpi-value">{fmtCount(s?.total)}</div>
-              <div className="kpi-foot">{mode === "today" ? "今天 0 点到现在" : period}</div>
+              <div className="kpi-foot">{mode === "today" ? "今日 00:00 至今" : period}</div>
             </Link>
             <Link to={runsLink("&status=success")} className="kpi is-link">
               <div className="kpi-label">
@@ -244,7 +252,7 @@ function Report() {
                 {fmtCount(by.success)}
                 {rate !== null && <small>成功率 {rate}%</small>}
               </div>
-              <div className="kpi-foot">成功率按已经结束的次数算</div>
+              <div className="kpi-foot">成功率按已结束的次数计算</div>
             </Link>
             <Link to={runsLink("&status=failed")} className="kpi is-link">
               <div className="kpi-label">
@@ -252,7 +260,7 @@ function Report() {
                 失败
               </div>
               <div className="kpi-value">{fmtCount(by.failed)}</div>
-              <div className="kpi-foot">点进去看是哪几次</div>
+              <div className="kpi-foot">点击查看失败记录</div>
             </Link>
             <Link to={runsLink("&status=killed")} className="kpi is-link">
               <div className="kpi-label">
@@ -263,7 +271,7 @@ function Report() {
                 {fmtCount(by.killed)}
                 {(by.lost ?? 0) > 0 && <small>另有 {fmtCount(by.lost)} 次失联</small>}
               </div>
-              <div className="kpi-foot">手动终止的，或者被覆盖的</div>
+              <div className="kpi-foot">手动终止或被覆盖的执行</div>
             </Link>
             <div className="kpi">
               <div className="kpi-label">
@@ -272,7 +280,7 @@ function Report() {
               </div>
               <div className="kpi-value">{took(s?.avgMs ?? 0)}</div>
               <div className="kpi-foot">
-                最长 {took(s?.maxMs ?? 0)} · 跑完 {fmtCount(s?.timed)} 次
+                最长 {took(s?.maxMs ?? 0)} · 完成 {fmtCount(s?.timed)} 次
               </div>
             </div>
           </div>
@@ -282,7 +290,7 @@ function Report() {
           <div className="panel-head">
             <div>
               <h3 className="panel-title">{period}</h3>
-              <span className="panel-sub">{byDay ? "每天一根柱子" : "每小时一根柱子"}，按状态分段</span>
+              <span className="panel-sub">{byDay ? "每天一个柱形" : "每小时一个柱形"}，按状态分段</span>
             </div>
             <div className="panel-extra">
                 {can(P.reportDownloadImage) && (
@@ -303,7 +311,7 @@ function Report() {
                 <p>正在统计</p>
               </div>
             ) : (
-              <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="这段时间里没有执行" />
+              <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="该时间段内无执行" />
             )}
           </div>
         </section>
@@ -312,7 +320,7 @@ function Report() {
           <div className="panel-head">
             <div>
               <h3 className="panel-title">按任务</h3>
-              <span className="panel-sub">点任务名看它在这段时间里的执行记录</span>
+              <span className="panel-sub">点击任务名查看该时间段内的执行记录</span>
             </div>
           </div>
           <Table<RunJobStats>
@@ -322,11 +330,12 @@ function Report() {
             loading={stats.loading}
             dataSource={s?.jobs ?? []}
             columns={columns}
-            pagination={{ defaultPageSize: 10, showSizeChanger: true, pageSizeOptions: [10, 20, 50], showTotal: (n) => `共 ${n} 个任务` }}
-            locale={{ emptyText: "这段时间里没有执行" }}
+            pagination={{ defaultPageSize: PAGE_SIZE, showSizeChanger: true, pageSizeOptions: PAGE_SIZE_OPTIONS, showTotal: (n) => `共 ${n} 个任务` }}
+            locale={{ emptyText: "该时间段内无执行" }}
           />
         </section>
       </>
+      <ScheduleModal open={scheduleOpen} onClose={() => setScheduleOpen(false)} />
     </div>
   );
 }

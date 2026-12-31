@@ -7,11 +7,11 @@ import type { RunView } from "@/types";
 interface Props {
   run: RunView | null;
   onClose: () => void;
-  // 终止成功后调用，外面用来刷新列表
+  // 终止成功后调用，供外部刷新列表
   onDone: () => void;
 }
 
-// 终止一次还在排队或还在跑的执行。原因会记在这条执行上。
+// 终止一次待执行或执行中的执行。原因记录在该次执行中。
 export function KillModal({ run, onClose, onDone }: Props) {
   const [reason, setReason] = useState("");
   const [submitting, setSubmitting] = useState(false);
@@ -30,7 +30,7 @@ export function KillModal({ run, onClose, onDone }: Props) {
       onDone();
       onClose();
     } catch (e) {
-      message.error(errorMessage(e, "没终止成"));
+      message.error(errorMessage(e, "终止失败"));
     } finally {
       setSubmitting(false);
     }
@@ -38,12 +38,12 @@ export function KillModal({ run, onClose, onDone }: Props) {
 
   return (
     <Modal
-      title="终止这次执行？"
+      title="确认终止该次执行？"
       open={!!run}
       onCancel={onClose}
       okText="终止"
       okButtonProps={{ danger: true }}
-      cancelText="算了"
+      cancelText="取消"
       confirmLoading={submitting}
       onOk={kill}
       destroyOnHidden
@@ -53,7 +53,7 @@ export function KillModal({ run, onClose, onDone }: Props) {
           <Alert
             type="warning"
             showIcon
-            message="正在跑的任务会被打断：执行器取消它，任务自己的清理逻辑能不能做完，要看任务怎么写的。"
+            message="执行中的任务会被中断：执行器取消该任务，任务自身的清理逻辑能否完成取决于任务的实现。"
           />
         )}
         <div className="faint">
@@ -61,9 +61,9 @@ export function KillModal({ run, onClose, onDone }: Props) {
         </div>
         <div>
           <div className="field-label" style={{ marginBottom: 6 }}>
-            原因（会记在这条执行上，可以不填）
+            原因（记录在该次执行中，可留空）
           </div>
-          <Input.TextArea rows={2} value={reason} onChange={(e) => setReason(e.target.value)} maxLength={500} placeholder="比如：参数填错了" />
+          <Input.TextArea rows={2} value={reason} onChange={(e) => setReason(e.target.value)} maxLength={500} placeholder="例如：参数填写错误" />
         </div>
       </div>
     </Modal>

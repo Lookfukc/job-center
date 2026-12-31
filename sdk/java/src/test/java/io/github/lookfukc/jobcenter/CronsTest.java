@@ -36,7 +36,7 @@ class CronsTest {
         assertEquals("0 30 3 * * *", Crons.daily(3, 30));
 
         assertEquals("0 0 18 * * 5", Crons.weekly(DayOfWeek.FRIDAY, 18, 0));
-        assertEquals("0 0 0 * * 0", Crons.weekly(DayOfWeek.SUNDAY, 0, 0), "星期日要写成 0");
+        assertEquals("0 0 0 * * 0", Crons.weekly(DayOfWeek.SUNDAY, 0, 0), "星期日应写成 0");
         assertEquals("0 59 23 * * 6", Crons.weekly(DayOfWeek.SATURDAY, 23, 59));
 
         assertEquals("0 30 9 1 * *", Crons.monthly(1, 9, 30));
@@ -59,8 +59,8 @@ class CronsTest {
         assertThrows(IllegalArgumentException.class, () -> Crons.monthly(32, 1, 0));
         assertThrows(IllegalArgumentException.class, () -> Crons.monthly(1, 1, 60));
 
-        // 错在哪一项、给的是多少，要说清楚
+        // 应明确指出错误项和实际值
         IllegalArgumentException e = assertThrows(IllegalArgumentException.class, () -> Crons.daily(25, 0));
-        assertEquals("小时要在 0–23 之间，给的是 25", e.getMessage());
+        assertEquals("小时须在 0–23 之间，当前为 25", e.getMessage());
     }
 }

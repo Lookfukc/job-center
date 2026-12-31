@@ -15,7 +15,7 @@ import (
 	"github.com/Lookfukc/job-center/internal/model"
 )
 
-// legacyAdmin 是 0.5.0 及更早版本的账号表：没有角色、权限、启停这几栏。
+// legacyAdmin 是 0.5.0 及更早版本的账号表：不含角色、权限、启停列。
 type legacyAdmin struct {
 	ID           uint64     `gorm:"primaryKey"`
 	Username     string     `gorm:"size:63;uniqueIndex;not null"`
@@ -26,8 +26,8 @@ type legacyAdmin struct {
 
 func (legacyAdmin) TableName() string { return "admins" }
 
-// migrationTestDatabase：设了 JOB_CENTER_TEST_DATABASE（mysql://… 或 postgres://…）就用那个专门的测试库，
-// 没设用临时目录里的 SQLite。建表的语句每种数据库都不一样，发版前要用前两种各跑一遍。
+// migrationTestDatabase 返回测试库地址：设置了 JOB_CENTER_TEST_DATABASE（mysql://… 或 postgres://…）时使用该测试库，
+// 未设置时使用临时目录中的 SQLite。各类数据库的建表语句不同，发版前须分别用前两种数据库各运行一遍。
 func migrationTestDatabase(t *testing.T) string {
 	if v := strings.TrimSpace(os.Getenv("JOB_CENTER_TEST_DATABASE")); v != "" {
 		return v
@@ -35,7 +35,7 @@ func migrationTestDatabase(t *testing.T) string {
 	return config.SQLiteURL(filepath.Join(t.TempDir(), "job-center.db"))
 }
 
-// emptyDatabase 给出一个空库。指了测试库时把里面的表全删掉——只会删 JOB_CENTER_TEST_DATABASE 指过去的那个库。
+// emptyDatabase 返回一个空库。指定测试库时删除其中的全部表：仅删除 JOB_CENTER_TEST_DATABASE 指向的数据库中的表。
 func emptyDatabase(t *testing.T) *gorm.DB {
 	t.Helper()
 	db, err := Open(&config.Config{Database: migrationTestDatabase(t)}, slog.New(slog.NewTextHandler(io.Discard, nil)))
@@ -44,7 +44,7 @@ func emptyDatabase(t *testing.T) *gorm.DB {
 	}
 	t.Cleanup(func() { _ = Close(db) })
 	if os.Getenv("JOB_CENTER_TEST_DATABASE") != "" {
-		err := db.Exec("DROP TABLE IF EXISTS alert_events, alert_settings, audit_logs, run_logs, job_runs, jobs, instances, app_settings, sessions, admins, locks").Error
+		err := db.Exec("DROP TABLE IF EXISTS operation_logs, alert_events, alert_settings, audit_logs, run_logs, job_runs, jobs, instances, app_settings, sessions, admins, locks").Error
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -52,7 +52,7 @@ func emptyDatabase(t *testing.T) *gorm.DB {
 	return db
 }
 
-// 空库上从零建表，再跑一遍也不出错。全部的表都在。
+// 在空库上从零建表，再次执行不报错，全部表均存在。
 func TestMigrateOnEmptyDatabase(t *testing.T) {
 	db := emptyDatabase(t)
 	ctx := context.Background()
@@ -61,19 +61,19 @@ func TestMigrateOnEmptyDatabase(t *testing.T) {
 	}
 	for _, table := range []any{
 		&model.Admin{}, &model.Session{}, &model.Instance{}, &model.AppSetting{}, &model.Job{}, &model.JobRun{}, &model.RunLog{},
-		&model.Lock{}, &model.AlertSetting{}, &model.AlertEvent{}, &model.AuditLog{},
+		&model.Lock{}, &model.AlertSetting{}, &model.AlertEvent{}, &model.OperationLog{},
 	} {
 		if !db.Migrator().HasTable(table) {
 			t.Errorf("建表后应有表 %T", table)
 		}
 	}
 	if err := Migrate(ctx, db, "test-2"); err != nil {
-		t.Fatalf("重复执行应无害: %v", err)
+		t.Fatalf("重复执行应无副作用: %v", err)
 	}
 }
 
-// 老版本建的库升级上来：账号表里已经有一行，要往里补角色、启停、菜单权限、应用权限四栏。
-// 权限两栏是 text：MySQL 不允许 text 列带默认值，写法不对的话这一步在 MySQL 上直接失败（0.6.0 就是这样起不来的）。
+// 旧版本创建的库升级：账号表中已有一行，需补充角色、启停、菜单权限、应用权限四列。
+// 权限两列为 text 类型：MySQL 不允许 text 列带默认值，定义有误时该步骤在 MySQL 上失败（0.6.0 即因此启动失败）。
 func TestMigrateUpgradesAccountTable(t *testing.T) {
 	db := emptyDatabase(t)
 	ctx := context.Background()
@@ -85,31 +85,65 @@ func TestMigrateUpgradesAccountTable(t *testing.T) {
 	}
 
 	if err := Migrate(ctx, db, "test-1"); err != nil {
-		t.Fatalf("老库升级失败: %v", err)
+		t.Fatalf("旧库升级失败: %v", err)
 	}
 	for _, column := range []string{"Role", "Enabled", "Permissions", "Apps"} {
 		if !db.Migrator().HasColumn(&model.Admin{}, column) {
-			t.Errorf("账号表没有补上 %s 这一栏", column)
+			t.Errorf("账号表未补充列 %s", column)
 		}
 	}
 	var admin model.Admin
 	if err := db.Where("username = ?", "root").First(&admin).Error; err != nil {
 		t.Fatal(err)
 	}
-	// 老账号原样留着：没有角色（启动时会补成管理员）、启用着，两栏权限读出来是空的而不是出错
+	// 旧账号保持不变：无角色（启动时补充为管理员）、处于启用状态，两个权限列读取结果为空值，不报错
 	if admin.PasswordHash != "hash" || !admin.Enabled || admin.Role != "" || admin.Permissions != "" || admin.Apps != "" {
-		t.Fatalf("补栏之后老账号不对: %+v", admin)
+		t.Fatalf("补充列后旧账号状态错误: %+v", admin)
 	}
-	// 新账号能存能读：菜单权限存的是 JSON 数组
+	// 新账号可写入并读取：菜单权限存储为 JSON 数组
 	fresh := &model.Admin{Username: "ops", PasswordHash: "hash2", Role: model.RoleUser, Permissions: `["jobs:view"]`, Apps: `["demo"]`, Enabled: true, Created: model.Now(), Updated: model.Now()}
 	if err := db.Create(fresh).Error; err != nil {
 		t.Fatal(err)
 	}
 	var got model.Admin
 	if err := db.Where("username = ?", "ops").First(&got).Error; err != nil || got.Permissions != `["jobs:view"]` || got.Apps != `["demo"]` {
-		t.Fatalf("新账号存取不对: %+v, %v", got, err)
+		t.Fatalf("新账号存取结果错误: %+v, %v", got, err)
 	}
 	if err := Migrate(ctx, db, "test-2"); err != nil {
-		t.Fatalf("升级之后再执行一次应无害: %v", err)
+		t.Fatalf("升级后再次执行应无副作用: %v", err)
+	}
+}
+
+// legacyAuditRow 是 0.6.x 操作日志表中的一行。
+type legacyAuditRow struct {
+	ID      uint64     `gorm:"primaryKey"`
+	AdminID uint64     `gorm:"not null"`
+	Detail  string     `gorm:"type:text"`
+	Created model.Time `gorm:"type:bigint;not null"`
+}
+
+func (legacyAuditRow) TableName() string { return "audit_logs" }
+
+// 从 0.6.x 升级：旧的操作日志表删除，替换为 operation_logs。
+func TestMigrateDropsLegacyAuditLog(t *testing.T) {
+	db := emptyDatabase(t)
+	ctx := context.Background()
+	if err := db.Migrator().CreateTable(&legacyAuditRow{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&legacyAuditRow{AdminID: 1, Detail: "执行了任务", Created: model.Now()}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := Migrate(ctx, db, "test-1"); err != nil {
+		t.Fatalf("升级失败: %v", err)
+	}
+	if db.Migrator().HasTable(&legacyAuditRow{}) {
+		t.Error("旧的操作日志表应已删除")
+	}
+	if !db.Migrator().HasTable(&model.OperationLog{}) {
+		t.Error("应有 operation_logs 表")
+	}
+	if err := Migrate(ctx, db, "test-2"); err != nil {
+		t.Fatalf("重复执行应无副作用: %v", err)
 	}
 }

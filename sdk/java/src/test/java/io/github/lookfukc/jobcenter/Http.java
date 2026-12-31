@@ -8,7 +8,7 @@ import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 
-/** 测试里发 HTTP 请求的小工具：返回 {状态码, 应答正文}。headers 是「名字, 值」成对给的。 */
+/** 测试用 HTTP 请求工具：返回 {状态码, 应答正文}。headers 以「名字, 值」成对给出。 */
 final class Http {
     private Http() {
     }
@@ -25,7 +25,7 @@ final class Http {
         if (payload != null) {
             conn.setDoOutput(true);
             conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
-            // 不开 streaming：带请求体的流式请求碰到 401/407 时，JDK 内部会抛异常并丢掉应答正文。
+            // 不启用 streaming：带请求体的流式请求遇到 401/407 时，JDK 内部会抛出异常并丢弃应答正文。
             try (OutputStream out = conn.getOutputStream()) {
                 out.write(payload);
             }

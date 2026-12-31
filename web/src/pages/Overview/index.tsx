@@ -13,26 +13,26 @@ import { fmtCount, fmtDuration, fmtTime, runElapsed } from "@/utils/format";
 import type { RunStatus, RunView } from "@/types";
 import "./charts.scss";
 
-// 图表库单独打包，进这个页面时才加载
+// 图表库单独打包，进入该页面时才加载
 const Chart = lazy(() => import("@/components/Chart"));
 
 const REFRESH = 15_000;
 const HOUR_LABELS = Array.from({ length: 24 }, (_, h) => String(h).padStart(2, "0"));
-/** 时间线上最多画几个任务：最近有执行的排前面 */
+/** 时间线最多显示的任务数：最近有执行的排在前面 */
 const MAX_ROWS = 8;
 const DAY = 24 * 60 * 60 * 1000;
 
-// 此刻各有多少次。pageSize 给 1 是为了少取点东西，只要 total。
+// 各状态的当前数量。pageSize 设为 1 以减少数据量，只使用 total。
 const countRuns = (status?: string) => runsApi.list({ pageSize: 1, status });
 
-// 今天 0 点到明天 0 点：概览上的数字和柱状图都只算今天
+// 当日 00:00 至次日 00:00：概览的数字和柱状图只统计当天
 const dayStart = () => dayjs().startOf("day");
 const todayRange = () => ({ from: dayStart().toISOString(), to: dayStart().add(1, "day").toISOString() });
 
 /** 时间线上图例的顺序 */
 const ORDER: RunStatus[] = ["success", "failed", "lost", "killed", "skipped", "running", "queued"];
 
-/** 时间线上的一个点：横坐标是开始的时刻（毫秒），纵坐标是第几行 */
+/** 时间线上的一个点：横坐标为开始时刻（毫秒），纵坐标为所在行 */
 interface Point {
   value: [number, number];
   run: RunView;
@@ -40,13 +40,13 @@ interface Point {
 
 const esc = (s: string) => s.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c] ?? c);
 
-/** 点的大小跟着耗时走：一眨眼的 7 像素，跑得越久越大，最大 14 */
+/** 点的大小随耗时变化：最小 7 像素，耗时越长越大，最大 14 */
 function dotSize(run?: RunView): number {
   const ms = run?.started && run.finished ? dayjs(run.finished).diff(dayjs(run.started)) : 0;
   return Math.min(14, 7 + Math.sqrt(Math.max(0, ms) / 1000) / 1.6);
 }
 
-/** 最近这批执行的时间线：每个任务一行，一个点是一次执行 */
+/** 最近一批执行的时间线：每个任务一行，一个点表示一次执行 */
 function timeline(runs: RunView[]) {
   // 最近有执行的任务排在前面
   const rows: { key: string; name: string }[] = [];
@@ -57,7 +57,7 @@ function timeline(runs: RunView[]) {
     index.set(key, rows.length);
     rows.push({ key, name: r.jobName });
   });
-  // 同名的任务出现在几个应用里时，行首写「应用 / 任务」才分得清
+  // 同名任务出现在多个应用中时，行首显示「应用 / 任务」以区分
   const names = new Set<string>();
   const dup = new Set<string>();
   rows.forEach((row) => (names.has(row.name) ? dup.add(row.name) : names.add(row.name)));
@@ -74,7 +74,7 @@ function timeline(runs: RunView[]) {
     points[r.status].push({ value: [dayjs(r.started ?? r.triggered).valueOf(), row], run: r });
   });
 
-  // 跨度不到两天只写时刻，再长就带上日期
+  // 跨度小于两天时只显示时刻，否则附带日期
   const times = runs.map((r) => dayjs(r.started ?? r.triggered).valueOf()).filter(Number.isFinite);
   const span = times.length > 1 ? Math.max(...times) - Math.min(...times) : 0;
   const clock = (v: number) => dayjs(v).format(span > 2 * DAY ? "MM-DD HH:mm" : "HH:mm");
@@ -96,7 +96,7 @@ function timeline(runs: RunView[]) {
         return [
           `${esc(run.app)} / <b>${esc(run.jobName)}</b> <span style="color:${t[meta.tone]}">●</span> ${meta.label}`,
           `<span style="color:${t.sub}">${TRIGGER_LABEL[run.trigger]}${run.attempt > 0 ? `，第 ${run.attempt + 1} 次` : ""} · ${fmtTime(run.started ?? run.triggered)} · ${runElapsed(run)}</span>`,
-          `<span style="color:${t.sub}">点击看详情</span>`,
+          `<span style="color:${t.sub}">点击查看详情</span>`,
         ].join("<br/>");
       },
     },
@@ -130,10 +130,10 @@ function timeline(runs: RunView[]) {
 
 function Overview() {
   const navigate = useNavigate();
-  // 今天 0 点到现在的执行：上面的数字和按小时的柱状图都从这里来
+  // 当日 00:00 至今的执行：上方的数字和按小时的柱状图均来自此处
   const today = useFetch(() => runsApi.stats(todayRange()), [], { interval: REFRESH });
   const active = useFetch(() => Promise.all([countRuns("running"), countRuns("queued")]), [], { interval: REFRESH });
-  // 时间线画的是最近 200 次执行
+  // 时间线显示最近 200 次执行
   const sample = useFetch(() => runsApi.list({ pageSize: 200 }), [], { interval: REFRESH });
   const jobs = useFetch(() => jobsApi.list({ pageSize: 200 }), [], { interval: REFRESH });
   const instances = useFetch(() => appsApi.instances(), [], { interval: REFRESH });
@@ -150,20 +150,20 @@ function Overview() {
   const [running, queued] = active.data ?? [];
   const stats = today.data;
   const by = stats?.byStatus ?? {};
-  // 两张图拿它当依赖，取不到时也给同一个空数组，别每次都换新的
+  // 两张图以它为依赖，未读取到数据时返回同一个空数组，避免每次渲染均生成新引用
   const runs = useMemo(() => sample.data?.items ?? [], [sample.data]);
   const instanceList = instances.data ?? [];
 
   const total = stats?.total ?? 0;
   const activeToday = (by.queued ?? 0) + (by.running ?? 0);
-  // 成功率按已经结束的算，待执行、执行中的不算
+  // 成功率按已结束的执行计算，待执行、执行中的不计入
   const rate = total > activeToday ? Math.round(((by.success ?? 0) / (total - activeToday)) * 100) : null;
 
-  // 点数字进去看的就是今天这一段
+  // 点击数字后查看的时间范围即为今天
   const start = dayStart();
   const todayRuns = `/runs?from=${encodeURIComponent(start.toISOString())}&to=${encodeURIComponent(start.add(1, "day").toISOString())}`;
 
-  // 数据变了才重算图的配置；配色由 Chart 在画的时候按当前主题取
+  // 数据变化时才重新计算图表配置；配色由 Chart 在绘制时按当前主题读取
   const hours = useMemo(
     () => barChart(HOUR_LABELS, stackCounts(stats, false, HOUR_LABELS, dayjs()), (h) => `${h} 点`),
     [stats],
@@ -177,7 +177,7 @@ function Overview() {
     [navigate],
   );
 
-  // 图外面那一格：取的时候转圈，一条都没有就直说
+  // 图表外框：加载时显示加载状态，无数据时显示空状态
   const frame = (chart: ReactNode, has: boolean, loading: boolean, loadingText: string, emptyText: string) => {
     if (has) return chart;
     if (loading) {
@@ -196,7 +196,7 @@ function Overview() {
       <div className="page-head">
         <div>
           <h1 className="page-title">概览</h1>
-          <p className="page-sub">今天的情况，每 15 秒自动刷新</p>
+          <p className="page-sub">今日概况，每 15 秒自动刷新</p>
         </div>
         <div className="page-actions">
           <Button icon={<ReloadOutlined />} onClick={refreshAll}>
@@ -212,10 +212,10 @@ function Overview() {
           <Link to={todayRuns} className="kpi is-link">
             <div className="kpi-label">
               <HistoryOutlined />
-              执行记录
+              执行次数
             </div>
             <div className="kpi-value">{fmtCount(total)}</div>
-            <div className="kpi-foot">今天 0 点到现在</div>
+            <div className="kpi-foot">今日 00:00 至今</div>
           </Link>
           <Link to={`${todayRuns}&status=success`} className="kpi is-link">
             <div className="kpi-label">
@@ -226,7 +226,7 @@ function Overview() {
               {fmtCount(by.success)}
               {rate !== null && <small>成功率 {rate}%</small>}
             </div>
-            <div className="kpi-foot">按执行次数算，重试的每次各算一次</div>
+            <div className="kpi-foot">按执行次数计算，每次重试各计一次</div>
           </Link>
           <Link to={`${todayRuns}&status=failed`} className="kpi is-link">
             <div className="kpi-label">
@@ -234,7 +234,7 @@ function Overview() {
               失败
             </div>
             <div className="kpi-value">{fmtCount(by.failed)}</div>
-            <div className="kpi-foot">今天失败的，点进去看是哪几次</div>
+            <div className="kpi-foot">今日失败的执行，点击查看</div>
           </Link>
           <Link to="/runs?status=running" className="kpi is-link">
             <div className="kpi-label">
@@ -256,10 +256,10 @@ function Overview() {
         <div className="panel-head">
           <div>
             <span className="panel-title">今天的执行</span>
-            <span className="panel-sub">按小时分布，0 点到现在</span>
+            <span className="panel-sub">按小时分布，00:00 至今</span>
           </div>
           <div className="panel-extra">
-            <Link to="/report">看更多天</Link>
+            <Link to="/report">查看更多日期</Link>
           </div>
         </div>
         <div className="panel-body">
@@ -269,8 +269,8 @@ function Overview() {
             </Suspense>,
             total > 0,
             today.loading,
-            "正在取今天的执行",
-            "今天还没有执行",
+            "正在加载今日执行",
+            "今日暂无执行",
           )}
         </div>
       </section>
@@ -280,8 +280,8 @@ function Overview() {
           <div>
             <span className="panel-title">最近执行</span>
             <span className="panel-sub">
-              每个点是一次执行，点开看详情
-              {runsChart.hidden > 0 ? ` · 任务多，只画了最近活跃的 ${runsChart.rows} 个` : ""}
+              每个点表示一次执行，点击查看详情
+              {runsChart.hidden > 0 ? ` · 任务较多，仅显示最近活跃的 ${runsChart.rows} 个` : ""}
             </span>
           </div>
           <div className="panel-extra">
@@ -295,8 +295,8 @@ function Overview() {
             </Suspense>,
             runs.length > 0,
             sample.loading,
-            "正在取执行记录",
-            "还没有执行记录",
+            "正在加载执行记录",
+            "暂无执行记录",
           )}
         </div>
       </section>

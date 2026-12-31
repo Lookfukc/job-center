@@ -1,4 +1,4 @@
-// Package runs 管每一次执行：下发之后的状态流转、执行器报上来的结果和日志、页面上的查询与人工终止。
+// Package runs 管理每一次执行：下发之后的状态流转、执行器上报的结果和日志、控制台中的查询与人工终止。
 package runs
 
 import (
@@ -18,57 +18,57 @@ import (
 	"github.com/Lookfukc/job-center/internal/model"
 )
 
-// ErrNotFound：要找的执行记录不在库里。
+// ErrNotFound 表示执行记录不存在。
 var ErrNotFound = apperr.NotFound("执行记录不存在")
 
 const (
 	// MaxLogLines 是一次执行最多保存的日志行数，超出的部分不再保存。
 	MaxLogLines = 20000
 
-	maxResult  = 64 << 10 // 结果摘要最多存这么多字节
-	maxError   = 4 << 10  // 失败原因最多存这么多字节
-	maxLogLine = 8 << 10  // 一行日志最多存这么多字节
-	logBatch   = 200      // 日志每批写这么多行
+	maxResult  = 64 << 10 // 结果摘要的最大保存字节数
+	maxError   = 4 << 10  // 失败原因的最大保存字节数
+	maxLogLine = 8 << 10  // 单行日志的最大保存字节数
+	logBatch   = 200      // 每批写入的日志行数
 )
 
-// LogLine 是执行器推上来的一行日志。
+// LogLine 是执行器上报的一行日志。
 type LogLine struct {
-	At      string `json:"at,omitempty"`    // 执行器写下这一行的时刻，RFC 3339；没有就由中心补
-	Level   string `json:"level,omitempty"` // debug、info、warn、error；空是 info
+	At      string `json:"at,omitempty"`    // 执行器写入该行的时刻，RFC 3339；缺省时由中心补记
+	Level   string `json:"level,omitempty"` // debug、info、warn、error；缺省为 info
 	Message string `json:"message"`         // 日志内容
 }
 
-// ReportRequest 是执行器报上来的执行结果。
+// ReportRequest 是执行器上报的执行结果。
 type ReportRequest struct {
 	Status     string    `json:"status" binding:"required"` // success 或 failed
 	Result     string    `json:"result,omitempty"`          // 结果摘要
 	Error      string    `json:"error,omitempty"`           // 失败原因
 	StartedAt  string    `json:"startedAt,omitempty"`       // 开始执行的时刻，RFC 3339
 	FinishedAt string    `json:"finishedAt,omitempty"`      // 结束的时刻，RFC 3339
-	Logs       []LogLine `json:"logs,omitempty"`            // 最后一批日志，和结果一起报上来
+	Logs       []LogLine `json:"logs,omitempty"`            // 最后一批日志，与结果一并上报
 }
 
-// Service 管执行记录。
+// Service 管理执行记录。
 type Service struct {
 	db     *gorm.DB
 	log    *slog.Logger
 	client *executor.Client
 	now    func() time.Time
 
-	// OnFinished 在一次执行刚结束、库也改完之后被调用；retried 说明这次失败了、还会重试。用来做告警这类事后的事。没设就不调用。
+	// OnFinished 在一次执行结束且数据库更新完成后调用；retried 表示本次执行失败且将重试。用于告警等后续处理。未设置时不调用。
 	OnFinished func(run *model.JobRun, retried bool)
 }
 
-// New 建管执行记录的服务。client 用来下发执行、通知终止；没有（测试）时下发会直接失败。
+// New 创建执行记录服务。client 用于下发执行和通知终止；未设置（测试）时下发直接失败。
 func New(db *gorm.DB, log *slog.Logger, client *executor.Client) *Service {
 	return &Service{db: db, log: log, client: client, now: time.Now}
 }
 
-// SetClock 换掉看时间的地方。测试用。
+// SetClock 替换时钟来源，供测试使用。
 func (s *Service) SetClock(now func() time.Time) { s.now = now }
 
-// Report 收下执行器报上来的执行结果。第二个返回值说明这次上报有没有被采纳：
-// 已经结束的执行再报结果不采纳（谁先到算谁）；只有「结果不明」的那一次例外——迟到的结果就是答案。
+// Report 接收执行器上报的执行结果。第二个返回值表示本次上报是否被采纳：
+// 已结束的执行不再采纳上报的结果（先到者生效）；仅失联状态的执行例外，迟到的结果即为最终结果。
 func (s *Service) Report(ctx context.Context, runID string, req ReportRequest) (*model.JobRun, bool, error) {
 	if req.Status != model.RunSuccess && req.Status != model.RunFailed {
 		return nil, false, apperr.BadRequest("status 只能是 %s 或 %s", model.RunSuccess, model.RunFailed)
@@ -88,13 +88,13 @@ func (s *Service) Report(ctx context.Context, runID string, req ReportRequest) (
 	result := truncate(strings.TrimSpace(req.Result), maxResult)
 	errMsg := truncate(strings.TrimSpace(req.Error), maxError)
 	if req.Status == model.RunFailed && errMsg == "" {
-		errMsg = "执行失败（执行器没有说明原因）"
+		errMsg = "执行失败（执行器未说明原因）"
 	}
 	run, err = s.finish(ctx, run, req.Status, result, errMsg, parseTime(req.StartedAt), parseTime(req.FinishedAt))
 	return run, err == nil, err
 }
 
-// Finish 由中心结束一次还没结束的执行：下发失败、失联、超时。已经结束的原样返回。
+// Finish 由中心结束尚未结束的执行：下发失败、失联、超时。已结束的执行不再修改，直接返回。
 func (s *Service) Finish(ctx context.Context, runID, status, result, errMsg string) (*model.JobRun, error) {
 	run, err := s.Get(ctx, runID)
 	if err != nil {
@@ -106,18 +106,18 @@ func (s *Service) Finish(ctx context.Context, runID, status, result, errMsg stri
 	return s.finish(ctx, run, status, result, errMsg, model.Time{}, model.Time{})
 }
 
-// finish 把 run 标成 status。只改还没结束的那一行，改不到说明别处已经结束了它。
-// 结果不明（lost）的那一行也改：迟到的结果就是答案，但不再重试——早就错过了重试的时候。
+// finish 将 run 的状态改为 status。只更新尚未结束的执行记录，未更新到记录表示其它路径已将其结束。
+// 失联（lost）的执行记录同样更新：迟到的结果即为最终结果，但不再重试，此时已超过重试时机。
 //
-// run 可能是刚才读到的旧样子：这一行现在的状态以事务里锁住之后读到的为准（看门狗可能刚好在这一下之前把它记成了结果不明）。
-// 失败的执行按任务的重试设置登记下一次重试。
+// run 可能是先前读取的旧数据：执行记录的当前状态以事务中加锁后读取的为准（看门狗可能恰在此之前将其标记为失联）。
+// 失败的执行按任务的重试设置创建下一次重试。
 func (s *Service) finish(ctx context.Context, run *model.JobRun, status, result, errMsg string, started, finished model.Time) (*model.JobRun, error) {
 	now := model.FromTime(s.now())
 	if finished.IsZero() {
 		finished = now
 	}
 	late := false
-	applied, retried := false, false // applied：这一行是这次改掉的；retried：这次失败之后还会重试
+	applied, retried := false, false // applied 表示本次调用更新了该记录；retried 表示本次失败后将重试
 	var retryErr error
 	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var cur model.JobRun
@@ -134,11 +134,15 @@ func (s *Service) finish(ctx context.Context, run *model.JobRun, status, result,
 		case model.RunLost:
 			late, applied = true, true
 		default:
-			return nil // 已经结束了：谁先到算谁
+			return nil // 已结束：先到者生效
 		}
 		cols := map[string]any{"status": status, "result": result, "error": errMsg, "finished": finished, "lease": 0}
 		if !started.IsZero() {
 			cols["started"] = started
+		}
+		if late && status == model.RunSuccess && run.Propagate {
+			// 失联时已按失败处理过它的下游依赖；迟到的结果为成功时重新处理，下游得以被触发
+			cols["dep_done"] = false
 		}
 		if err := tx.Model(&model.JobRun{}).Where("id = ?", run.ID).Updates(cols).Error; err != nil {
 			return err
@@ -153,20 +157,20 @@ func (s *Service) finish(ctx context.Context, run *model.JobRun, status, result,
 		return nil, err
 	}
 	if late && (status == model.RunSuccess || status == model.RunFailed) {
-		s.log.Info("结果不明的那一次执行迟到的结果到了", "runId", run.ID, "status", status)
+		s.log.Info("失联执行收到迟到的结果", "runId", run.ID, "status", status)
 	}
 	fresh, err := s.Get(ctx, run.ID)
 	if err != nil {
 		return nil, err
 	}
-	// 别处已经结束了的那一次不算：它结束的时候那边已经通知过
+	// 其它路径已结束的执行不回调：其结束时已通知过
 	if s.OnFinished != nil && applied {
 		s.OnFinished(fresh, retried)
 	}
 	return fresh, nil
 }
 
-// scheduleRetry 按任务现在的重试设置，给失败的执行登记下一次重试，返回有没有登记。任务删了、停用了、代码里没了，或者次数用完了就不重试。
+// scheduleRetry 按任务当前的重试设置为失败的执行创建下一次重试，返回是否已创建。任务已删除、已停用、代码中不存在或重试次数用尽时不重试。
 func (s *Service) scheduleRetry(tx *gorm.DB, run *model.JobRun, now model.Time) (bool, error) {
 	var job model.Job
 	err := tx.Select("enabled", "missing", "retry_count", "retry_interval_sec").Where("id = ?", run.JobID).First(&job).Error
@@ -183,16 +187,17 @@ func (s *Service) scheduleRetry(tx *gorm.DB, run *model.JobRun, now model.Time) 
 		ID: jobs.NewRunID(), JobID: run.JobID, App: run.App, JobName: run.JobName, Trigger: model.TriggerRetry,
 		Attempt: run.Attempt + 1, RetryOf: run.ID, Status: model.RunQueued, Param: run.Param, TimeoutSec: run.TimeoutSec,
 		Operator: run.Operator, Triggered: now.Add(time.Duration(job.RetryIntervalSec) * time.Second),
-		ShardIndex: run.ShardIndex, ShardTotal: run.ShardTotal, // 分片广播的那一片重试，分片号不变
+		ShardIndex: run.ShardIndex, ShardTotal: run.ShardTotal, // 分片广播的分片重试时分片号不变
+		DepRunID: run.DepRunID, Propagate: run.Propagate, // 重试沿用原执行的依赖来源，成功后同样触发下游
 	}
 	if err := tx.Create(retry).Error; err != nil {
 		return false, err
 	}
-	s.log.Info("登记了重试", "app", run.App, "name", run.JobName, "runId", retry.ID, "attempt", retry.Attempt, "retryOf", run.ID)
+	s.log.Info("已创建重试执行记录", "app", run.App, "name", run.JobName, "runId", retry.ID, "attempt", retry.Attempt, "retryOf", run.ID)
 	return true, nil
 }
 
-// AppendLogs 给一次执行追加日志，返回收下的行数和有没有因为超过上限丢掉的行。
+// AppendLogs 为一次执行追加日志，返回接收的行数以及是否有因超过上限而丢弃的行。
 func (s *Service) AppendLogs(ctx context.Context, runID string, lines []LogLine) (int, bool, error) {
 	if _, err := s.Get(ctx, runID); err != nil {
 		return 0, false, err
@@ -200,7 +205,7 @@ func (s *Service) AppendLogs(ctx context.Context, runID string, lines []LogLine)
 	return s.appendLogs(ctx, runID, lines)
 }
 
-// appendLogs 不查执行记录在不在，调用方查过了。
+// appendLogs 不检查执行记录是否存在，由调用方检查。
 func (s *Service) appendLogs(ctx context.Context, runID string, lines []LogLine) (accepted int, dropped bool, err error) {
 	var n int64
 	db := s.db.WithContext(ctx)
@@ -234,8 +239,8 @@ func (s *Service) appendLogs(ctx context.Context, runID string, lines []LogLine)
 	return accepted, dropped, nil
 }
 
-// Kill 人工终止一次执行。排着队还没下发的直接作废；正在执行的先把状态改掉，再通知执行器停手。
-// 已经结束的原样返回。
+// Kill 人工终止一次执行。排队中尚未下发的执行直接作废；正在执行的执行先修改状态，再通知执行器终止。
+// 已结束的执行不再修改，直接返回。
 func (s *Service) Kill(ctx context.Context, runID, reason string) (*model.JobRun, error) {
 	if strings.TrimSpace(reason) == "" {
 		reason = "人工终止"
@@ -260,11 +265,11 @@ func (s *Service) Kill(ctx context.Context, runID, reason string) (*model.JobRun
 	if run.Status == model.RunRunning && run.Address != "" {
 		go s.killRemote(run, reason)
 	}
-	s.log.Info("终止了执行", "runId", runID, "reason", reason)
+	s.log.Info("已终止执行", "runId", runID, "reason", reason)
 	return s.Get(ctx, runID)
 }
 
-// KillRemote 通知执行器终止一次执行。调用方已经把状态改掉了，通知不成也只记日志。
+// KillRemote 通知执行器终止一次执行。调用方已修改状态，通知失败时仅记录日志。
 func (s *Service) KillRemote(ctx context.Context, run *model.JobRun, reason string) error {
 	if run.Address == "" {
 		return nil
@@ -282,17 +287,17 @@ func (s *Service) killRemote(run *model.JobRun, reason string) {
 	_ = s.KillRemote(ctx, run, reason)
 }
 
-// Filter 是页面上查执行记录的条件。零值表示不限。
+// Filter 是控制台查询执行记录的条件。零值表示不限。
 type Filter struct {
 	JobID    uint64
 	App      string
-	Apps     []string // 只看这几个应用里的；nil 是不限
+	Apps     []string // 仅查询这些应用；nil 表示不限
 	JobName  string
 	Status   string
 	Trigger  string
-	From     model.Time // 只要这个时刻起（含）触发的
-	To       model.Time // 只要这个时刻之前（不含）触发的
-	Page     int        // 从 1 数
+	From     model.Time // 仅查询该时刻起（含）触发的执行
+	To       model.Time // 仅查询该时刻之前（不含）触发的执行
+	Page     int        // 从 1 开始
 	PageSize int
 }
 
@@ -308,7 +313,7 @@ func (f *Filter) normalize() {
 	}
 }
 
-// filtered 给查询 q 加上按条件挑执行记录的 where：分页、计数、导出都用它。
+// filtered 为查询 q 附加按条件筛选执行记录的 where 子句；分页、计数、导出共用。
 func filtered(q *gorm.DB, f Filter) *gorm.DB {
 	if f.JobID != 0 {
 		q = q.Where("job_id = ?", f.JobID)
@@ -317,7 +322,7 @@ func filtered(q *gorm.DB, f Filter) *gorm.DB {
 		q = q.Where("app = ?", f.App)
 	}
 	if f.Apps != nil {
-		q = q.Where("app IN ?", f.Apps) // 空清单一条都查不到（IN (NULL)）
+		q = q.Where("app IN ?", f.Apps) // 空列表不匹配任何记录（IN (NULL)）
 	}
 	if f.JobName != "" {
 		q = q.Where("job_name = ?", f.JobName)
@@ -326,7 +331,7 @@ func filtered(q *gorm.DB, f Filter) *gorm.DB {
 		q = q.Where("status = ?", f.Status)
 	}
 	if f.Trigger != "" {
-		q = q.Where("trigger = ?", f.Trigger)
+		q = q.Where(map[string]any{"trigger": f.Trigger}) // trigger 是 MySQL 的保留字，映射里的列名会被加上引号
 	}
 	if !f.From.IsZero() {
 		q = q.Where("triggered >= ?", f.From)
@@ -337,9 +342,9 @@ func filtered(q *gorm.DB, f Filter) *gorm.DB {
 	return q
 }
 
-// LogFilter 是取日志的条件：从哪一行之后取、最多取几行。
+// LogFilter 是读取日志的条件：起始行位置与最大行数。
 type LogFilter struct {
-	After uint64 // 只取编号比它大的行；0 从头取
+	After uint64 // 仅读取编号大于该值的行；0 表示从头读取
 	Limit int    // 默认 500，最多 5000
 }
 
@@ -352,7 +357,7 @@ func (f *LogFilter) normalize() {
 	}
 }
 
-// List 按条件分页列出执行记录，新的在前。
+// List 按条件分页列出执行记录，按触发时刻倒序。
 func (s *Service) List(ctx context.Context, f Filter) ([]View, int64, error) {
 	f.normalize()
 	base := func() *gorm.DB { return s.db.WithContext(ctx).Model(&model.JobRun{}) }
@@ -369,7 +374,7 @@ func (s *Service) List(ctx context.Context, f Filter) ([]View, int64, error) {
 	return rows, total, nil
 }
 
-// ExportSize 数出按条件 f 能选出多少次执行、它们一共有多少行日志。导出前先看范围有多大。
+// ExportSize 返回按条件 f 选出的执行次数及其日志总行数，用于导出前估算范围。
 func (s *Service) ExportSize(ctx context.Context, f Filter) (runs, lines int64, err error) {
 	base := func() *gorm.DB { return s.db.WithContext(ctx).Model(&model.JobRun{}) }
 	if err = filtered(base(), f).Count(&runs).Error; err != nil {
@@ -379,7 +384,7 @@ func (s *Service) ExportSize(ctx context.Context, f Filter) (runs, lines int64, 
 	return runs, lines, err
 }
 
-// Each 按条件从旧到新遍历执行记录，每条连同它的全部日志交给 fn；fn 返回错误就停下来。
+// Each 按条件从旧到新遍历执行记录，每条记录及其全部日志传给 fn；fn 返回错误时停止遍历。
 func (s *Service) Each(ctx context.Context, f Filter, fn func(run *model.JobRun, logs []model.RunLog) error) error {
 	var last model.Time
 	var lastID string
@@ -408,14 +413,14 @@ func (s *Service) Each(ctx context.Context, f Filter, fn func(run *model.JobRun,
 	}
 }
 
-// AllLogs 取一次执行的全部日志，按写入顺序。一次执行最多保存 MaxLogLines 行。
+// AllLogs 返回一次执行的全部日志，按写入顺序。一次执行最多保存 MaxLogLines 行。
 func (s *Service) AllLogs(ctx context.Context, runID string) ([]model.RunLog, error) {
 	var rows []model.RunLog
 	err := s.db.WithContext(ctx).Where("run_id = ?", runID).Order("seq").Find(&rows).Error
 	return rows, err
 }
 
-// Get 取一次执行。
+// Get 返回一次执行记录。
 func (s *Service) Get(ctx context.Context, runID string) (*model.JobRun, error) {
 	var run model.JobRun
 	if err := s.db.WithContext(ctx).First(&run, "id = ?", runID).Error; err != nil {
@@ -427,7 +432,7 @@ func (s *Service) Get(ctx context.Context, runID string) (*model.JobRun, error) 
 	return &run, nil
 }
 
-// GetView 取页面上的一次执行（带日志行数）。
+// GetView 返回控制台显示的一次执行（含日志行数）。
 func (s *Service) GetView(ctx context.Context, runID string) (View, error) {
 	var v View
 	res := s.db.WithContext(ctx).Model(&model.JobRun{}).Select(
@@ -442,7 +447,7 @@ func (s *Service) GetView(ctx context.Context, runID string) (View, error) {
 	return v, nil
 }
 
-// Logs 取一次执行的日志，按写入顺序。执行记录不存在时返回 ErrNotFound。
+// Logs 返回一次执行的日志，按写入顺序。执行记录不存在时返回 ErrNotFound。
 func (s *Service) Logs(ctx context.Context, runID string, f LogFilter) ([]model.RunLog, error) {
 	f.normalize()
 	var exists int64
@@ -458,7 +463,7 @@ func (s *Service) Logs(ctx context.Context, runID string, f LogFilter) ([]model.
 	return rows, err
 }
 
-// Due 取到该下发的时候的执行，先到点的先发。
+// Due 返回已到达下发时刻的执行记录，按触发时刻先后排序。
 func (s *Service) Due(ctx context.Context, now time.Time, limit int) ([]model.JobRun, error) {
 	var rows []model.JobRun
 	err := s.db.WithContext(ctx).
@@ -467,7 +472,7 @@ func (s *Service) Due(ctx context.Context, now time.Time, limit int) ([]model.Jo
 	return rows, err
 }
 
-// Expired 取租约到期的执行：到了该问执行器的时候还没结果。
+// Expired 返回租约到期的执行记录：已到达向执行器查询结果的时刻但仍无结果。
 func (s *Service) Expired(ctx context.Context, now time.Time, limit int) ([]model.JobRun, error) {
 	var rows []model.JobRun
 	err := s.db.WithContext(ctx).
@@ -476,15 +481,15 @@ func (s *Service) Expired(ctx context.Context, now time.Time, limit int) ([]mode
 	return rows, err
 }
 
-// Claim 把一次排队的执行标成正在执行、记下发给哪个实例，并给出看门狗的租约到期时刻。返回有没有抢到（别的实例可能已经发过了）。
+// Claim 将一条排队中的执行记录标记为正在执行，记录接收下发的实例，并设置看门狗的租约到期时刻。返回是否认领成功（其它实例可能已下发）。
 //
-// exclusive 为真时（「排队」的任务），同一个任务上还有在执行的就不抢。判断和认领在同一个事务里，并且先锁住任务那一行：
-// 两份中心同时当主实例、各自看到这个任务还没有在跑时，也只能有一份认领成功，排队的任务不会被两次触发叠着跑。
+// exclusive 为真时（「排队」阻塞策略的任务），同一任务存在正在执行的执行时不认领。判断与认领在同一事务中完成，并先锁定任务行：
+// 两个中心实例同时为主实例、各自判断该任务没有正在执行的执行时，仅一方认领成功，该任务不会因两次触发而并行执行。
 func (s *Service) Claim(ctx context.Context, jobID uint64, runID, address string, now, lease time.Time, exclusive bool) (bool, error) {
 	claimed := false
 	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if exclusive {
-			// 锁住任务这一行：别的一份中心要认领同一个任务的执行时，会等到这个事务结束再判断
+			// 锁定任务行：另一个中心实例认领同一任务的执行时，须等待本事务结束再判断
 			var lock model.Job
 			if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Select("id").Where("id = ?", jobID).Limit(1).Find(&lock).Error; err != nil {
 				return err
@@ -509,14 +514,14 @@ func (s *Service) Claim(ctx context.Context, jobID uint64, runID, address string
 	return claimed, err
 }
 
-// Extend 给一次执行续租约。
+// Extend 为一次执行续租。
 func (s *Service) Extend(ctx context.Context, runID string, lease time.Time) error {
 	return s.db.WithContext(ctx).Model(&model.JobRun{}).
 		Where("id = ? AND status = ?", runID, model.RunRunning).
 		Update("lease", model.FromTime(lease)).Error
 }
 
-// HasRunning 看一个任务此刻有没有正在执行的执行。
+// HasRunning 判断任务当前是否存在正在执行的执行。
 func (s *Service) HasRunning(ctx context.Context, jobID uint64) (bool, error) {
 	var n int64
 	err := s.db.WithContext(ctx).Model(&model.JobRun{}).
@@ -524,9 +529,9 @@ func (s *Service) HasRunning(ctx context.Context, jobID uint64) (bool, error) {
 	return n > 0, err
 }
 
-// Split 把一次排队中的执行按「分片广播」展开成 n 片：它自己改成第 0 片，再照它复制出其余 n-1 片，一片一条执行记录。
-// 返回这几片（下标就是片号）。只对还没展开过、还在排队的执行起作用：改不到（已经被别的路径结束了，
-// 或者两份中心同时当主实例、另一份刚刚展开过）返回空。
+// Split 将一条排队中的执行按「分片广播」展开为 n 片：自身改为第 0 片，其余 n-1 片由其复制生成，每片一条执行记录。
+// 返回全部分片（下标即分片号）。仅对尚未展开且仍在排队的执行生效：未更新到记录（已被其它路径结束，
+// 或两个中心实例同时为主实例且另一方刚完成展开）时返回 nil。
 func (s *Service) Split(ctx context.Context, run *model.JobRun, n int) ([]model.JobRun, error) {
 	if n < 1 {
 		return nil, nil
@@ -547,6 +552,7 @@ func (s *Service) Split(ctx context.Context, run *model.JobRun, n int) ([]model.
 				ID: jobs.NewRunID(), JobID: run.JobID, App: run.App, JobName: run.JobName, Trigger: run.Trigger,
 				Attempt: run.Attempt, RetryOf: run.RetryOf, Status: model.RunQueued, Param: run.Param, TimeoutSec: run.TimeoutSec,
 				Operator: run.Operator, Triggered: run.Triggered, ShardIndex: i, ShardTotal: n,
+				DepRunID: run.DepRunID, Propagate: run.Propagate, // 各分片沿用原执行的依赖来源
 			})
 		}
 		if len(shards) > 0 {
@@ -565,7 +571,7 @@ func (s *Service) Split(ctx context.Context, run *model.JobRun, n int) ([]model.
 	return out, nil
 }
 
-// Clean 删掉应用 app 里在 before 之前结束的执行记录和它们的日志。返回删掉的执行数。
+// Clean 删除应用 app 中在 before 之前结束的执行记录及其日志，返回删除的执行次数。
 func (s *Service) Clean(ctx context.Context, app string, before time.Time, limit int) (int64, error) {
 	db := s.db.WithContext(ctx)
 	var ids []string
@@ -585,7 +591,7 @@ func (s *Service) Clean(ctx context.Context, app string, before time.Time, limit
 	return int64(len(ids)), err
 }
 
-// View 是页面上的一次执行。
+// View 是控制台显示的一次执行。
 type View struct {
 	ID         string     `json:"id"`
 	JobID      string     `json:"jobId"`
@@ -594,6 +600,7 @@ type View struct {
 	Trigger    string     `json:"trigger"`
 	Attempt    int        `json:"attempt"`
 	RetryOf    string     `json:"retryOf,omitempty"`
+	DepRunID   string     `json:"depRunId,omitempty"` // 依赖触发时，触发本次执行的上游执行编号；非依赖触发时省略
 	Status     string     `json:"status"`
 	Address    string     `json:"address,omitempty"`
 	Param      string     `json:"param"`
@@ -605,17 +612,17 @@ type View struct {
 	Result     string     `json:"result,omitempty"`
 	Error      string     `json:"error,omitempty"`
 	LogLines   int64      `json:"logLines"`
-	// 分片广播时：ShardIndex 是这一片的编号（从 0 数），ShardTotal 是一共几片。不分片的执行两项都是 0。
+	// 分片广播时：ShardIndex 为分片编号（从 0 开始），ShardTotal 为分片总数。不分片的执行两项均为 0。
 	ShardIndex int `json:"shardIndex"`
 	ShardTotal int `json:"shardTotal,omitempty"`
-	// Merged：这次触发并进了已经在等的那一次执行（阻塞策略是「合并」），没有新建。
+	// Merged 表示本次触发并入已有的排队中的执行（阻塞策略为「合并」），未新建执行记录。
 	Merged bool `json:"merged,omitempty"`
 }
 
-// ViewOf 把一条执行记录转成页面上的样子。
+// ViewOf 将执行记录转换为控制台显示的视图。
 func ViewOf(run *model.JobRun) View {
 	v := View{
-		ID: run.ID, App: run.App, JobName: run.JobName, Trigger: run.Trigger, Attempt: run.Attempt, RetryOf: run.RetryOf,
+		ID: run.ID, App: run.App, JobName: run.JobName, Trigger: run.Trigger, Attempt: run.Attempt, RetryOf: run.RetryOf, DepRunID: run.DepRunID,
 		Status: run.Status, Address: run.Address, Param: run.Param, TimeoutSec: run.TimeoutSec, Operator: run.Operator,
 		Triggered: run.Triggered, Started: run.Started, Finished: run.Finished, Result: run.Result, Error: run.Error,
 		ShardIndex: run.ShardIndex, ShardTotal: run.ShardTotal, Merged: run.Merged,
@@ -626,7 +633,7 @@ func ViewOf(run *model.JobRun) View {
 	return v
 }
 
-// parseTime 读执行器报上来的 RFC 3339 时刻；没有或者读不出来时返回零值，由中心用自己的时钟。
+// parseTime 解析执行器上报的 RFC 3339 时刻；缺省或无法解析时返回零值，由中心使用自身时钟。
 func parseTime(s string) model.Time {
 	t, err := time.Parse(time.RFC3339Nano, strings.TrimSpace(s))
 	if err != nil {
@@ -635,7 +642,7 @@ func parseTime(s string) model.Time {
 	return model.FromTime(t)
 }
 
-// truncate 把超过 n 字节的字符串截短，不切断字符，截过的末尾带省略号。
+// truncate 将超过 n 字节的字符串截短，不切断字符，截断后末尾追加省略号。
 func truncate(s string, n int) string {
 	if len(s) <= n {
 		return s

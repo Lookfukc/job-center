@@ -15,7 +15,7 @@
       "id": 1,
       "type": "timeseries",
       "title": "执行次数（每分钟）",
-      "description": "结束的执行，按状态分。几份中心加在一起。",
+      "description": "已结束的执行，按状态分类，统计所有中心实例。",
       "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
       "gridPos": { "h": 8, "w": 12, "x": 0, "y": 0 },
       "fieldConfig": {
@@ -40,7 +40,7 @@
       "id": 2,
       "type": "timeseries",
       "title": "成功率",
-      "description": "最近 5 分钟里成功的执行占全部结束的执行的比例。",
+      "description": "最近 5 分钟内成功的执行占全部已结束执行的比例。",
       "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
       "gridPos": { "h": 8, "w": 12, "x": 12, "y": 0 },
       "fieldConfig": {
@@ -66,8 +66,8 @@
     {
       "id": 3,
       "type": "timeseries",
-      "title": "此刻没跑完的执行",
-      "description": "排队中、执行中的执行数。「压着一分钟以上没跑」一直不是 0，说明执行器接不过来了。",
+      "title": "未结束的执行",
+      "description": "排队中和执行中的执行数。「排队超过 1 分钟」的执行持续大于 0 时，说明执行器处理能力不足。",
       "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
       "gridPos": { "h": 8, "w": 12, "x": 0, "y": 8 },
       "fieldConfig": {
@@ -89,7 +89,7 @@
         {
           "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
           "expr": "max by (app) (job_center_runs_overdue)",
-          "legendFormat": "压着一分钟以上没跑 · {{app}}",
+          "legendFormat": "排队超过 1 分钟 · {{app}}",
           "refId": "B"
         }
       ]
@@ -98,7 +98,7 @@
       "id": 4,
       "type": "timeseries",
       "title": "执行耗时（P50 / P95 / P99）",
-      "description": "一次执行用了多久，所有应用加在一起。",
+      "description": "单次执行耗时，统计所有应用。",
       "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
       "gridPos": { "h": 8, "w": 12, "x": 12, "y": 8 },
       "fieldConfig": {
@@ -134,7 +134,7 @@
       "id": 5,
       "type": "timeseries",
       "title": "任务数",
-      "description": "启用、停用、代码里已经没有了的任务。",
+      "description": "已启用、已停用、代码中已删除的任务。",
       "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
       "gridPos": { "h": 8, "w": 12, "x": 0, "y": 16 },
       "fieldConfig": {
@@ -158,7 +158,7 @@
       "id": 6,
       "type": "timeseries",
       "title": "执行器实例",
-      "description": "每个应用的实例数：在线、离线。",
+      "description": "各应用的执行器实例数：在线、离线。",
       "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
       "gridPos": { "h": 8, "w": 12, "x": 12, "y": 16 },
       "fieldConfig": {
@@ -182,7 +182,7 @@
       "id": 7,
       "type": "timeseries",
       "title": "告警（每小时）",
-      "description": "发出去的告警，按类型分。发送失败的告警不在这里，看右边两个数。",
+      "description": "已发送的告警，按类型分类。发送失败的告警见右侧两个面板。",
       "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
       "gridPos": { "h": 8, "w": 8, "x": 0, "y": 24 },
       "fieldConfig": {
@@ -252,7 +252,7 @@
       "id": 10,
       "type": "stat",
       "title": "调度主实例（应为 1）",
-      "description": "几份中心加起来应该正好是 1。是 0 说明没有人在调度，是 2 说明数据库的锁出了问题。",
+      "description": "所有中心实例合计应为 1。为 0 表示没有实例在调度，为 2 表示数据库锁异常。",
       "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
       "gridPos": { "h": 8, "w": 4, "x": 16, "y": 24 },
       "fieldConfig": {
@@ -275,8 +275,8 @@
     {
       "id": 11,
       "type": "stat",
-      "title": "调度多久没动了",
-      "description": "主实例最近一拍离现在多久。正常在 1 秒上下；一直涨说明调度卡住了。",
+      "title": "调度停顿时长",
+      "description": "主实例最近一次调度距今的时长。正常约为 1 秒；持续增长说明调度已停止。",
       "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
       "gridPos": { "h": 8, "w": 4, "x": 20, "y": 24 },
       "fieldConfig": {
@@ -301,7 +301,7 @@
       "id": 12,
       "type": "timeseries",
       "title": "请求（每秒）",
-      "description": "按状态码类别分。5xx 一直在涨要看中心的日志。",
+      "description": "按状态码类别分类。5xx 持续增长时，请检查中心日志。",
       "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
       "gridPos": { "h": 8, "w": 12, "x": 0, "y": 32 },
       "fieldConfig": {
@@ -325,7 +325,7 @@
       "id": 13,
       "type": "timeseries",
       "title": "进程内存（MB）",
-      "description": "每个中心进程堆上正在用的内存。",
+      "description": "每个中心进程堆内存的使用量。",
       "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
       "gridPos": { "h": 8, "w": 12, "x": 12, "y": 32 },
       "fieldConfig": {

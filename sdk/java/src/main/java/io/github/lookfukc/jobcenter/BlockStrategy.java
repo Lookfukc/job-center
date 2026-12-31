@@ -1,16 +1,16 @@
 package io.github.lookfukc.jobcenter;
 
-/** 阻塞策略：上一次还没跑完，这一次又到点了怎么办。 */
+/** 阻塞策略：上一次执行尚未结束时，本次触发如何处理。 */
 public enum BlockStrategy {
-    /** 排队，一个接一个跑（默认）。 */
+    /** 排队：依次执行（默认）。 */
     SERIAL("serial"),
-    /** 丢弃这一次。 */
+    /** 丢弃本次触发。 */
     DISCARD("discard"),
-    /** 终止上一次，跑这一次。 */
+    /** 覆盖：终止上一次执行，执行本次。 */
     COVER("cover"),
     /**
-     * 合并：最多留一次在等。已经有一次在等时，新的触发不另排一条，而是并进那一条，按最新的一次算。
-     * 适合「跑一次就把所有积压的处理掉」的任务：连续触发三次，最后只多跑一次。
+     * 合并：最多保留一次等待中的触发。已有一次在等待时，新的触发不另行排队，而是并入那一次，按最新一次计算。
+     * 适用于「执行一次即处理全部积压」的任务：连续触发三次，最终只多执行一次。
      */
     MERGE("merge");
 
@@ -20,12 +20,12 @@ public enum BlockStrategy {
         this.wire = wire;
     }
 
-    /** 报给中心的写法。 */
+    /** 上报给中心时使用的值。 */
     public String wire() {
         return wire;
     }
 
-    /** 按报给中心的写法找，找不到返回 null。 */
+    /** 按上报给中心的值查找，未找到时返回 null。 */
     public static BlockStrategy fromWire(String wire) {
         for (BlockStrategy b : values()) {
             if (b.wire.equals(wire)) {

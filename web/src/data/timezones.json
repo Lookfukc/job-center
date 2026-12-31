@@ -1,0 +1,101 @@
+[
+  {
+    "label": "通用",
+    "zones": [{ "value": "UTC", "label": "UTC 标准时间" }]
+  },
+  {
+    "label": "亚洲",
+    "zones": [
+      { "value": "Asia/Shanghai", "label": "中国 · 上海" },
+      { "value": "Asia/Hong_Kong", "label": "香港" },
+      { "value": "Asia/Macau", "label": "澳门" },
+      { "value": "Asia/Taipei", "label": "台北" },
+      { "value": "Asia/Tokyo", "label": "东京" },
+      { "value": "Asia/Seoul", "label": "首尔" },
+      { "value": "Asia/Singapore", "label": "新加坡" },
+      { "value": "Asia/Kuala_Lumpur", "label": "吉隆坡" },
+      { "value": "Asia/Bangkok", "label": "曼谷" },
+      { "value": "Asia/Jakarta", "label": "雅加达" },
+      { "value": "Asia/Manila", "label": "马尼拉" },
+      { "value": "Asia/Ho_Chi_Minh", "label": "胡志明市" },
+      { "value": "Asia/Yangon", "label": "仰光" },
+      { "value": "Asia/Dhaka", "label": "达卡" },
+      { "value": "Asia/Kolkata", "label": "印度 · 加尔各答" },
+      { "value": "Asia/Karachi", "label": "卡拉奇" },
+      { "value": "Asia/Dubai", "label": "迪拜" },
+      { "value": "Asia/Riyadh", "label": "利雅得" },
+      { "value": "Asia/Tehran", "label": "德黑兰" },
+      { "value": "Asia/Jerusalem", "label": "耶路撒冷" },
+      { "value": "Asia/Almaty", "label": "阿拉木图" },
+      { "value": "Asia/Tashkent", "label": "塔什干" }
+    ]
+  },
+  {
+    "label": "欧洲",
+    "zones": [
+      { "value": "Europe/London", "label": "伦敦" },
+      { "value": "Europe/Dublin", "label": "都柏林" },
+      { "value": "Europe/Lisbon", "label": "里斯本" },
+      { "value": "Europe/Paris", "label": "巴黎" },
+      { "value": "Europe/Berlin", "label": "柏林" },
+      { "value": "Europe/Madrid", "label": "马德里" },
+      { "value": "Europe/Rome", "label": "罗马" },
+      { "value": "Europe/Amsterdam", "label": "阿姆斯特丹" },
+      { "value": "Europe/Brussels", "label": "布鲁塞尔" },
+      { "value": "Europe/Vienna", "label": "维也纳" },
+      { "value": "Europe/Zurich", "label": "苏黎世" },
+      { "value": "Europe/Stockholm", "label": "斯德哥尔摩" },
+      { "value": "Europe/Oslo", "label": "奥斯陆" },
+      { "value": "Europe/Copenhagen", "label": "哥本哈根" },
+      { "value": "Europe/Helsinki", "label": "赫尔辛基" },
+      { "value": "Europe/Warsaw", "label": "华沙" },
+      { "value": "Europe/Prague", "label": "布拉格" },
+      { "value": "Europe/Budapest", "label": "布达佩斯" },
+      { "value": "Europe/Athens", "label": "雅典" },
+      { "value": "Europe/Istanbul", "label": "伊斯坦布尔" },
+      { "value": "Europe/Kiev", "label": "基辅" },
+      { "value": "Europe/Bucharest", "label": "布加勒斯特" },
+      { "value": "Europe/Moscow", "label": "莫斯科" }
+    ]
+  },
+  {
+    "label": "非洲",
+    "zones": [
+      { "value": "Africa/Cairo", "label": "开罗" },
+      { "value": "Africa/Johannesburg", "label": "约翰内斯堡" },
+      { "value": "Africa/Lagos", "label": "拉各斯" },
+      { "value": "Africa/Nairobi", "label": "内罗毕" },
+      { "value": "Africa/Casablanca", "label": "卡萨布兰卡" }
+    ]
+  },
+  {
+    "label": "美洲",
+    "zones": [
+      { "value": "America/New_York", "label": "纽约" },
+      { "value": "America/Chicago", "label": "芝加哥" },
+      { "value": "America/Denver", "label": "丹佛" },
+      { "value": "America/Phoenix", "label": "凤凰城" },
+      { "value": "America/Los_Angeles", "label": "洛杉矶" },
+      { "value": "America/Anchorage", "label": "安克雷奇" },
+      { "value": "America/Toronto", "label": "多伦多" },
+      { "value": "America/Vancouver", "label": "温哥华" },
+      { "value": "America/Mexico_City", "label": "墨西哥城" },
+      { "value": "America/Sao_Paulo", "label": "圣保罗" },
+      { "value": "America/Buenos_Aires", "label": "布宜诺斯艾利斯" },
+      { "value": "America/Santiago", "label": "圣地亚哥" },
+      { "value": "America/Lima", "label": "利马" },
+      { "value": "America/Bogota", "label": "波哥大" }
+    ]
+  },
+  {
+    "label": "大洋洲",
+    "zones": [
+      { "value": "Australia/Sydney", "label": "悉尼" },
+      { "value": "Australia/Melbourne", "label": "墨尔本" },
+      { "value": "Australia/Brisbane", "label": "布里斯班" },
+      { "value": "Australia/Perth", "label": "珀斯" },
+      { "value": "Pacific/Auckland", "label": "奥克兰" },
+      { "value": "Pacific/Fiji", "label": "斐济" }
+    ]
+  }
+]

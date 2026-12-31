@@ -9,10 +9,10 @@ function NotFound() {
         <Result
           status="404"
           title="404"
-          subTitle="这个页面不存在，或者已经挪走了"
+          subTitle="页面不存在或已迁移"
           extra={
             <Button type="primary" onClick={() => navigate("/overview")}>
-              回到概览
+              返回概览
             </Button>
           }
         />

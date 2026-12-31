@@ -4,9 +4,12 @@ import type { TableColumnsType } from "antd";
 import { PlusOutlined, ReloadOutlined } from "@ant-design/icons";
 import { appsApi, usersApi } from "@/api";
 import { errorMessage } from "@/api/request";
+import { useFetch } from "@/hooks/useFetch";
+import { useQueryState } from "@/hooks/useQueryState";
 import { DEFAULT_PERMS, PERM_PAGES, perm, permTitle } from "@/perms";
 import { useAuthStore } from "@/stores";
 import { fmtTime } from "@/utils/format";
+import { PAGE_SIZE, PAGE_SIZE_OPTIONS } from "@/utils/paging";
 import type { AdminProfile, UserInput } from "@/types/auth";
 import "./users.scss";
 
@@ -17,7 +20,7 @@ const ROLES = [
 
 const isAdmin = (r: AdminProfile) => r.role === "admin" || r.role === "";
 
-// 一个普通用户的功能勾选：按页面分组的一棵树。页面那一层只是分组，不带勾选框；勾的是页面下面的功能
+// 普通用户的功能选择：按菜单分组的树。菜单层只作分组，不带勾选框；勾选的是菜单下的功能
 const PERM_TREE = PERM_PAGES.map((p) => ({
   title: p.title,
   value: p.key,
@@ -26,7 +29,7 @@ const PERM_TREE = PERM_PAGES.map((p) => ({
   children: p.actions.map((a) => ({ title: a.title, value: perm(p.key, a.key), isLeaf: true })),
 }));
 
-// 勾了页面下的某个功能，这个页面的「查看」也带上：不然进了页面什么也看不到
+// 勾选菜单下的某个功能时，同时勾选该菜单的「查看」：否则打开菜单后无法看到任何内容
 function withViews(checked: string[] = []): string[] {
   const out = new Set(checked);
   checked.forEach((id) => {
@@ -36,7 +39,7 @@ function withViews(checked: string[] = []): string[] {
   return [...out];
 }
 
-// 重置密码时给一个 12 位的随机密码：只显示一次，由管理员交给对方
+// 重置密码时生成 12 位随机密码：只显示一次，由管理员转交给该用户
 function randomPassword() {
   const chars = "abcdefghijkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789";
   const buf = new Uint8Array(12);
@@ -47,30 +50,38 @@ function randomPassword() {
 export default function Users() {
   const { message } = AntdApp.useApp();
   const myId = useAuthStore((s) => s.user?.id);
-  const [list, setList] = useState<AdminProfile[] | null>(null);
+  const [params, patch] = useQueryState();
+  const keyword = params.get("keyword") ?? "";
+  const page = Number(params.get("page")) || 1;
+  const pageSize = Number(params.get("pageSize")) || PAGE_SIZE;
+  // 关键字在输入框中修改，按 Enter 键或点击搜索按钮后生效
+  const [draft, setDraft] = useState(keyword);
+  useEffect(() => setDraft(keyword), [keyword]);
+  const list = useFetch(() => usersApi.list({ page, pageSize, keyword }), [page, pageSize, keyword]);
+  const rows = list.data?.items ?? [];
+  const total = list.data?.total ?? 0;
   const [error, setError] = useState("");
-  const [keyword, setKeyword] = useState("");
   const [editing, setEditing] = useState<AdminProfile | "new" | null>(null);
   const [saving, setSaving] = useState(false);
   const [form] = Form.useForm<UserInput>();
   const role = Form.useWatch("role", form) ?? "user";
-  // 改的是不是当前登录的这个账号：自己的密码不在这里改，改了会把自己踢下线
+  // 是否正在编辑当前登录的用户：当前用户的密码不在此处修改，修改会使当前登录失效
   const editingSelf = !!editing && editing !== "new" && editing.id === myId;
 
   const apps = useAppNames();
 
-  const load = () => {
-    usersApi
-      .list()
-      .then((rows) => {
-        setList(rows);
-        setError("");
-      })
-      .catch((err) => setError(errorMessage(err, "用户没取到")));
+  const search = () => patch({ keyword: draft.trim() || null, page: null });
+  const resetFilter = () => {
+    setDraft("");
+    patch({ keyword: null, page: null });
   };
-  useEffect(load, []);
+  // 保存、删除等操作之后刷新列表
+  const reload = () => {
+    setError("");
+    list.refresh();
+  };
 
-  // 打开新建或者修改的窗口
+  // 打开新建或修改用户的弹窗
   const open = (who: AdminProfile | "new") => {
     setEditing(who);
     form.resetFields();
@@ -90,13 +101,13 @@ export default function Users() {
         await usersApi.create({ ...payload, userName: v.userName?.trim(), password: v.password });
         message.success("用户已创建");
       } else {
-        // 修改时填了密码就一起改：对方所有的登录失效，要重新登录
+        // 修改时填写了密码则一并修改：该用户的所有登录失效，需重新登录
         const pwd = v.password?.trim() ?? "";
         await usersApi.update(editing.id, pwd ? { ...payload, password: pwd } : payload);
-        message.success(pwd ? "已保存，密码也改了：对方需要重新登录" : "已保存");
+        message.success(pwd ? "已保存，密码已修改：该用户需重新登录" : "已保存");
       }
       setEditing(null);
-      load();
+      reload();
     } catch (err) {
       message.error(errorMessage(err, "保存失败"));
     } finally {
@@ -108,7 +119,7 @@ export default function Users() {
     try {
       await fn();
       message.success(done);
-      load();
+      reload();
     } catch (err) {
       message.error(errorMessage(err, `${what}失败`));
     }
@@ -118,7 +129,7 @@ export default function Users() {
     const pwd = randomPassword();
     Modal.confirm({
       title: `重置「${who.userName}」的密码`,
-      content: "重置之后对方所有的登录都会失效，要重新登录。",
+      content: "重置后该用户的所有登录均失效，需重新登录。",
       okText: "重置",
       onOk: async () => {
         await usersApi.resetPassword(who.id, pwd);
@@ -129,15 +140,13 @@ export default function Users() {
               <p>
                 新密码：<code className="mono">{pwd}</code>
               </p>
-              <p className="muted">只显示这一次，请马上交给对方。</p>
+              <p className="muted">仅显示一次，请立即转交给该用户。</p>
             </div>
           ),
         });
       },
     });
   };
-
-  const rows = (list ?? []).filter((r) => !keyword || r.userName.includes(keyword));
 
   const columns: TableColumnsType<AdminProfile> = [
     {
@@ -147,7 +156,7 @@ export default function Users() {
       render: (v: string, r) => (
         <span className="cell-inline">
           <span className="cell-main">{v}</span>
-          {r.id === myId && <Tag bordered={false}>当前账号</Tag>}
+          {r.id === myId && <Tag bordered={false}>当前用户</Tag>}
         </span>
       ),
     },
@@ -157,8 +166,8 @@ export default function Users() {
       dataIndex: "enabled",
       width: 80,
       render: (v: boolean, r) => (
-        <Tooltip title={r.id === myId ? "不能停用当前登录的账号" : undefined}>
-          <Switch size="small" checked={v} disabled={r.id === myId} onChange={(on) => run("停用", () => usersApi.update(r.id, { enabled: on }), on ? "已启用" : "已停用")} />
+        <Tooltip title={r.id === myId ? "当前登录的用户无法停用" : undefined}>
+          <Switch size="small" checked={v} disabled={r.id === myId} onChange={(on) => run(on ? "启用" : "停用", () => usersApi.update(r.id, { enabled: on }), on ? "已启用" : "已停用")} />
         </Tooltip>
       ),
     },
@@ -168,7 +177,7 @@ export default function Users() {
       width: 180,
       render: (v: string[] | undefined, r) => {
         if (isAdmin(r)) return <span className="muted">全部</span>;
-        if (!v || v.length === 0) return <span className="cell-note">没有勾选</span>;
+        if (!v || v.length === 0) return <span className="cell-note">未勾选</span>;
         return (
           <Tooltip title={v.map(permTitle).join("、")}>
             <span className="ellipsis">{v.length} 项</span>
@@ -182,7 +191,7 @@ export default function Users() {
       width: 160,
       render: (v: string[] | undefined, r) => {
         if (isAdmin(r)) return <span className="muted">全部应用</span>;
-        if (!v || v.length === 0) return <span className="cell-note">没有勾选</span>;
+        if (!v || v.length === 0) return <span className="cell-note">未勾选</span>;
         return (
           <Tooltip title={v.join("、")}>
             <span className="ellipsis">{v.join("、")}</span>
@@ -205,8 +214,8 @@ export default function Users() {
             重置密码
           </Button>
           <Popconfirm
-            title="删除这个用户？"
-            description="它马上不能再登录，做过的操作记录留着。"
+            title="确认删除该用户？"
+            description="该用户将立即无法登录，操作日志保留。"
             onConfirm={() => run("删除", () => usersApi.remove(r.id), "已删除")}
             okText="删除"
             okButtonProps={{ danger: true }}
@@ -226,10 +235,9 @@ export default function Users() {
       <div className="page-head">
         <div>
           <h1 className="page-title">用户管理</h1>
-          <p className="page-sub">登录控制台的账号。管理员有全部菜单权限和应用权限；普通用户按勾选来</p>
         </div>
         <div className="page-actions">
-          <Button icon={<ReloadOutlined />} onClick={load}>
+          <Button icon={<ReloadOutlined />} onClick={reload}>
             刷新
           </Button>
           <Button type="primary" icon={<PlusOutlined />} onClick={() => open("new")}>
@@ -238,27 +246,51 @@ export default function Users() {
         </div>
       </div>
 
-      {error && (
-        <Alert className="notice" type="error" showIcon message={error} action={<Button size="small" onClick={load}>重试</Button>} />
+      {(error || list.error) && (
+        <Alert
+          className="notice"
+          type="error"
+          showIcon
+          message={error || errorMessage(list.error, "用户列表加载失败")}
+          action={
+            <Button size="small" onClick={reload}>
+              重试
+            </Button>
+          }
+        />
       )}
 
       <div className="list-card">
         <div className="toolbar">
-          <span className="toolbar-label">用户名</span>
-          <Input allowClear placeholder="按用户名找" value={keyword} onChange={(e) => setKeyword(e.target.value.trim())} style={{ width: 220 }} />
+          <span className="filter">
+            <span className="toolbar-label">用户名</span>
+            <Input allowClear placeholder="按用户名搜索" value={draft} onChange={(e) => setDraft(e.target.value)} onPressEnter={search} style={{ width: 220 }} />
+          </span>
+          <Button type="primary" onClick={search}>
+            查询
+          </Button>
+          <Button onClick={resetFilter}>重置</Button>
           <span className="toolbar-spacer" />
-          <span className="toolbar-count">共 {(list ?? []).length} 个</span>
+          <span className="toolbar-count">共 {total} 个</span>
         </div>
         <Table<AdminProfile>
           rowKey="id"
           size="middle"
           tableLayout="fixed"
           scroll={{ x: 1000 }}
-          loading={list === null && !error}
+          loading={list.loading}
           dataSource={rows}
           columns={columns}
-          pagination={false}
-          locale={{ emptyText: keyword ? "没有匹配的用户" : "还没有用户" }}
+          pagination={{
+            current: page,
+            pageSize,
+            total,
+            showSizeChanger: true,
+            pageSizeOptions: PAGE_SIZE_OPTIONS,
+            showTotal: (n) => `共 ${n} 个`,
+            onChange: (p, s) => patch({ page: p > 1 ? String(p) : null, pageSize: s !== PAGE_SIZE ? String(s) : null }),
+          }}
+          locale={{ emptyText: keyword ? "无匹配的用户" : "暂无用户" }}
         />
       </div>
 
@@ -273,11 +305,11 @@ export default function Users() {
         width={620}
       >
         <Form form={form} layout="vertical" requiredMark={false} onFinish={save} disabled={saving}>
-          <Form.Item name="userName" label="用户名" rules={[{ required: true, whitespace: true, message: "给这个账号起个名字" }]}>
+          <Form.Item name="userName" label="用户名" rules={[{ required: true, whitespace: true, message: "请输入用户名" }]}>
             <Input disabled={editing !== "new"} maxLength={32} autoComplete="off" />
           </Form.Item>
           {editingSelf ? (
-            <Form.Item label="密码" extra="自己的密码在右上角头像菜单的「修改密码」里改">
+            <Form.Item label="密码" extra="当前用户的密码在右上角头像菜单的「修改密码」中修改">
               <Input value="••••••••" disabled readOnly />
             </Form.Item>
           ) : (
@@ -285,15 +317,15 @@ export default function Users() {
               name="password"
               label="密码"
               rules={[
-                ...(editing === "new" ? [{ required: true, whitespace: true, message: "设置一个密码" }] : []),
-                { pattern: /^\S*$/, message: "密码里不能有空白字符" },
+                ...(editing === "new" ? [{ required: true, whitespace: true, message: "请输入密码" }] : []),
+                { pattern: /^\S*$/, message: "密码不得包含空白字符" },
               ]}
-              extra={editing === "new" ? undefined : "不填就不改。填了就改密码，对方需要重新登录"}
+              extra={editing === "new" ? undefined : "留空则不修改；填写后修改密码，该用户需重新登录"}
             >
               <Input.Password autoComplete="new-password" />
             </Form.Item>
           )}
-          <Form.Item name="role" label="角色" extra={role === "admin" ? "管理员有全部菜单权限和应用权限，不用再勾" : undefined}>
+          <Form.Item name="role" label="角色" extra={role === "admin" ? "管理员拥有全部菜单权限和应用权限，无需勾选" : undefined}>
             <Select options={ROLES} />
           </Form.Item>
           {role !== "admin" && (
@@ -304,12 +336,12 @@ export default function Users() {
                   showCheckedStrategy={TreeSelect.SHOW_ALL}
                   treeDefaultExpandAll
                   listHeight={480}
-                  placeholder="勾上这个账号能打开的菜单、能做的操作"
+                  placeholder="选择该用户可打开的菜单和可执行的操作"
                   treeData={PERM_TREE}
                   maxTagCount="responsive"
                   classNames={{ popup: { root: "perm-tree" } }}
                   tagRender={({ value, label, closable, onClose }) =>
-                    // 勾多了折起来的那个「+ N」也走这里，它没有编号，只有一段文字
+                    // 勾选项较多时折叠显示的「+ N」也经过此处，该标签不含权限编号，仅有文本
                     typeof value === "string" ? (
                       <Tag closable={closable} onClose={onClose} bordered={false}>
                         {permTitle(value)}
@@ -320,11 +352,11 @@ export default function Users() {
                     }
                 />
               </Form.Item>
-              <Form.Item name="apps" label="应用权限" extra="应用清单是接入进来的应用。还没接入的应用可以直接敲名字">
+              <Form.Item name="apps" label="应用权限" extra="应用列表为已接入的应用；未接入的应用可直接输入名称">
                 <Select
                   mode="tags"
                   tokenSeparators={[",", " "]}
-                  placeholder="不勾就什么应用都看不到"
+                  placeholder="不选择则无法查看任何应用"
                   options={apps.map((a) => ({ value: a, label: a }))}
                   maxTagCount="responsive"
                 />
@@ -337,7 +369,7 @@ export default function Users() {
   );
 }
 
-// 接入进来的应用的名字：勾应用时备选
+// 已接入应用的名称：作为应用权限的候选项
 function useAppNames() {
   const [apps, setApps] = useState<string[]>([]);
   useEffect(() => {

@@ -6,7 +6,7 @@ export interface Result<T = unknown> {
   details?: unknown;
 }
 
-// 分页列表的响应：这一页的条目、符合条件的总数、页码。
+// 分页列表的响应：当前页的条目、符合条件的总数、页码。
 export interface PageData<T> {
   items: T[];
   total: number;

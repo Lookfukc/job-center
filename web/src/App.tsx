@@ -5,8 +5,8 @@ import { RouterProvider } from "react-router-dom";
 import router from "./router";
 import { ThemeProvider, useThemeContext } from "./contexts/ThemeContext";
 
-// antd 的配色跟着全局主题走：深空深色 / 云白浅色。
-// 这里的取值和 container.scss 里的 --tl-* 变量是同一套，改一处要同时改另一处。
+// antd 的配色随全局主题切换：深空深色 / 云白浅色。
+// 此处的取值与 container.scss 中的 --tl-* 变量相同，修改一处须同时修改另一处。
 
 const FONT =
   '-apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans SC", Roboto, "Helvetica Neue", Arial, sans-serif, "Apple Color Emoji", "Segoe UI Emoji"';

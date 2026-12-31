@@ -3,7 +3,7 @@ package io.github.lookfukc.jobcenter;
 import java.time.Duration;
 
 /**
- * 一个任务的登记信息。声明成 Spring bean（类型是 {@code JobDefinition}）就会被自动收集，不用写注解。
+ * 一个任务的注册信息。声明为 Spring bean（类型为 {@code JobDefinition}）后自动收集，无需标注注解。
  *
  * <pre>{@code
  * @Bean
@@ -14,16 +14,16 @@ import java.time.Duration;
  *             .timeout(Duration.ofMinutes(5))
  *             .handler(ctx -> {
  *                 ctx.logger().info("开始清理");
- *                 return "清理完";
+ *                 return "清理完成";
  *             })
  *             .build();
  * }
  * }</pre>
  *
- * <p>登记时的校验规则和 {@link JobCenterJob} 一样，不合规直接抛 IllegalArgumentException。
+ * <p>注册时的校验规则与 {@link JobCenterJob} 相同，不符合规则时直接抛出 IllegalArgumentException。
  */
 public final class JobDefinition {
-    /** 任务方法：拿到上下文，返回结果（可以是 null）或者抛异常。 */
+    /** 任务方法：接收上下文，返回结果（可以为 null）或抛出异常。 */
     @FunctionalInterface
     public interface Handler {
         String handle(JobContext ctx) throws Exception;
@@ -103,7 +103,7 @@ public final class JobDefinition {
         return handler;
     }
 
-    /** 重新起一个 builder，带着现在的值。 */
+    /** 基于当前值创建一个新的 builder。 */
     public Builder toBuilder() {
         return new Builder(this);
     }
@@ -113,7 +113,7 @@ public final class JobDefinition {
         return "JobDefinition[" + name + "]";
     }
 
-    /** 不校验就建出来，校验在登记的时候做。 */
+    /** 创建对象时不校验，校验在注册时进行。 */
     public static final class Builder {
         private String name = "";
         private String title = "";

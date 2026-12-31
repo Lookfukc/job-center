@@ -1,18 +1,18 @@
-// 接入 job-center 的最小例子：两个任务，一个每 10 秒跑一次，一个只能手动执行。
+// 接入 job-center 的最小示例：两个任务，一个每 10 秒执行一次，一个仅支持手动执行。
 //
-// 先起一个调度中心，再设好环境变量运行：
+// 先启动调度中心，再设置环境变量后运行：
 //
 //	set JOB_CENTER_SERVER=http://127.0.0.1:8080
 //	set JOB_CENTER_APP=demo
-//	set JOB_CENTER_EXECUTOR_TOKEN=和中心一样的接入令牌（至少 16 位）
+//	set JOB_CENTER_EXECUTOR_TOKEN=与中心配置相同的执行器令牌（至少 16 位）
 //	set JOB_CENTER_EXECUTOR_ADVERTISE=127.0.0.1:9700
 //
 //	go run ./example
 //
-// 最后一个变量是中心回调本程序用的地址，中心要能访问到它。不设的话程序自己挑一块网卡上的地址，
-// 挑错了（容器里、有多块网卡时）就在中心的「执行器」页面上把任务下发给它，会一直连不上。
+// 最后一个变量是中心回调本程序使用的地址，中心须能访问该地址。未设置时程序自行选取一块网卡上的地址；
+// 选取错误时（容器中或多网卡环境），中心在控制台「执行器」页下发任务会一直无法连接。
 //
-// 配置写在程序自己的配置文件里时，main 的开头改成把那一段交给 jobcenter.Configure，见 README 的「配置」。
+// 配置写在程序自身的配置文件中时，在 main 开头改为将该配置段交给 jobcenter.Configure，见 README 的「配置」。
 package main
 
 import (
@@ -27,9 +27,9 @@ import (
 	jobcenter "github.com/Lookfukc/job-center/sdk/go"
 )
 
-// main 里只管启动。配置（中心在哪、我是谁、令牌）从环境变量读，执行器在启动时才建。
+// main 只负责启动。配置（中心地址、应用名、令牌）从环境变量读取，执行器在启动时创建。
 //
-// Run 一直跑到按 Ctrl+C 或收到 SIGTERM：那时先不再接新任务，等正在跑的任务做完（最多 10 秒）再退出。
+// Run 运行至按下 Ctrl+C 或收到 SIGTERM：此时先停止接收新任务，等待运行中的任务结束（最多 10 秒）后退出。
 func main() {
 	if err := jobcenter.Run(); err != nil {
 		slog.Error("执行器退出", "err", err)
@@ -37,9 +37,9 @@ func main() {
 	}
 }
 
-// 任务放在各自的业务代码里，每个任务一行登记。这里为了例子放在一个文件里。
+// 任务放在各自的业务代码中，每个任务一行注册。本示例为便于演示放在同一个文件中。
 func init() {
-	// 每 10 秒报一次数。失败后隔 5 秒重试，最多两次。
+	// 每 10 秒上报一次数字。失败后间隔 5 秒重试，最多两次。
 	jobcenter.MustRegister(jobcenter.Job{
 		Name:          "tick",
 		Title:         "报数",
@@ -51,22 +51,22 @@ func init() {
 			log := jobcenter.Logger(ctx)
 			log.Info("报数", "执行编号", jobcenter.RunID(ctx), "第几次", jobcenter.Attempt(ctx))
 			if n := rand.Intn(5); n == 0 {
-				return "", fmt.Errorf("随机失败（这次抽到 %d）", n)
+				return "", fmt.Errorf("随机失败（本次随机数为 %d）", n)
 			}
-			return fmt.Sprintf("第 %d 次，抽到了数", jobcenter.Attempt(ctx)), nil
+			return fmt.Sprintf("第 %d 次，随机数非 0", jobcenter.Attempt(ctx)), nil
 		},
 	})
 
-	// 不定时：在页面上点「立即执行」才跑，参数也由点的那一下给。
+	// 不按定时触发：仅在控制台手动执行时运行，参数由手动执行时传入。
 	jobcenter.MustRegister(jobcenter.Job{
 		Name:  "greet",
 		Title: "打招呼",
 		Run: func(ctx context.Context) (string, error) {
 			name := jobcenter.Param(ctx)
 			if name == "" {
-				return "", errors.New("没给参数：在页面上填要打招呼的名字")
+				return "", errors.New("缺少参数：在控制台填写要打招呼的名字")
 			}
-			// 耗时的操作把 ctx 传下去。到了超时时间、有人点了终止，ctx 会被取消，操作跟着停下。
+			// 耗时操作须传递 ctx。到达超时时间或任务被终止时，ctx 会被取消，操作随之停止。
 			if err := wave(ctx); err != nil {
 				return "", err
 			}

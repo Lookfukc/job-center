@@ -20,7 +20,7 @@ const (
 	apiFeishuHook = "https://open.feishu.cn/open-apis/bot/v2/hook/abc"
 )
 
-// mailBox 存假 SMTP 服务器收到的最后一封信。
+// mailBox 保存模拟 SMTP 服务器收到的最后一封邮件。
 type mailBox struct {
 	mu   sync.Mutex
 	body string
@@ -32,7 +32,7 @@ func (b *mailBox) text() string {
 	return b.body
 }
 
-// fakeSMTP 是最小的 SMTP 服务器：什么命令都答应，把收到的信放进 box。
+// fakeSMTP 启动一个最小化的 SMTP 服务器：接受所有命令，将收到的邮件保存到 box。
 func fakeSMTP(t *testing.T) (host string, port int, box *mailBox) {
 	t.Helper()
 	box = &mailBox{}
@@ -86,18 +86,18 @@ func fakeSMTP(t *testing.T) (host string, port int, box *mailBox) {
 	return host, port, box
 }
 
-// mailText 是一封信里的正文（解码之后的文字）。
+// mailText 返回邮件正文（解码后的文本）。
 func mailText(t *testing.T, raw string) string {
 	t.Helper()
 	_, body, _ := strings.Cut(raw, "\n\n")
 	dec, err := base64.StdEncoding.DecodeString(strings.ReplaceAll(body, "\n", ""))
 	if err != nil {
-		t.Fatalf("信的正文解不开: %v\n%s", err, raw)
+		t.Fatalf("邮件正文解码失败: %v\n%s", err, raw)
 	}
 	return string(dec)
 }
 
-// subjectOf 是一封信的主题（解码之后的文字）。
+// subjectOf 返回邮件主题（解码后的文本）。
 func subjectOf(t *testing.T, raw string) string {
 	t.Helper()
 	for _, line := range strings.Split(raw, "\n") {
@@ -113,19 +113,19 @@ func subjectOf(t *testing.T, raw string) string {
 	return ""
 }
 
-// 告警的接口：读出来的密钥和密码是打码的、留空保存就是不改、测试消息按页面上的设置发、告警记录列得出来。
+// 告警接口：读取的密钥和密码已脱敏、留空保存表示不修改、测试消息按控制台提交的设置发送、告警记录可以列出。
 func TestAlertAPI(t *testing.T) {
 	a, r := newTestAPI(t)
 	token := login(t, r)
 
 	if code, _ := call(t, r, http.MethodGet, "/api/v1/alerts/settings", "", nil); code != http.StatusUnauthorized {
-		t.Fatalf("没登录不应能读告警设置: %d", code)
+		t.Fatalf("未登录不应能读取告警设置: %d", code)
 	}
-	// 还没保存过：是默认值
+	// 尚未保存：返回默认值
 	code, body := call(t, r, http.MethodGet, "/api/v1/alerts/settings", token, nil)
 	st := data(t, body)
 	if code != http.StatusOK || st["failStreak"] != float64(1) || st["silenceMinutes"] != float64(30) {
-		t.Fatalf("默认的告警设置不对: %d %v", code, body)
+		t.Fatalf("默认的告警设置不正确: %d %v", code, body)
 	}
 
 	mailHost, mailPort, box := fakeSMTP(t)
@@ -154,53 +154,53 @@ func TestAlertAPI(t *testing.T) {
 	feishu, _ := st["feishu"].(map[string]any)
 	email, _ := st["email"].(map[string]any)
 	if feishu["secret"] != "" || feishu["secretSet"] != true || email["password"] != "" || email["passwordSet"] != true {
-		t.Fatalf("读回来的密钥和密码应当是打码的: %v", st)
+		t.Fatalf("读取到的密钥和密码应为脱敏值: %v", st)
 	}
 
-	// 不合法的设置不收：400，说明原因
+	// 不合法的设置被拒绝：返回 400 并说明原因
 	for _, c := range []struct {
 		name   string
 		mutate func(m map[string]any)
 		want   string
 	}{
-		{"静默时间太长", func(m map[string]any) { m["silenceMinutes"] = 20000 }, "silenceMinutes"},
-		{"飞书的地址不对", func(m map[string]any) {
+		{"静默时间过长", func(m map[string]any) { m["silenceMinutes"] = 20000 }, "silenceMinutes"},
+		{"飞书地址不正确", func(m map[string]any) {
 			m["feishu"].(map[string]any)["enabled"] = true
 			m["feishu"].(map[string]any)["webhook"] = "https://example.com/hook"
-		}, "Webhook 地址不对"},
-		{"邮件开了没填服务器", func(m map[string]any) { m["email"].(map[string]any)["host"] = "" }, "SMTP 服务器没填"},
-		{"收件人地址不对", func(m map[string]any) { m["email"].(map[string]any)["recipients"] = []string{"not-an-address"} }, "收件人"},
+		}, "Webhook 地址"},
+		{"邮件已启用但未填写服务器", func(m map[string]any) { m["email"].(map[string]any)["host"] = "" }, "SMTP 服务器"},
+		{"收件人地址不合法", func(m map[string]any) { m["email"].(map[string]any)["recipients"] = []string{"not-an-address"} }, "收件人"},
 	} {
 		bad := clone()
 		c.mutate(bad)
 		if code, body := call(t, r, http.MethodPut, "/api/v1/alerts/settings", token, bad); code != http.StatusBadRequest || !strings.Contains(str(body, "msg"), c.want) {
-			t.Errorf("%s: 应当 400 并说明原因: %d %v", c.name, code, body)
+			t.Errorf("%s: 应返回 400 并说明原因: %d %v", c.name, code, body)
 		}
 	}
 
-	// 密钥和密码留空再存一次：库里那个还在
+	// 密钥和密码留空再次保存：数据库中的值保持不变
 	code, body = call(t, r, http.MethodPut, "/api/v1/alerts/settings", token, clone())
 	feishu, _ = data(t, body)["feishu"].(map[string]any)
 	if code != http.StatusOK || feishu["secretSet"] != true {
-		t.Fatalf("留空保存应当沿用原来的密钥: %d %v", code, body)
+		t.Fatalf("留空保存应沿用原有密钥: %d %v", code, body)
 	}
 
-	// 测试消息：按页面上的设置发，不用先保存。邮件发到假服务器上
+	// 测试消息：按控制台提交的设置发送，无需先保存。邮件发送到模拟服务器
 	code, body = call(t, r, http.MethodPost, "/api/v1/alerts/test", token, map[string]any{"settings": in, "channel": "email"})
-	if code != http.StatusOK || !strings.Contains(box.text(), "To: a@example.com") || !strings.HasPrefix(mailText(t, box.text()), "收到这一条") {
-		t.Fatalf("发测试消息: %d %v\n收到的信:\n%s", code, body, box.text())
+	if code != http.StatusOK || !strings.Contains(box.text(), "To: a@example.com") || !strings.Contains(mailText(t, box.text()), "job-center") {
+		t.Fatalf("发送测试消息: %d %v\n收到的邮件:\n%s", code, body, box.text())
 	}
 	if code, body := call(t, r, http.MethodPost, "/api/v1/alerts/test", token, map[string]any{"settings": in, "channel": "sms"}); code != http.StatusBadRequest {
-		t.Fatalf("没有的渠道应当 400: %d %v", code, body)
+		t.Fatalf("不存在的渠道应返回 400: %d %v", code, body)
 	}
 	wrong := clone()
 	wrong["wecom"].(map[string]any)["webhook"] = "https://example.com/x"
 	if code, body := call(t, r, http.MethodPost, "/api/v1/alerts/test", token, map[string]any{"settings": wrong, "channel": "wecom"}); code != http.StatusBadRequest ||
-		!strings.Contains(str(body, "msg"), "Webhook 地址不对") {
-		t.Fatalf("机器人地址不对时不该发: %d %v", code, body)
+		!strings.Contains(str(body, "msg"), "Webhook 地址") {
+		t.Fatalf("机器人地址不正确时不应发送: %d %v", code, body)
 	}
 
-	// 执行失败会进告警：开了「第一次失败就通知」，邮件是启用的，所以发出去
+	// 执行失败产生告警：已开启「首次失败即通知」，邮件已启用，因此发送
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	go a.alerts.Run(ctx)
@@ -214,34 +214,34 @@ func TestAlertAPI(t *testing.T) {
 		rows = pageItems(t, body)
 	}
 	if len(rows) != 1 || str(rows[0], "title") != "任务失败：calc" || str(rows[0], "kind") != "fail" {
-		t.Fatalf("任务失败应当记一条告警并发出去: %v", rows)
+		t.Fatalf("任务失败应记录一条告警并发送: %v", rows)
 	}
 	if text := mailText(t, box.text()); subjectOf(t, box.text()) != "【调度中心告警】任务失败：calc" || !strings.Contains(text, "任务：calc") ||
 		!strings.Contains(text, "连续失败：1 次") || !strings.Contains(text, "错误：boom") {
-		t.Fatalf("告警邮件的内容不对: 主题 %q\n%s", subjectOf(t, box.text()), text)
+		t.Fatalf("告警邮件内容不正确: 主题 %q\n%s", subjectOf(t, box.text()), text)
 	}
-	// 按类型、按出事时间筛
+	// 按类型、按发生时间筛选
 	inAnHour := time.Now().UTC().Add(time.Hour).Format(time.RFC3339)
 	for q, want := range map[string]float64{
 		"kind=fail":                  1,
 		"kind=recover":               0,
-		"kind=fail&from=" + inAnHour: 0, // 一小时以后才出事的：没有
-		"kind=fail&to=" + inAnHour:   1, // 到一小时以前为止出的事：有
+		"kind=fail&from=" + inAnHour: 0, // from 在一小时后：无
+		"kind=fail&to=" + inAnHour:   1, // to 在一小时后：有
 	} {
 		_, body = call(t, r, http.MethodGet, "/api/v1/alerts/events?"+q, token, nil)
 		if total, _ := data(t, body)["total"].(float64); total != want {
-			t.Errorf("按 %s 筛应当有 %v 条，实际 %v", q, want, total)
+			t.Errorf("按 %s 筛选应有 %v 条，实际 %v", q, want, total)
 		}
 	}
-	for q, want := range map[string]string{"kind=whatever": "kind 只能是", "from=yesterday": "from 要写成"} {
+	for q, want := range map[string]string{"kind=whatever": "kind 只能是", "from=yesterday": "from 必须是"} {
 		if code, body := call(t, r, http.MethodGet, "/api/v1/alerts/events?"+q, token, nil); code != http.StatusBadRequest || !strings.Contains(str(body, "msg"), want) {
-			t.Errorf("%s 不合法应当 400: %d %v", q, code, body)
+			t.Errorf("%s 不合法应返回 400: %d %v", q, code, body)
 		}
 	}
 	if code, _ := call(t, r, http.MethodGet, "/api/v1/alerts/events?status=whatever", token, nil); code != http.StatusBadRequest {
-		t.Fatalf("status 不合法应当 400: %d", code)
+		t.Fatalf("status 不合法应返回 400: %d", code)
 	}
 	if code, _ := call(t, r, http.MethodGet, "/api/v1/alerts/events", "", nil); code != http.StatusUnauthorized {
-		t.Fatalf("没登录不应能看告警记录: %d", code)
+		t.Fatalf("未登录不应能查看告警记录: %d", code)
 	}
 }

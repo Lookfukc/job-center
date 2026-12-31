@@ -1,8 +1,8 @@
-// job-center 是定时任务调度中心：一个进程、一个端口、一份配置。
+// job-center 是定时任务调度中心：单个进程、单个端口、单个配置文件。
 //
-// 它按任务配置的时间表把任务派给执行器，记下每次执行的结果和日志。控制台页面、管理接口和执行器接入接口
-// 都在同一个端口上，数据存在关系数据库里。自动建档、时区、日志保留天数这些跟着各个应用走，由业务程序
-// 在自己的执行器配置里写，随心跳报上来；调度中心自己的配置只有地址、数据库和账号这几项。
+// 调度中心按任务配置的定时表达式将任务下发给执行器，并记录每次执行的结果和日志。控制台、管理接口和执行器接口
+// 共用同一个端口，数据存储在关系数据库中。自动注册、时区、日志保留天数等设置随应用生效，由业务程序写入
+// 各自的执行器配置，随心跳上报；调度中心自身的配置仅包括监听地址、数据库、管理员账号和执行器令牌。
 package main
 
 import (
@@ -20,7 +20,7 @@ import (
 	"strings"
 	"syscall"
 	"time"
-	// 把时区数据库编进二进制：镜像里没有 /usr/share/zoneinfo，业务程序在执行器配置里写的 timezone 照样认得。
+	// 将时区数据库编入二进制：镜像中没有 /usr/share/zoneinfo，执行器配置中的 timezone 仍可识别。
 	_ "time/tzdata"
 
 	"github.com/gin-gonic/gin"
@@ -37,21 +37,22 @@ import (
 	"github.com/Lookfukc/job-center/internal/logging"
 	"github.com/Lookfukc/job-center/internal/metrics"
 	"github.com/Lookfukc/job-center/internal/model"
+	"github.com/Lookfukc/job-center/internal/report"
 	"github.com/Lookfukc/job-center/internal/runs"
 	"github.com/Lookfukc/job-center/internal/scheduler"
 	"github.com/Lookfukc/job-center/internal/store"
 )
 
-var version = "0.6.1"
+var version = "0.7.0"
 
-// usage 是命令行的用法，-h 和参数写错时打印。
+// usage 是命令行用法说明，-h 或参数错误时输出。
 const usage = `用法：
   job-center [-c 配置文件]                        启动
-  job-center healthcheck [监听地址] [-c 配置文件]   探一下健康检查接口：通返回 0，不通返回 1
+  job-center healthcheck [监听地址] [-c 配置文件]   检查健康检查接口：正常返回 0，异常返回 1
   job-center version                             打印版本
 
-  -c  配置文件的路径。不带的话先找启动目录下的 config.yaml，再找 /etc/job-center/config.yaml；
-      都没有就只用环境变量。每一项都可以用环境变量给（JOB_CENTER_ADMIN_PASSWORD 这样），环境变量优先。
+  -c  配置文件路径。未指定时依次查找启动目录下的 config.yaml 和 /etc/job-center/config.yaml；
+      均不存在时仅使用环境变量。每一项均可通过环境变量设置（如 JOB_CENTER_ADMIN_PASSWORD），环境变量优先。
 `
 
 func main() {
@@ -73,7 +74,7 @@ func main() {
 	os.Exit(run(args))
 }
 
-// flags 解析命令行上的 -c，返回配置文件的路径（不带 -c 就是空串，表示自己去找）和 -c 之外那个不带横线的参数（没有就是空串）。
+// flags 解析命令行中的 -c，返回配置文件路径（未指定 -c 时为空串，表示自动查找）和 -c 之外的位置参数（不存在时为空串）。
 func flags(args []string) (path, arg string, err error) {
 	fs := flag.NewFlagSet("job-center", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
@@ -82,12 +83,12 @@ func flags(args []string) (path, arg string, err error) {
 		return "", "", err
 	}
 	if fs.NArg() > 1 {
-		return "", "", fmt.Errorf("参数不认识: %s", strings.Join(fs.Args()[1:], " "))
+		return "", "", fmt.Errorf("未知参数：%s", strings.Join(fs.Args()[1:], " "))
 	}
 	return path, fs.Arg(0), nil
 }
 
-// 参数写错时打印用法，返回退出码 2；带了 -h 只打印用法，返回 0。
+// badFlags 在参数错误时输出用法并返回退出码 2；指定 -h 时仅输出用法，返回 0。
 func badFlags(err error) int {
 	fmt.Fprintln(os.Stderr, "job-center:", err)
 	fmt.Fprint(os.Stderr, usage)
@@ -97,21 +98,21 @@ func badFlags(err error) int {
 	return 2
 }
 
-// run 是启动到退出的全过程，返回进程退出码。
+// run 执行从启动到退出的完整流程，返回进程退出码。
 func run(args []string) int {
 	path, extra, err := flags(args)
 	if err != nil {
 		return badFlags(err)
 	}
 	if extra != "" {
-		return badFlags(fmt.Errorf("参数不认识: %s", extra))
+		return badFlags(fmt.Errorf("未知参数：%s", extra))
 	}
 	cfg, err := config.Load(path)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "job-center:", err)
 		return 1
 	}
-	// 日志级别写死 info：中心的日志只有启动信息和出错原因，要细的是各个任务的执行日志，在页面上看
+	// 日志级别固定为 info：中心日志仅包含启动信息和错误原因；详细的任务执行日志在控制台查看
 	log := logging.New("info", "text")
 	slog.SetDefault(log)
 	gin.SetMode(gin.ReleaseMode)
@@ -141,25 +142,30 @@ func run(args []string) int {
 	}
 
 	client := executor.NewClient(cfg.ExecutorToken)
-	settings := apps.New(db) // 各应用的设置随心跳报上来：自动建档、时区、保留天数
+	// 各应用的设置随心跳上报：自动注册、时区、保留天数
+	settings := apps.New(db)
 	jobsSvc := jobs.New(db, log, settings, instance)
 	runsSvc := runs.New(db, log, client)
-	jobsSvc.Killer = runsSvc.KillRemote // 停用、删除、覆盖执行时，通知执行器停手
+	jobsSvc.Killer = runsSvc.KillRemote // 停用、删除、覆盖执行时通知执行器终止执行
 	alertSvc := alert.New(db, log, settings, jobs.LiveAfter)
 	sched := scheduler.New(db, log, client, jobsSvc, runsSvc, settings, instance, time.Second)
-	alertSvc.Leader = sched.Leading // 告警只由主实例发，几份中心不会各发一遍
+	alertSvc.Leader = sched.Leading // 告警仅由主实例发送，多个中心实例不会重复发送
+	reports := report.New(db, log, runsSvc, alertSvc)
+	reports.Leading = sched.Leading // 报表定时发送同样仅由主实例执行
 
-	// 指标：结束的执行、告警、调度每一拍都数进去，随库走的数字在有人看 /metrics 的时候现查
+	// 指标：统计结束的执行、告警和每一拍调度；随数据库变化的数据在访问 /metrics 时实时查询
 	met := metrics.New(version)
 	met.Attach(db, sched.Leading, jobs.LiveAfter)
 	sched.OnTick = met.Tick
 	alertSvc.OnEvent = met.AlertEvent
-	runsSvc.OnFinished = func(run *model.JobRun, retried bool) { // 一次执行结束了：先数进指标，再交给告警判断要不要通知
+	// 一次执行结束：先计入指标，再由告警服务判断是否发送通知
+	runsSvc.OnFinished = func(run *model.JobRun, retried bool) {
 		met.RunFinished(run, retried)
 		alertSvc.RunFinished(run, retried)
 	}
 
-	auditSvc := audit.New(db, log) // 控制台上的操作记进库，「操作记录」页能查到
+	// 控制台的操作写入数据库，供操作日志页查询
+	auditSvc := audit.New(db, log)
 	a := api.New(cfg, log, version, db, authSvc, jobsSvc, runsSvc, settings, alertSvc, auditSvc)
 	a.Leader = sched.Leading
 	a.Metrics = met
@@ -169,12 +175,12 @@ func run(args []string) int {
 		log.Info("管理员已创建", "user", cfg.AdminUser)
 	}
 	if !consoleui.Ready() {
-		log.Warn("控制台页面没有构建进来：在 web/ 目录里执行 npm install 和 npm run build 后重新编译。接口不受影响。")
+		log.Warn("控制台未构建：须在 web/ 目录执行 npm install 和 npm run build 后重新编译；接口不受影响")
 	}
 
 	ln, err := net.Listen("tcp", cfg.Address)
 	if err != nil {
-		log.Error("job-center 异常退出", "err", fmt.Errorf("监听 %s 失败: %w", cfg.Address, err))
+		log.Error("job-center 异常退出", "err", fmt.Errorf("监听 %s 失败：%w", cfg.Address, err))
 		return 1
 	}
 	log.Info("开始监听", "addr", ln.Addr().String())
@@ -184,17 +190,18 @@ func run(args []string) int {
 	go housekeeping(ctx, log, authSvc, auditSvc)
 	go sched.Run(ctx)
 	go alertSvc.Run(ctx)
+	go reports.Run(ctx)
 
 	code := serveExit(serve(log, ln, a.Router()))
-	stop()          // 让调度循环停下来、放掉主实例的锁
-	sched.Stop()    // 等在途的下发请求发完
-	alertSvc.Stop() // 等告警的后台协程停下来，再关数据库
+	stop()          // 停止调度循环并释放主实例的锁
+	sched.Stop()    // 等待在途的下发请求完成
+	alertSvc.Stop() // 等待告警的后台协程退出，再关闭数据库
 	return code
 }
 
-// logStartup 打印启动信息：版本、数据库。用 SQLite 时带上库文件的位置。
+// logStartup 输出启动信息：版本、数据库；使用 SQLite 时附带数据库文件路径。
 func logStartup(log *slog.Logger, cfg *config.Config) {
-	database, _ := cfg.DB() // 配置已经校验过，解析不会出错
+	database, _ := cfg.DB() // 配置已校验，解析不会失败
 	attrs := []any{
 		"version", version,
 		"go", runtime.Version() + " " + runtime.GOOS + "/" + runtime.GOARCH,
@@ -206,7 +213,7 @@ func logStartup(log *slog.Logger, cfg *config.Config) {
 	log.Info("job-center 启动", attrs...)
 }
 
-// serve 在已经监听上的 ln 提供服务，等到进程收到退出信号或者服务出错，返回前把在途请求处理完。
+// serve 在已监听的 ln 上提供 HTTP 服务，直到进程收到退出信号或服务出错；返回前处理完在途请求。
 func serve(log *slog.Logger, ln net.Listener, handler http.Handler) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -221,7 +228,7 @@ func serve(log *slog.Logger, ln net.Listener, handler http.Handler) error {
 	serveErr := make(chan error, 1)
 	go func() {
 		if err := srv.Serve(ln); err != nil && err != http.ErrServerClosed {
-			serveErr <- fmt.Errorf("HTTP 服务异常退出: %w", err)
+			serveErr <- fmt.Errorf("HTTP 服务异常退出：%w", err)
 		}
 	}()
 
@@ -241,7 +248,7 @@ func serve(log *slog.Logger, ln net.Listener, handler http.Handler) error {
 	return nil
 }
 
-// serveExit 把 serve 的结果翻译成进程退出码并打日志。
+// serveExit 将 serve 的结果转换为进程退出码并记录日志。
 func serveExit(err error) int {
 	if err != nil {
 		slog.Error("job-center 异常退出", "err", err)
@@ -251,7 +258,7 @@ func serveExit(err error) int {
 	return 0
 }
 
-// instanceID 是这个进程在锁里的名字：主机名、进程号加一段随机数，同一台机器上跑着两个也不会重名。
+// instanceID 生成本进程在锁中的标识：由主机名、进程号和一段随机数组成，同一台机器上运行多个进程时也不会重复。
 func instanceID() string {
 	host, err := os.Hostname()
 	if err != nil || host == "" {
@@ -266,7 +273,7 @@ func instanceID() string {
 	return id
 }
 
-// housekeeping 定期做清理，每 10 分钟一次：删掉过期的登录令牌、90 天前的操作记录。跟着 ctx 停。
+// housekeeping 每 10 分钟执行一次清理：删除过期的会话和 90 天前的操作日志；随 ctx 结束停止。
 func housekeeping(ctx context.Context, log *slog.Logger, authSvc *auth.Service, auditSvc *audit.Service) {
 	ticker := time.NewTicker(10 * time.Minute)
 	defer ticker.Stop()
@@ -277,21 +284,21 @@ func housekeeping(ctx context.Context, log *slog.Logger, authSvc *auth.Service, 
 		case <-ticker.C:
 			n, err := authSvc.CleanExpired(ctx)
 			if err != nil {
-				log.Warn("清理过期的登录令牌失败", "err", err)
+				log.Warn("清理过期的访问令牌失败", "err", err)
 			} else if n > 0 {
-				log.Debug("清理了过期的登录令牌", "count", n)
+				log.Debug("已清理过期的访问令牌", "count", n)
 			}
 			n, err = auditSvc.Clean(ctx, time.Now(), 1000)
 			if err != nil {
-				log.Warn("清理过期的操作记录失败", "err", err)
+				log.Warn("清理过期的操作日志失败", "err", err)
 			} else if n > 0 {
-				log.Debug("清理了过期的操作记录", "count", n)
+				log.Debug("已清理过期的操作日志", "count", n)
 			}
 		}
 	}
 }
 
-// displayAddr 是 healthcheck 去探的地址：监听在全部网卡上的，换成本机回环地址。
+// displayAddr 返回 healthcheck 访问的地址：监听全部网卡时替换为本机回环地址。
 func displayAddr(addr string) string {
 	host, port, err := net.SplitHostPort(addr)
 	if err != nil {
@@ -303,8 +310,8 @@ func displayAddr(addr string) string {
 	return addr
 }
 
-// healthcheckCommand 处理 healthcheck 子命令：不带监听地址时，用配置里的那个（配置文件或者环境变量，找法和启动时一样）。
-// 配置读不了也算不健康：不退回去探默认端口，那会探到别的进程上。
+// healthcheckCommand 处理 healthcheck 子命令：未指定监听地址时使用配置中的地址（来自配置文件或环境变量，查找方式与启动时一致）。
+// 配置读取失败同样视为不健康：不回退到默认端口，否则会检测到其它进程。
 func healthcheckCommand(args []string) int {
 	path, addr, err := flags(args)
 	if err != nil {
@@ -321,7 +328,7 @@ func healthcheckCommand(args []string) int {
 	return healthcheck(addr)
 }
 
-// probeAddr 把监听地址换成 healthcheck 可以访问的地址；没给地址按默认端口算。
+// probeAddr 将监听地址转换为 healthcheck 可访问的地址；未指定地址时使用默认端口。
 func probeAddr(addr string) string {
 	if addr == "" {
 		addr = ":8080"
@@ -329,7 +336,7 @@ func probeAddr(addr string) string {
 	return displayAddr(addr)
 }
 
-// healthcheck 探一下中心的健康检查接口：通返回 0，不通返回 1。给容器和进程管理器用。
+// healthcheck 检测中心的健康检查接口：正常返回 0，异常返回 1；供容器和进程管理器使用。
 func healthcheck(addr string) int {
 	client := &http.Client{Timeout: 3 * time.Second}
 	resp, err := client.Get("http://" + probeAddr(addr) + "/healthz")

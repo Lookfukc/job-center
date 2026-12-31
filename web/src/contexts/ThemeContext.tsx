@@ -11,7 +11,7 @@ interface ThemeContextType {
 const ThemeContext = createContext<ThemeContextType | undefined>(undefined);
 
 export const ThemeProvider = ({ children }: { children: ReactNode }) => {
-  // 从 localStorage 读取保存的主题设置 默认深色（深空主题是主视觉）
+  // 从 localStorage 读取保存的主题设置，默认浅色（深空主题为主视觉）
   const [theme, setThemeState] = useState<ThemeMode>(() => {
     return (localStorage.getItem('theme') as ThemeMode) || 'light';
   });

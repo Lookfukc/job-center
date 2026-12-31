@@ -29,7 +29,7 @@ func newTestService(t *testing.T) (*Service, *gorm.DB) {
 	return New(db, slog.New(slog.NewTextHandler(io.Discard, nil))), db
 }
 
-func list(t *testing.T, svc *Service, f Filter) ([]model.AuditLog, int64) {
+func list(t *testing.T, svc *Service, f Filter) ([]View, int64) {
 	t.Helper()
 	rows, total, err := svc.List(context.Background(), f)
 	if err != nil {
@@ -38,72 +38,78 @@ func list(t *testing.T, svc *Service, f Filter) ([]model.AuditLog, int64) {
 	return rows, total
 }
 
-func TestRecordListAndClean(t *testing.T) {
-	svc, db := newTestService(t)
+func TestListAndClean(t *testing.T) {
+	svc, _ := newTestService(t)
 	ctx := context.Background()
-	records := []struct {
-		id   uint64
-		user string
-		what string
-	}{
-		{1, "admin", "执行了任务"},
-		{2, "ops", "改了任务的设置"},
-		{1, "admin", "登录了控制台"},
-		{2, "ops", "执行了任务"},
+	now := time.Now()
+	rows := []*model.OperationLog{
+		{UserID: 1, UserName: "admin", Module: model.ModuleJob, Operation: model.OpRun, Description: "执行任务 sync",
+			Method: "POST", Path: "/api/v1/jobs/3/run", Params: `{"jobName":"sync"}`, Status: 200, IP: "10.0.0.1", CostMs: 12, Created: model.FromTime(now)},
+		{UserID: 2, UserName: "ops", Module: model.ModuleUser, Operation: model.OpCreate, Description: "新建用户 dev",
+			Method: "POST", Path: "/api/v1/users", Params: `{"userName":"dev","password":"******"}`, Status: 400, Error: "用户名已存在", IP: "10.0.0.2", Created: model.FromTime(now.Add(-time.Hour))},
+		{UserID: 0, UserName: "nobody", Module: model.ModuleAuth, Operation: model.OpLogin, Description: "登录",
+			Method: "POST", Path: "/api/v1/auth/login", Params: `not json`, Status: 401, Error: "用户名或密码不正确", IP: "10.0.0.3", Created: model.FromTime(now.Add(-30 * 24 * time.Hour))},
 	}
-	for i, r := range records {
-		svc.Record(ctx, r.id, r.user, r.what, "应用：demo，任务：cleanup", "10.0.0."+string(rune('1'+i)))
-	}
-
-	rows, total := list(t, svc, Filter{Page: 1, PageSize: 10})
-	if total != 4 || len(rows) != 4 {
-		t.Fatalf("全部: %d 条 %d", len(rows), total)
-	}
-	if rows[0].UserName != "ops" || rows[0].Action != "执行了任务" || rows[0].Detail != "应用：demo，任务：cleanup" || rows[0].IP != "10.0.0.4" || rows[0].AdminID != 2 {
-		t.Fatalf("新的在前，各栏都要有: %+v", rows[0])
+	for _, r := range rows {
+		svc.Save(ctx, r)
+		if r.ID == 0 {
+			t.Fatalf("未写入数据库: %+v", r)
+		}
 	}
 
-	if rows, total = list(t, svc, Filter{UserName: "admin", Page: 1, PageSize: 10}); total != 2 || len(rows) != 2 || rows[0].Action != "登录了控制台" {
-		t.Fatalf("按用户名: %d 条 %d", len(rows), total)
+	got, total := list(t, svc, Filter{})
+	if total != 3 || len(got) != 3 {
+		t.Fatalf("应有 3 条: %d %d", total, len(got))
 	}
-	if rows, total = list(t, svc, Filter{Action: "登录", Page: 1, PageSize: 10}); total != 1 || len(rows) != 1 {
-		t.Fatalf("按操作里的字: %d 条 %d", len(rows), total)
+	first := got[0]
+	params, _ := first.Params.(map[string]any)
+	if first.UserName != "admin" || first.Description != "执行任务 sync" || first.Method != "POST" || first.Path != "/api/v1/jobs/3/run" ||
+		params["jobName"] != "sync" || first.Status != 200 || first.ErrorMsg != "" || first.CostMs != 12 || first.IP != "10.0.0.1" {
+		t.Fatalf("第一条记录与预期不符: %+v", first)
 	}
-	if rows, total = list(t, svc, Filter{Action: "CLEANUP", Page: 1, PageSize: 10}); total != 4 {
-		t.Fatalf("说明里的字也算，不分大小写: %d 条 %d", len(rows), total)
-	}
-	if rows, total = list(t, svc, Filter{Page: 2, PageSize: 3}); total != 4 || len(rows) != 1 {
-		t.Fatalf("第二页每页 3 条应只剩 1 条: %d 条 %d", len(rows), total)
-	}
-
-	// 把最早那条挪到 2025 年，按时间查、按时间清
-	old := time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC)
-	if err := db.Model(&model.AuditLog{}).Where("id = 1").Update("created", model.FromTime(old)).Error; err != nil {
-		t.Fatal(err)
-	}
-	since := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
-	if rows, total = list(t, svc, Filter{From: model.FromTime(since), Page: 1, PageSize: 10}); total != 3 {
-		t.Fatalf("只看今年的: %d 条 %d", len(rows), total)
-	}
-	if rows, total = list(t, svc, Filter{To: model.FromTime(since), Page: 1, PageSize: 10}); total != 1 || rows[0].ID != 1 {
-		t.Fatalf("只看今年以前的: %d 条 %d", len(rows), total)
+	// 无法解析的参数按原值返回
+	if got[2].Params != "not json" || got[2].ErrorMsg != "用户名或密码不正确" || got[2].UserID != 0 {
+		t.Fatalf("第三条记录与预期不符: %+v", got[2])
 	}
 
-	n, err := svc.Clean(ctx, old.Add(KeepDays*24*time.Hour+time.Hour), 100)
-	if err != nil || n != 1 {
-		t.Fatalf("过了保留期的只有最早那一条: %d, %v", n, err)
+	if _, total = list(t, svc, Filter{UserName: "ops"}); total != 1 {
+		t.Fatalf("按操作人筛选: %d", total)
 	}
-	if _, total = list(t, svc, Filter{Page: 1, PageSize: 10}); total != 3 {
-		t.Fatalf("别的还在: %d", total)
+	if _, total = list(t, svc, Filter{Module: model.ModuleAuth, Operation: model.OpLogin}); total != 1 {
+		t.Fatalf("按模块和操作类型筛选: %d", total)
 	}
-	far := time.Now().Add(KeepDays * 24 * time.Hour)
+	if _, total = list(t, svc, Filter{Status: 401}); total != 1 {
+		t.Fatalf("按响应码筛选: %d", total)
+	}
+	if _, total = list(t, svc, Filter{Keyword: " SYNC "}); total != 1 {
+		t.Fatalf("按说明关键字筛选: %d", total)
+	}
+	if _, total = list(t, svc, Filter{Keyword: "auth/login"}); total != 1 {
+		t.Fatalf("按请求路径筛选: %d", total)
+	}
+	if _, total = list(t, svc, Filter{IP: "10.0.0.2"}); total != 1 {
+		t.Fatalf("按来源地址筛选: %d", total)
+	}
+	if _, total = list(t, svc, Filter{From: model.FromTime(now.Add(-10 * time.Minute))}); total != 1 {
+		t.Fatalf("按起始时间筛选: %d", total)
+	}
+	if _, total = list(t, svc, Filter{To: model.FromTime(now.Add(-10 * time.Minute))}); total != 2 {
+		t.Fatalf("按结束时间筛选: %d", total)
+	}
+
+	// 30 天前的记录仍在保留期内（超过 91 天才删除）；超过 91 天的记录会被删除
+	n, err := svc.Clean(ctx, now.Add(30*24*time.Hour), 100)
+	if err != nil || n != 0 {
+		t.Fatalf("未超过保留期时不应删除: %d %v", n, err)
+	}
+	far := now.Add(KeepDays*24*time.Hour + time.Hour)
 	if n, err = svc.Clean(ctx, far, 2); err != nil || n != 2 {
-		t.Fatalf("一次最多删 limit 条: %d, %v", n, err)
+		t.Fatalf("单次最多删除 2 条: %d %v", n, err)
 	}
 	if n, err = svc.Clean(ctx, far, 2); err != nil || n != 1 {
-		t.Fatalf("剩下的下一年再删: %d, %v", n, err)
+		t.Fatalf("删除剩余的 1 条: %d %v", n, err)
 	}
 	if n, err = svc.Clean(ctx, far, 2); err != nil || n != 0 {
-		t.Fatalf("没有过期的就不删: %d, %v", n, err)
+		t.Fatalf("无可删除的记录: %d %v", n, err)
 	}
 }

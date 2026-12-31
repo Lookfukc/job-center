@@ -1,7 +1,7 @@
-// Package executor 是中心调用执行器的那一侧：下发一次执行、终止一次执行、查询一次执行的状态。
+// Package executor 实现中心调用执行器的一侧：下发执行、终止执行、查询执行状态。
 //
-// 执行器是嵌在业务程序里的一个 HTTP 服务（由 SDK 提供），地址由执行器心跳时报上来。
-// 两边的请求都带执行器接入令牌。
+// 执行器是嵌入业务程序的 HTTP 服务（由 SDK 提供），地址由执行器通过心跳上报。
+// 双方的请求均携带执行器令牌。
 package executor
 
 import (
@@ -17,25 +17,25 @@ import (
 	"time"
 )
 
-// TokenHeader 是执行器接入令牌所在的请求头。
+// TokenHeader 是携带执行器令牌的请求头。
 const TokenHeader = "X-Job-Center-Token"
 
-// RunRequest 是中心下发给执行器的一次执行。执行器收下后马上回 200，在后台执行，结果另行报给中心。
+// RunRequest 是中心下发给执行器的一次执行。执行器接收后立即返回 200，在后台执行，结果另行上报中心。
 type RunRequest struct {
 	RunID      string `json:"runId"`
 	App        string `json:"app"`
 	JobName    string `json:"jobName"`
 	Param      string `json:"param"`
-	TimeoutSec int    `json:"timeoutSec"`  // 单次执行的最长秒数；0 是不限制
-	Attempt    int    `json:"attempt"`     // 0 是第一次，1、2… 是第几次重试
-	Triggered  string `json:"triggeredAt"` // 中心登记这次执行的时刻，RFC 3339
+	TimeoutSec int    `json:"timeoutSec"`  // 单次执行的最长时长（秒）；0 表示不限制
+	Attempt    int    `json:"attempt"`     // 0 表示首次执行，1、2… 表示第几次重试
+	Triggered  string `json:"triggeredAt"` // 中心创建该执行记录的时刻，RFC 3339
 
-	// 分片广播时带上：ShardIndex 是这一片的编号（从 0 数），ShardTotal 是一共几片。不分片的执行两项都是 0。
+	// 分片广播时携带：ShardIndex 为分片编号（从 0 开始），ShardTotal 为分片总数。非分片执行两项均为 0。
 	ShardIndex int `json:"shardIndex,omitempty"`
 	ShardTotal int `json:"shardTotal,omitempty"`
 }
 
-// RunStatus 是执行器所知的某一次执行的状态。
+// RunStatus 是执行器记录的某次执行的状态。
 type RunStatus struct {
 	Status   string `json:"status"` // running、success、failed
 	Result   string `json:"result"`
@@ -44,35 +44,35 @@ type RunStatus struct {
 	Finished string `json:"finishedAt"`
 }
 
-// ErrUnknown：执行器不认识这次执行，多半是执行器重启过。
-var ErrUnknown = errors.New("执行器不认识这次执行")
+// ErrUnknown 表示执行器中不存在该执行记录，通常因执行器重启所致。
+var ErrUnknown = errors.New("执行器中不存在该执行记录")
 
-// ErrUncertain：请求发出去了却没有拿到明确的应答（等超时、连接中途断开）。执行器可能已经收到了。
-// 下发执行时遇到它，中心不能当成「没发出去」，要把这次执行记成结果不明。
-var ErrUncertain = errors.New("没有拿到执行器的明确应答")
+// ErrUncertain 表示请求已发出但未收到明确应答（等待超时、连接中途断开），执行器可能已收到请求。
+// 下发执行时遇到该错误，中心不得视为「未下发」，须将该次执行记为失联。
+var ErrUncertain = errors.New("未收到执行器的明确应答")
 
-// Client 调用执行器。
+// Client 用于调用执行器。
 type Client struct {
 	token string
 	http  *http.Client
 }
 
-// NewClient 建调用执行器的客户端。token 是执行器接入令牌。
+// NewClient 创建调用执行器的客户端。token 为执行器令牌。
 func NewClient(token string) *Client {
 	return &Client{token: token, http: &http.Client{Timeout: 5 * time.Second}}
 }
 
-// Run 把一次执行下发给执行器。
+// Run 向执行器下发一次执行。
 func (c *Client) Run(ctx context.Context, address string, req RunRequest) error {
 	return c.call(ctx, http.MethodPost, address, "/run", req, nil)
 }
 
-// Kill 让执行器终止一次还在跑的执行。
+// Kill 请求执行器终止一次执行中的执行。
 func (c *Client) Kill(ctx context.Context, address, runID string) error {
 	return c.call(ctx, http.MethodPost, address, "/kill", map[string]string{"runId": runID}, nil)
 }
 
-// Status 向执行器查询一次执行的状态。执行器不认识这次执行时返回 ErrUnknown。
+// Status 向执行器查询一次执行的状态。执行器中不存在该执行记录时返回 ErrUnknown。
 func (c *Client) Status(ctx context.Context, address, runID string) (*RunStatus, error) {
 	var out RunStatus
 	if err := c.call(ctx, http.MethodGet, address, "/run/"+runID+"/status", nil, &out); err != nil {
@@ -83,7 +83,7 @@ func (c *Client) Status(ctx context.Context, address, runID string) (*RunStatus,
 
 func (c *Client) call(ctx context.Context, method, address, path string, body, out any) error {
 	if !ValidAddress(address) {
-		return fmt.Errorf("执行器的地址 %q 不是 host:port 的写法", address)
+		return fmt.Errorf("执行器地址 %q 不是 host:port 格式", address)
 	}
 	var buf bytes.Buffer
 	if body != nil {
@@ -100,9 +100,9 @@ func (c *Client) call(ctx context.Context, method, address, path string, body, o
 	resp, err := c.http.Do(req)
 	if err != nil {
 		if uncertain(err) {
-			return fmt.Errorf("联系不上执行器 %s: %w", address, errors.Join(ErrUncertain, err))
+			return fmt.Errorf("无法连接执行器 %s: %w", address, errors.Join(ErrUncertain, err))
 		}
-		return fmt.Errorf("联系不上执行器 %s: %w", address, err)
+		return fmt.Errorf("无法连接执行器 %s: %w", address, err)
 	}
 	defer resp.Body.Close()
 	payload, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
@@ -110,15 +110,15 @@ func (c *Client) call(ctx context.Context, method, address, path string, body, o
 		return ErrUnknown
 	}
 	if resp.StatusCode >= 500 {
-		// 5xx 多半来自执行器前面的代理或者执行器自己出的事：收没收到说不清。
-		return fmt.Errorf("执行器 %s 回了 %d: %s: %w", address, resp.StatusCode, snippet(payload), ErrUncertain)
+		// 5xx 通常来自执行器前置的代理或执行器自身的异常：无法确定请求是否已收到。
+		return fmt.Errorf("执行器 %s 返回 %d: %s: %w", address, resp.StatusCode, snippet(payload), ErrUncertain)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return fmt.Errorf("执行器 %s 回了 %d: %s", address, resp.StatusCode, snippet(payload))
+		return fmt.Errorf("执行器 %s 返回 %d: %s", address, resp.StatusCode, snippet(payload))
 	}
 	if out != nil && len(bytes.TrimSpace(payload)) > 0 {
 		if err := json.Unmarshal(payload, out); err != nil {
-			return fmt.Errorf("执行器 %s 的应答读不懂: %w", address, err)
+			return fmt.Errorf("执行器 %s 的应答无法解析: %w", address, err)
 		}
 	}
 	return nil
@@ -130,12 +130,12 @@ func snippet(b []byte) string {
 		s = s[:200] + "…"
 	}
 	if s == "" {
-		s = "(没有内容)"
+		s = "(无内容)"
 	}
 	return s
 }
 
-// uncertain 判断一个传输错误是「没送到」还是「送到了但没拿到应答」：等超时、连接被重置、应答中途断开都算说不清。
+// uncertain 判断传输错误属于「未送达」还是「已送达但未收到应答」：等待超时、连接被重置、应答中途断开均视为无法确定。
 func uncertain(err error) bool {
 	var ne net.Error
 	if errors.As(err, &ne) && ne.Timeout() {
@@ -144,7 +144,7 @@ func uncertain(err error) bool {
 	return errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, syscall.ECONNRESET)
 }
 
-// ValidAddress 说明执行器的地址是不是 host:port 的写法。
+// ValidAddress 判断执行器地址是否为 host:port 格式。
 func ValidAddress(address string) bool {
 	host, port, err := net.SplitHostPort(address)
 	return err == nil && host != "" && port != ""

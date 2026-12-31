@@ -1,16 +1,16 @@
 package io.github.lookfukc.jobcenter;
 
-/** 路由策略：同一个应用有多个执行器时，这次执行交给谁。 */
+/** 路由策略：同一应用有多个执行器时，本次执行分配给哪个实例。 */
 public enum RouteStrategy {
-    /** 总是第一个（默认）。 */
+    /** 固定第一个（默认）。 */
     FIRST("first"),
-    /** 轮流。 */
+    /** 轮询。 */
     ROUND("round"),
-    /** 优先发最近成功过的；自那次成功之后失败过或结果不明的实例靠后。 */
+    /** 优先下发到最近成功过的实例；自那次成功之后失败过或失联的实例排在其后。 */
     FAILOVER("failover"),
     /**
-     * 分片广播：每次触发，上报了这个任务的在线实例每个跑一份，各带一个分片号，
-     * 任务用 {@link JobContext#shardIndex()} 和 {@link JobContext#shardTotal()} 把数据分开。
+     * 分片广播：每次触发时，上报了该任务的每个在线实例各执行一次，各带一个分片号，
+     * 任务通过 {@link JobContext#shardIndex()} 和 {@link JobContext#shardTotal()} 划分数据。
      */
     SHARD("shard");
 
@@ -20,12 +20,12 @@ public enum RouteStrategy {
         this.wire = wire;
     }
 
-    /** 报给中心的写法。 */
+    /** 上报给中心时使用的值。 */
     public String wire() {
         return wire;
     }
 
-    /** 按报给中心的写法找，找不到返回 null。 */
+    /** 按上报给中心的值查找，未找到时返回 null。 */
     public static RouteStrategy fromWire(String wire) {
         for (RouteStrategy r : values()) {
             if (r.wire.equals(wire)) {

@@ -7,7 +7,7 @@ import java.lang.annotation.RetentionPolicy;
 import java.lang.annotation.Target;
 
 /**
- * 标在 Spring bean 的公共方法上，这个方法就是一个任务。启动时自动扫出来报给调度中心，不用另外注册。
+ * 标注在 Spring bean 的公共方法上，该方法即成为一个任务。启动时自动扫描并上报给调度中心，无需另外注册。
  *
  * <pre>{@code
  * @Component
@@ -20,8 +20,9 @@ import java.lang.annotation.Target;
  * }
  * }</pre>
  *
- * <p>方法可以是 {@code void} 或返回 {@code String}（返回值就是执行结果），参数可以是空或者一个 {@link JobContext}，
- * 可以抛受检异常。方法所在的 bean 被代理（JDK 动态代理或 CGLIB）也能找到，调用时会走代理，所以事务这类通知照样生效。
+ * <p>方法可以返回 {@code void} 或 {@code String}（返回值即执行结果），参数可以为空或一个 {@link JobContext}，
+ * 可以抛出受检异常。方法所在的 bean 被代理（JDK 动态代理或 CGLIB）时同样能被扫描到，调用时经过代理，
+ * 因此事务等通知仍然生效。
  */
 @Documented
 @Retention(RetentionPolicy.RUNTIME)
@@ -36,7 +37,7 @@ public @interface JobCenterJob {
     /** 说明。 */
     String description() default "";
 
-    /** 定时表达式（6 位，带秒）。空表示只能手工触发。 */
+    /** 定时表达式（6 位，带秒）。空表示仅支持手动执行。 */
     String cron() default "";
 
     /** 默认参数。 */
@@ -48,7 +49,7 @@ public @interface JobCenterJob {
     /** 阻塞策略，默认排队。 */
     BlockStrategy blockStrategy() default BlockStrategy.SERIAL;
 
-    /** 路由策略，默认第一个。 */
+    /** 路由策略，默认固定第一个。 */
     RouteStrategy routeStrategy() default RouteStrategy.FIRST;
 
     /** 失败重试次数，0–10。 */

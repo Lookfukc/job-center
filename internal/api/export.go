@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
-	"strconv"
 	"strings"
 	"time"
 
@@ -20,15 +19,15 @@ import (
 	"github.com/Lookfukc/job-center/internal/runs"
 )
 
-// 一次导出的上限。超过就回 400，让人缩小时间范围或者多加些筛选条件：边算边打包的 zip 没法中途报错，
-// 所以先把范围挡在能一次打完的大小里。
+// 单次导出的上限。超过时返回 400，提示缩小时间范围或增加筛选条件：边生成边打包的 zip 无法中途中断并返回错误，
+// 因此需要预先将范围限制在可一次完成的规模内。
 const (
 	maxExportRuns  = 20000
 	maxExportLines = 1000000
 )
 
 var (
-	triggerLabels = map[string]string{model.TriggerCron: "定时触发", model.TriggerManual: "手动执行", model.TriggerRetry: "失败重试"}
+	triggerLabels = map[string]string{model.TriggerCron: "定时触发", model.TriggerManual: "手动执行", model.TriggerRetry: "失败重试", model.TriggerDep: "依赖触发"}
 	statusLabels  = map[string]string{
 		model.RunQueued: "待执行", model.RunRunning: "执行中", model.RunSuccess: "成功", model.RunFailed: "失败",
 		model.RunKilled: "已终止", model.RunLost: "失联", model.RunSkipped: "已跳过",
@@ -42,7 +41,7 @@ func label(labels map[string]string, key string) string {
 	return key
 }
 
-// fileStamp 是文件名里用的时刻：20261228-090000。
+// fileStamp 返回文件名中使用的时刻格式：20261228-090000。
 func fileStamp(t model.Time, loc *time.Location) string {
 	if t.IsZero() {
 		return "00000000-000000"
@@ -50,7 +49,7 @@ func fileStamp(t model.Time, loc *time.Location) string {
 	return t.In(loc).Format("20060102-150405")
 }
 
-// stamp 是文本里的时刻：2026-12-28 09:00:00.000。
+// stamp 返回文本中使用的时刻格式：2026-12-28 09:00:00.000。
 func stamp(t model.Time, loc *time.Location) string {
 	if t.IsZero() {
 		return "-"
@@ -58,12 +57,12 @@ func stamp(t model.Time, loc *time.Location) string {
 	return t.In(loc).Format("2006-01-02 15:04:05.000")
 }
 
-// oneLine 把多行的值写成一行：参数、结果摘要这类文本里可能带换行。
+// oneLine 将多行值合并为一行：参数、结果摘要等文本可能包含换行。
 func oneLine(s string) string {
 	return strings.Join(strings.Fields(strings.ReplaceAll(s, "\r", "")), " ")
 }
 
-// attachment 把响应设成「下载一个文件」。文件名只有字母、数字、点、横线，直接放进引号里也安全。
+// attachment 将响应设置为文件下载。文件名仅含字母、数字、点、横线，可直接放入引号中。
 func attachment(c *gin.Context, name, contentType string) {
 	c.Header("Content-Type", contentType)
 	c.Header("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"; filename*=UTF-8''%s`, name, url.PathEscape(name)))
@@ -71,7 +70,8 @@ func attachment(c *gin.Context, name, contentType string) {
 	c.Header("X-Content-Type-Options", "nosniff")
 }
 
-// appLocation 返回应用 app 的时区（执行器配置里的 timezone，没写是 UTC）：下载的日志和文件名里的时刻按它写。
+// appLocation 返回应用 app 的时区（执行器配置中的 timezone，未指定时为 UTC）：
+// 下载的日志和文件名中的时刻按该时区生成。
 func (a *API) appLocation(ctx context.Context, app string) *time.Location {
 	st, err := a.settings.Get(ctx, app)
 	if err != nil {
@@ -84,7 +84,8 @@ func (a *API) appLocation(ctx context.Context, app string) *time.Location {
 	return loc
 }
 
-// logText 把一次执行和它的日志写成一段文本：开头几行以 # 开头，是这次执行的信息；接着每行一条日志；最后是结果和错误。
+// logText 将一次执行及其日志生成为一段文本：开头若干行以 # 开头，为执行信息；
+// 随后每行一条日志；最后是结果和错误。
 func logText(run *model.JobRun, rows []model.RunLog, loc *time.Location) string {
 	var b strings.Builder
 	head := func(format string, args ...any) { fmt.Fprintf(&b, "# "+format+"\n", args...) }
@@ -104,7 +105,7 @@ func logText(run *model.JobRun, rows []model.RunLog, loc *time.Location) string 
 	if run.Operator != "" {
 		head("操作人 %s", run.Operator)
 	}
-	head("登记 %s", stamp(run.Triggered, loc))
+	head("创建 %s", stamp(run.Triggered, loc))
 	if !run.Started.IsZero() {
 		head("开始 %s", stamp(run.Started, loc))
 	}
@@ -136,35 +137,27 @@ func logText(run *model.JobRun, rows []model.RunLog, loc *time.Location) string 
 	return b.String()
 }
 
-// runsFilter 读执行记录的筛选条件：jobId、app、jobName、status、trigger，以及 from、to（触发时刻的范围，
-// RFC 3339：from 含、to 不含，可以只给一个）。不合法的直接回 400。
+// runsFilter 读取执行记录的筛选条件：jobId、app、jobName、status、trigger，以及 from、to（触发时刻范围，
+// RFC 3339，含 from、不含 to，可以只指定一个）。不合法时直接返回 400。
 func (a *API) runsFilter(c *gin.Context) (runs.Filter, bool) {
-	f := runs.Filter{
-		App:     strings.TrimSpace(c.Query("app")),
-		Apps:    auth.Admin(c).Scope(), // 普通用户只能导出勾给它的应用
-		JobName: strings.TrimSpace(c.Query("jobName")),
-		Status:  strings.TrimSpace(c.Query("status")),
-		Trigger: strings.TrimSpace(c.Query("trigger")),
-	}
-	if v := strings.TrimSpace(c.Query("jobId")); v != "" {
-		id, err := strconv.ParseUint(v, 10, 64)
-		if err != nil || id == 0 {
-			respond.Fail(c, nil, apperr.BadRequest("jobId 不合法"))
-			return f, false
-		}
-		f.JobID = id
-	}
-	var ok bool
-	if f.From, ok = queryTime(c, "from"); !ok {
+	f, err := (runs.FilterParams{
+		JobID:   c.Query("jobId"),
+		App:     c.Query("app"),
+		JobName: c.Query("jobName"),
+		Status:  c.Query("status"),
+		Trigger: c.Query("trigger"),
+		From:    c.Query("from"),
+		To:      c.Query("to"),
+	}).Filter()
+	if err != nil {
+		respond.Fail(c, nil, err)
 		return f, false
 	}
-	if f.To, ok = queryTime(c, "to"); !ok {
-		return f, false
-	}
+	f.Apps = auth.Admin(c).Scope() // 普通用户只能导出被授权的应用
 	return f, true
 }
 
-// GET /api/v1/runs/:runId/log.txt：一次执行的全部日志，下载成一个文本文件。
+// GET /api/v1/runs/:runId/log.txt：下载一次执行的全部日志（文本文件）。
 func (a *API) downloadRunLog(c *gin.Context) {
 	ctx := c.Request.Context()
 	run, err := a.runs.Get(ctx, c.Param("runId"))
@@ -182,11 +175,12 @@ func (a *API) downloadRunLog(c *gin.Context) {
 	}
 	loc := a.appLocation(ctx, run.App)
 	attachment(c, fmt.Sprintf("%s-%s-%s.log", run.App, run.JobName, fileStamp(run.Triggered, loc)), "text/plain; charset=utf-8")
-	a.audit(c, "下载了执行的日志", "run", run.ID, "job", run.App+"/"+run.JobName)
+	a.operate(c, Entry{Module: model.ModuleRun, Operation: model.OpDownload, Description: fmt.Sprintf("下载执行日志 #%s（%s/%s）", run.ID, run.App, run.JobName),
+		Params: map[string]any{"runId": run.ID, "app": run.App, "jobName": run.JobName}})
 	c.Data(http.StatusOK, "text/plain; charset=utf-8", []byte(logText(run, rows, loc)))
 }
 
-// addEntry 往 zip 里放一个文件。
+// addEntry 向 zip 中添加一个文件。
 func addEntry(zw *zip.Writer, name string, at time.Time, data []byte) error {
 	w, err := zw.CreateHeader(&zip.FileHeader{Name: name, Method: zip.Deflate, Modified: at})
 	if err != nil {
@@ -196,7 +190,7 @@ func addEntry(zw *zip.Writer, name string, at time.Time, data []byte) error {
 	return err
 }
 
-// exportRange 是 from、to 在 manifest 和日志里的样子。
+// exportRange 返回 from、to 在 manifest 和日志中的文本形式。
 func exportRange(f runs.Filter) (from, to string) {
 	from, to = "-", "-"
 	if !f.From.IsZero() {
@@ -208,11 +202,12 @@ func exportRange(f runs.Filter) (from, to string) {
 	return from, to
 }
 
-// GET /api/v1/logs/export?jobId=&app=&jobName=&status=&trigger=&from=&to=：按条件把执行日志打成一个 zip 下载。
+// GET /api/v1/logs/export?jobId=&app=&jobName=&status=&trigger=&from=&to=：按条件将执行日志打包为 zip 下载。
 //
-// 条件和列执行记录的接口一样，另加 from、to 限定触发时刻的范围（RFC 3339：from 含、to 不含）。
-// zip 里每次执行一个文本文件，放在「应用/任务名/触发时刻-执行编号.log」，最外面有一份 manifest.json 说明条件和条数。
-// 边算边打包，响应头一发出去就没法再报错，所以先数一遍：超过上限直接回 400。
+// 筛选条件与执行记录列表接口相同，另加 from、to 限定触发时刻范围（RFC 3339，含 from、不含 to）。
+// zip 中每次执行一个文本文件，路径为「应用/任务名/触发时刻-执行编号.log」，
+// 根目录下的 manifest.json 记录筛选条件和条数。
+// 响应在生成的同时打包，响应头发出后无法再返回错误，因此先统计数量：超过上限直接返回 400。
 func (a *API) exportLogs(c *gin.Context) {
 	ctx := c.Request.Context()
 	f, ok := a.runsFilter(c)
@@ -225,14 +220,15 @@ func (a *API) exportLogs(c *gin.Context) {
 		return
 	}
 	if n > maxExportRuns || lines > maxExportLines {
-		respond.Fail(c, nil, apperr.BadRequest("范围太大了：%d 次执行、%d 行日志，一次最多导出 %d 次执行、%d 行。请缩小时间范围，或者多加些筛选条件",
+		respond.Fail(c, nil, apperr.BadRequest("导出范围过大：%d 次执行、%d 行日志，单次最多导出 %d 次执行、%d 行。请缩小时间范围或增加筛选条件",
 			n, lines, maxExportRuns, maxExportLines))
 		return
 	}
 	now := model.Now()
 	attachment(c, "job-center-logs-"+fileStamp(now, time.Local)+".zip", "application/zip")
 	from, to := exportRange(f)
-	a.audit(c, "导出了执行日志", "runs", n, "lines", lines, "from", from, "to", to, "app", f.App, "jobName", f.JobName, "status", f.Status, "trigger", f.Trigger)
+	a.operate(c, Entry{Module: model.ModuleRun, Operation: model.OpExport, Description: "导出执行日志",
+		Params: map[string]any{"from": from, "to": to, "app": f.App, "jobName": f.JobName, "status": f.Status, "trigger": f.Trigger}})
 
 	zw := zip.NewWriter(c.Writer)
 	manifest, _ := json.MarshalIndent(map[string]any{
@@ -258,7 +254,7 @@ func (a *API) exportLogs(c *gin.Context) {
 	})
 	if err != nil {
 		if ctx.Err() != nil {
-			a.log.Info("导出执行日志被取消", "runs", count)
+			a.log.Info("导出执行日志已取消", "runs", count)
 		} else {
 			a.log.Warn("导出执行日志中断", "runs", count, "err", err)
 		}
@@ -266,6 +262,6 @@ func (a *API) exportLogs(c *gin.Context) {
 		return
 	}
 	if err := zw.Close(); err != nil {
-		a.log.Warn("导出执行日志没有写完", "runs", count, "err", err)
+		a.log.Warn("导出执行日志未写完", "runs", count, "err", err)
 	}
 }

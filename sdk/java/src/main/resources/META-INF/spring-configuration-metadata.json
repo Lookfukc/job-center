@@ -3,65 +3,65 @@
     {
       "name": "job-center",
       "type": "io.github.lookfukc.jobcenter.JobCenterSettings",
-      "description": "job-center 调度中心的执行器（嵌在业务程序里，报心跳、收下发、跑任务、报日志和结果）。"
+      "description": "job-center 调度中心的执行器（嵌入业务程序，上报心跳、接收下发、执行任务、上报日志和结果）。"
     }
   ],
   "properties": [
     {
       "name": "job-center.enabled",
       "type": "java.lang.Boolean",
-      "description": "要不要启用执行器。false 时什么都不创建，@JobCenterJob 和 JobDefinition 都不生效。",
+      "description": "是否启用执行器。false 时不创建任何 bean，@JobCenterJob 和 JobDefinition 均不生效。",
       "defaultValue": true
     },
     {
       "name": "job-center.server",
       "type": "java.lang.String",
-      "description": "调度中心地址，如 http://job-center:8080。不写执行器不启动，只在日志里警告一次。",
+      "description": "调度中心地址，如 http://job-center:8080。未配置时执行器不启动，仅在日志中输出一次警告。",
       "defaultValue": ""
     },
     {
       "name": "job-center.app",
       "type": "java.lang.String",
-      "description": "应用名（字母、数字、点、下划线、连字符，1–63 位）。同一个程序的几个实例用同一个名字。不写时用 spring.application.name。"
+      "description": "应用名（字母、数字、点、下划线、连字符，1–63 位）。同一程序的多个实例使用相同的名称。未配置时使用 spring.application.name。"
     },
     {
       "name": "job-center.token",
       "type": "java.lang.String",
-      "description": "执行器接入令牌，和中心配置文件里的 executor_token 是同一个值，至少 16 位。"
+      "description": "执行器令牌，与中心配置文件中的 executor_token 相同，至少 16 位。"
     },
     {
       "name": "job-center.port",
       "type": "java.lang.Integer",
-      "description": "执行器自己监听的端口（中心回调用，和业务程序的端口无关）。0 表示随便挑一个空闲端口。",
+      "description": "执行器监听的端口（供中心回调使用，与业务程序的端口无关）。0 表示自动选择空闲端口。",
       "defaultValue": 9700
     },
     {
       "name": "job-center.bind",
       "type": "java.lang.String",
-      "description": "只监听某块网卡的 IP（如 127.0.0.1 或 10.0.0.5）。不写表示所有网卡。",
+      "description": "仅监听指定网卡的 IP（如 127.0.0.1 或 10.0.0.5）。未配置表示监听所有网卡。",
       "defaultValue": ""
     },
     {
       "name": "job-center.advertise",
       "type": "java.lang.String",
-      "description": "报给中心的地址（host:port），必须是中心能访问到的。不写时取本机第一块网卡的 IPv4 地址和 job-center.port。",
+      "description": "上报给中心的地址（host:port），须为中心可访问的地址。未配置时取本机第一块网卡的 IPv4 地址和 job-center.port。",
       "defaultValue": ""
     },
     {
       "name": "job-center.instance-name",
       "type": "java.lang.String",
-      "description": "实例名，只用来显示。不写时用主机名。"
+      "description": "实例名，仅用于显示。未配置时使用主机名。"
     },
     {
       "name": "job-center.version",
       "type": "java.lang.String",
-      "description": "业务程序的版本，只用来显示。",
+      "description": "业务程序的版本，仅用于显示。",
       "defaultValue": ""
     },
     {
       "name": "job-center.shutdown-timeout",
       "type": "java.time.Duration",
-      "description": "退出时最多等正在跑的任务多久。过了还没完的按失败报给中心。写法如 500ms、10s、1m30s、2h；只写数字按秒算。",
+      "description": "退出时等待运行中任务结束的最长时间，超过后按失败上报给中心。写法如 500ms、10s、1m30s、2h；只写数字按秒计。",
       "defaultValue": "10s"
     }
   ],
@@ -70,7 +70,7 @@
       "name": "job-center.enabled",
       "values": [
         { "value": true, "description": "启用执行器。" },
-        { "value": false, "description": "不创建执行器，任务登记也不做。" }
+        { "value": false, "description": "不创建执行器，不注册任务。" }
       ]
     }
   ]

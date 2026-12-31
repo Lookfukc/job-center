@@ -1,20 +1,23 @@
-import { useState } from "react";
+import { useEffect, useState, type Key } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
-import { Alert, Button, DatePicker, Empty, Select, Switch, Table, Tooltip, type TableColumnsType } from "antd";
+import { Alert, App as AntdApp, Button, DatePicker, Empty, Select, Switch, Table, Tooltip, type TableColumnsType } from "antd";
 import { ReloadOutlined, SettingOutlined } from "@ant-design/icons";
 import dayjs, { type Dayjs } from "dayjs";
-import { alertsApi } from "@/api";
+import { alertsApi, type AlertEventParams } from "@/api";
 import { errorMessage } from "@/api/request";
 import { Chip, type Tone } from "@/components/StatusTag";
+import { useCan } from "@/hooks/useCan";
 import { useFetch } from "@/hooks/useFetch";
 import { fmtTime } from "@/utils/format";
+import { PAGE_SIZE, PAGE_SIZE_OPTIONS } from "@/utils/paging";
 import type { AlertEvent } from "@/types";
+import { P } from "@/perms";
 
 const KINDS = [
   { value: "fail", label: "任务失败" },
   { value: "recover", label: "任务恢复" },
   { value: "offline", label: "执行器离线" },
-  { value: "online", label: "恢复在线" },
+  { value: "online", label: "执行器恢复在线" },
 ];
 const STATUSES = [
   { value: "sent", label: "已发送" },
@@ -25,18 +28,20 @@ const KIND_LABEL: Record<string, string> = Object.fromEntries(KINDS.map((k) => [
 const STATUS_LABEL: Record<string, string> = Object.fromEntries(STATUSES.map((s) => [s.value, s.label]));
 const TONE: Record<string, Tone> = { fail: "err", recover: "ok", offline: "warn", online: "info", sent: "ok", failed: "err", pending: "info" };
 
-// 各列宽度加起来的数：窗口比它窄时表格自己横向滚动，不去挤各列
+// 各列宽度之和：窗口窄于该值时表格横向滚动，不压缩列宽
 const TABLE_WIDTH = 892;
-// 地址栏里的 to 是不含在范围内的终点（第二天的 0 点）：正好是 0 点时，选择器里最后一天算前一天
+// 选择列的宽度，与 antd 的默认值一致；选择状态下表格的最小宽度相应增加
+const SELECT_WIDTH = 32;
+// 地址栏中的 to 是不包含在范围内的终点（次日 00:00）：恰为 00:00 时，选择器中最后一天按前一天计算
 const lastDay = (to: Dayjs) => (to.isSame(to.startOf("day")) ? to.subtract(1, "millisecond") : to);
-// 选择器右上角的几个快捷范围（渲染的时候现算，按当时的时间）
+// 日期选择器的快捷范围（渲染时按当前时间计算）
 const presets = () => [
   { label: "今天", value: [dayjs().startOf("day"), dayjs()] as [Dayjs, Dayjs] },
   { label: "近 7 天", value: [dayjs().subtract(6, "day").startOf("day"), dayjs()] as [Dayjs, Dayjs] },
   { label: "近 30 天", value: [dayjs().subtract(29, "day").startOf("day"), dayjs()] as [Dayjs, Dayjs] },
 ];
 
-/** 正文有好几行，表格里压成一行 */
+/** 正文有多行时，在表格中合并为一行显示 */
 const oneLine = (text: string) => text.split("\n").filter(Boolean).join(" · ");
 
 export default function Alerts() {
@@ -44,12 +49,14 @@ export default function Alerts() {
   const [params, setParams] = useSearchParams();
   const status = params.get("status") ?? "";
   const kind = params.get("kind") ?? "";
-  // 时间范围：出事的时刻在这两天之间（按天选，两头都算上）
+  // 时间范围：事件发生时刻位于两天之间（按天选择，包含首尾）
   const from = params.get("from") ?? "";
   const to = params.get("to") ?? "";
   const page = Number(params.get("page")) || 1;
-  const pageSize = Number(params.get("pageSize")) || 10;
+  const pageSize = Number(params.get("pageSize")) || PAGE_SIZE;
   const auto = params.get("auto") !== "0";
+  const { message, modal } = AntdApp.useApp();
+  const { can } = useCan();
 
   const update = (patch: Record<string, string | number | null>) => {
     const next = new URLSearchParams(params);
@@ -67,9 +74,21 @@ export default function Alerts() {
   );
   const rows = list.data?.items ?? [];
   const total = list.data?.total ?? 0;
-  // 这页里还有待发送的，才需要自动刷新
+  // 当前页存在待发送记录时才自动刷新
   const hasPending = rows.some((e) => e.status === "pending");
   const filtered = !!(status || kind || from || to);
+  // 选择状态：点击「删除」后显示复选框；selected 为已选记录的 ID
+  const [selecting, setSelecting] = useState(false);
+  const [selected, setSelected] = useState<Key[]>([]);
+  // 列表数据变化后去掉已不在当前页中的选中项；自动刷新不影响仍在当前页中的选中项
+  useEffect(() => {
+    const items = list.data?.items;
+    setSelected((keys) => {
+      if (!keys.length || !items) return keys;
+      const next = keys.filter((k) => items.some((e) => e.id === k));
+      return next.length === keys.length ? keys : next;
+    });
+  }, [list.data]);
 
   const columns: TableColumnsType<AlertEvent> = [
     {
@@ -85,7 +104,7 @@ export default function Alerts() {
       render: (k: string) => <Chip tone={TONE[k]}>{KIND_LABEL[k] ?? k}</Chip>,
     },
     {
-      // 标题一行、正文一行；完整的正文鼠标放上去看
+      // 标题一行、正文一行；完整正文在鼠标悬停时显示
       title: "内容",
       key: "title",
       render: (_, e) => (
@@ -101,9 +120,9 @@ export default function Alerts() {
       title: "状态",
       dataIndex: "status",
       width: 110,
-      // 发送失败的：鼠标放上去看原因，和试了几次
+      // 发送失败的记录：鼠标悬停时显示原因和尝试次数
       render: (s: string, e) => (
-        <Tooltip title={s === "failed" && e.error ? `${e.error}（试了 ${e.attempts} 次）` : undefined}>
+        <Tooltip title={s === "failed" && e.error ? `${e.error}（尝试 ${e.attempts} 次）` : undefined}>
           <span>
             <Chip tone={TONE[s]}>{STATUS_LABEL[s] ?? s}</Chip>
           </span>
@@ -112,12 +131,94 @@ export default function Alerts() {
     },
   ];
 
+  // 当前筛选条件的文字描述，显示在「清空」的确认框中
+  const conditions = () => {
+    const out: string[] = [];
+    if (kind) out.push(`类型：${KIND_LABEL[kind] ?? kind}`);
+    if (status) out.push(`状态：${STATUS_LABEL[status] ?? status}`);
+    const since = from ? dayjs(from).format("YYYY-MM-DD") : "";
+    const until = to ? lastDay(dayjs(to)).format("YYYY-MM-DD") : "";
+    if (since || until) out.push(`时间：${since || "不限"} 至 ${until || "不限"}`);
+    return out;
+  };
+
+  // 「清空」接口的筛选参数：只包含已设置的条件，不含分页
+  const filterParams = (): AlertEventParams =>
+    Object.fromEntries(Object.entries({ status, kind, from, to }).filter(([, v]) => v));
+
+  const cancelSelect = () => {
+    setSelecting(false);
+    setSelected([]);
+  };
+
+  const removeSelected = () => {
+    const ids = selected.map(Number);
+    modal.confirm({
+      title: `确认删除选中的 ${ids.length} 条告警记录？`,
+      content: "删除后无法恢复。",
+      okText: "删除",
+      okButtonProps: { danger: true },
+      cancelText: "取消",
+      onOk: async () => {
+        try {
+          const res = await alertsApi.deleteEvents(ids);
+          message.success(`已删除 ${res.deleted} 条`);
+          cancelSelect();
+          // 当前页的记录全部删除后回到上一页，其余情况刷新当前页
+          if (ids.length >= rows.length && page > 1) update({ page: page - 1 === 1 ? null : page - 1 });
+          else list.refresh();
+        } catch (e) {
+          message.error(errorMessage(e, "删除失败"));
+        }
+      },
+    });
+  };
+
+  const clearAll = () => {
+    const conds = conditions();
+    modal.confirm({
+      title: "确认清空告警记录？",
+      content: (
+        <>
+          <div>
+            {conds.length
+              ? "将删除符合以下筛选条件的全部告警记录。删除后无法恢复。"
+              : "当前未设置筛选条件，将删除全部告警记录。删除后无法恢复。"}
+          </div>
+          {conds.length > 0 && (
+            <div className="tag-row gap-top">
+              {conds.map((c) => (
+                <span key={c} className="chip">
+                  {c}
+                </span>
+              ))}
+            </div>
+          )}
+        </>
+      ),
+      okText: "清空",
+      okButtonProps: { danger: true },
+      cancelText: "取消",
+      onOk: async () => {
+        try {
+          const res = await alertsApi.clearEvents(filterParams());
+          message.success(`已删除 ${res.deleted} 条`);
+          // 记录数减少后回到第一页；未删除任何记录时刷新当前页
+          if (res.deleted > 0 && page > 1) update({ page: null });
+          else list.refresh();
+        } catch (e) {
+          message.error(errorMessage(e, "清空失败"));
+        }
+      },
+    });
+  };
+
   return (
     <div className="page">
       <div className="page-head">
         <div>
           <h1 className="page-title">告警记录</h1>
-          <p className="page-sub">任务失败、任务恢复、执行器掉线时发出去的每一条通知，保留 30 天</p>
+          <p className="page-sub">任务失败、任务恢复、执行器离线时发送的每条通知，保留 30 天</p>
         </div>
         <div className="page-actions">
           <Button icon={<SettingOutlined />} onClick={() => navigate("/alert-settings")}>
@@ -132,7 +233,7 @@ export default function Alerts() {
           className="notice"
           type="error"
           showIcon
-          message={errorMessage(list.error, "告警记录没取到")}
+          message={errorMessage(list.error, "告警记录加载失败")}
           action={
             <Button size="small" onClick={() => list.refresh()}>
               重试
@@ -164,7 +265,7 @@ export default function Alerts() {
           <DatePicker.RangePicker
             allowClear
             variant="outlined"
-            placeholder={["出事时间从", "到"]}
+            placeholder={["开始时间", "结束时间"]}
             presets={presets()}
             value={from && to ? [dayjs(from), lastDay(dayjs(to))] : null}
             onChange={(v) =>
@@ -180,15 +281,46 @@ export default function Alerts() {
           <Switch size="small" checked={auto} onChange={(v) => update({ auto: v ? null : "0" })} />
           <span className="toolbar-spacer" />
           <span className="toolbar-count">
-            共 {total} 条{auto && hasPending ? " · 有待发送的，每 5 秒刷新" : ""}
+            共 {total} 条{auto && hasPending ? " · 存在待发送记录，每 5 秒刷新" : ""}
           </span>
+          {can(P.alertsDelete) &&
+            (selecting ? (
+              // 筛选栏换行时「已选 N 项」与按钮不拆开
+              <div className="filter">
+                <span className="toolbar-sep" />
+                <span className="toolbar-label">已选 {selected.length} 项</span>
+                <Button type="primary" danger disabled={!selected.length} onClick={removeSelected}>
+                  删除所选
+                </Button>
+                <Button onClick={cancelSelect}>取消</Button>
+              </div>
+            ) : (
+              <div className="filter">
+                <span className="toolbar-sep" />
+                <Button disabled={!rows.length} onClick={() => setSelecting(true)}>
+                  删除
+                </Button>
+                <Button disabled={!total} onClick={clearAll}>
+                  清空
+                </Button>
+              </div>
+            ))}
         </div>
 
         <Table<AlertEvent>
           rowKey="id"
           size="middle"
           tableLayout="fixed"
-          scroll={{ x: TABLE_WIDTH }}
+          scroll={{ x: TABLE_WIDTH + (selecting ? SELECT_WIDTH : 0) }}
+          rowSelection={
+            selecting
+              ? {
+                  selectedRowKeys: selected,
+                  columnWidth: SELECT_WIDTH,
+                  onChange: (keys) => setSelected(keys),
+                }
+              : undefined
+          }
           columns={columns}
           dataSource={rows}
           loading={list.loading}
@@ -197,10 +329,10 @@ export default function Alerts() {
             pageSize,
             total,
             showSizeChanger: true,
-            pageSizeOptions: [10, 20, 50],
-            onChange: (p, ps) => update({ page: p === 1 ? null : p, pageSize: ps === 10 ? null : ps }),
+            pageSizeOptions: PAGE_SIZE_OPTIONS,
+            onChange: (p, ps) => update({ page: p === 1 ? null : p, pageSize: ps === PAGE_SIZE ? null : ps }),
           }}
-          locale={{ emptyText: <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={filtered ? "没有符合条件的告警" : "还没有发过告警"} /> }}
+          locale={{ emptyText: <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={filtered ? "暂无符合条件的结果" : "暂无告警记录"} /> }}
         />
       </div>
     </div>

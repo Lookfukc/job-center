@@ -10,7 +10,7 @@
   <packaging>jar</packaging>
 
   <name>job-center-spring-boot-starter</name>
-  <description>job-center 调度中心的 Java 执行器：把 Spring Bean 里的方法登记成任务，报心跳、收下发、跑任务、报日志和结果。</description>
+  <description>job-center 调度中心的 Java 执行器：将 Spring Bean 方法注册为任务，上报心跳，接收并执行下发的任务，上报日志和执行结果。</description>
   <url>https://github.com/Lookfukc/job-center</url>
 
   <licenses>
@@ -50,9 +50,9 @@
     <!-- 一个 jar 走天下：字节码按 Java 11 生成，JDK 11 及以上都能跑；只依赖 Spring Framework 自己的 API。
          换 Spring Boot 版本只用改这一个属性：mvn -Dspring-boot.version=3.5.8 verify -->
     <spring-boot.version>2.7.18</spring-boot.version>
-    <!-- Boot 2.1 起的 BOM 都管了 JUnit 5 的版本；万一看不到版本号就用这个兜底 -->
+    <!-- Boot 2.1 起的 BOM 已管理 JUnit 5 的版本；此属性仅在 BOM 未提供版本号时作为回退值 -->
     <junit-bom.version>5.10.2</junit-bom.version>
-    <!-- 编译要 JDK 11 或更新（下面的 enforcer 插件会检查）：release 让编译器只认 JDK 11 的 API，不碰更高版本才有的东西 -->
+    <!-- 编译需要 JDK 11 及以上（由下方的 enforcer 插件检查）：release 参数使编译器只使用 JDK 11 的 API，不引用更高版本的 API -->
     <maven.compiler.release>11</maven.compiler.release>
     <!-- 端到端测试默认不跑（要把仓库根目录的调度中心编译出来起一个）：要跑加 -Pe2e -->
     <jobcenter.excludedGroups>e2e</jobcenter.excludedGroups>
@@ -89,7 +89,7 @@
       <optional>true</optional>
     </dependency>
 
-    <!-- 只有测试用得到 Spring Boot：端到端测试要起一个真的 Spring Boot 应用 -->
+    <!-- 仅测试使用 Spring Boot：端到端测试需要启动 Spring Boot 应用 -->
     <dependency>
       <groupId>org.springframework.boot</groupId>
       <artifactId>spring-boot-starter</artifactId>

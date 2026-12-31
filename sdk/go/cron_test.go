@@ -26,13 +26,13 @@ func TestCronHelpers(t *testing.T) {
 		{"每天 3 点", Daily(3, 0), "0 0 3 * * *"},
 		{"每天 3 点 30 分", Daily(3, 30), "0 30 3 * * *"},
 		{"每周五 18 点", Weekly(time.Friday, 18, 0), "0 0 18 * * 5"},
-		{"星期日写成 0", Weekly(time.Sunday, 0, 0), "0 0 0 * * 0"},
+		{"星期日为 0", Weekly(time.Sunday, 0, 0), "0 0 0 * * 0"},
 		{"每月 1 号 9 点 30 分", Monthly(1, 9, 30), "0 30 9 1 * *"},
-		{"每月 31 号 23 点 59 分", Monthly(31, 23, 59), "0 59 23 31 * *"},
+		{"每月 31 日 23 时 59 分", Monthly(31, 23, 59), "0 59 23 31 * *"},
 	}
 	for _, c := range cases {
 		if c.got != c.want {
-			t.Errorf("%s：得到 %q，想要 %q", c.name, c.got, c.want)
+			t.Errorf("%s：得到 %q，应为 %q", c.name, c.got, c.want)
 		}
 	}
 }
@@ -57,19 +57,19 @@ func TestCronHelpersRejectValuesOutOfRange(t *testing.T) {
 			defer func() {
 				r := recover()
 				if r == nil {
-					t.Errorf("%s：应该 panic", name)
+					t.Errorf("%s：应 panic", name)
 					return
 				}
-				// 错在哪一项、给的是多少，要说清楚
+				// 须说明出错项和实际给定的值
 				if msg, _ := r.(string); !strings.HasPrefix(msg, "jobcenter.") && !strings.HasPrefix(msg, "jobcenter：") {
-					t.Errorf("%s：panic 的说明是 %q，没说清是哪一项", name, msg)
+					t.Errorf("%s：panic 信息为 %q，未说明出错项", name, msg)
 				}
 			}()
 			fn()
 		}()
 	}
 
-	// 范围两端上的值都能用
+	// 范围两端的值均可用
 	Every(time.Second)
 	Hourly(0)
 	Hourly(59)

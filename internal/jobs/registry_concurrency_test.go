@@ -10,8 +10,8 @@ import (
 	"github.com/Lookfukc/job-center/internal/model"
 )
 
-// 同一个应用的一批执行器同时报第一次心跳，而且分别报给两份中心：全部都要成功，
-// 库里每个实例一行、设置一行、每个任务一行。默认用同一个 SQLite 文件；设了环境变量 JOB_CENTER_TEST_DATABASE 就用它那个库。
+// 同一应用的多个执行器同时首次上报心跳，且分别上报给两个中心实例：全部须成功，
+// 数据库中每个实例一行、设置一行、每个任务一行。默认使用同一个 SQLite 文件；设置了环境变量 JOB_CENTER_TEST_DATABASE 时使用该库。
 func TestConcurrentFirstHeartbeats(t *testing.T) {
 	database := databaseForTest(t)
 	wipeTestDB(t, database)
@@ -46,12 +46,12 @@ func TestConcurrentFirstHeartbeats(t *testing.T) {
 		if err != nil {
 			failed++
 			if failed <= 3 {
-				t.Errorf("第 %d 个心跳失败: %v", i, err)
+				t.Errorf("第 %d 个心跳失败：%v", i, err)
 			}
 		}
 	}
 	if failed > 0 {
-		t.Fatalf("%d 个心跳里有 %d 个失败", n, failed)
+		t.Fatalf("%d 个心跳中 %d 个失败", n, failed)
 	}
 	count := func(table string, want int64) {
 		t.Helper()

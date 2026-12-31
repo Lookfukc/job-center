@@ -12,9 +12,10 @@ import { useClock } from "@/hooks/useClock";
 import { useFetch } from "@/hooks/useFetch";
 import { useQueryState } from "@/hooks/useQueryState";
 import { fmtAgo, fmtTime } from "@/utils/format";
+import { PAGE_SIZE, PAGE_SIZE_OPTIONS } from "@/utils/paging";
 import type { AppView, InstanceView, ReportedJob } from "@/types";
 
-// 还没取到应用清单时用它，地址不变，省得依赖它的 useMemo 每次都重算
+// 应用列表尚未加载时使用的空数组：引用固定，避免依赖它的 useMemo 每次渲染均重新计算
 const NO_APPS: AppView[] = [];
 
 export default function Executors() {
@@ -30,14 +31,14 @@ export default function Executors() {
   const apps = useFetch(() => appsApi.list(), [], { interval: 10_000 });
   const list = apps.data ?? NO_APPS;
 
-  // 没选应用、或者选的那个不在了：落到第一个上
+  // 未选择应用或所选应用已不存在时，回退到第一个应用
   const app = useMemo(() => (list.some((a) => a.app === picked) ? picked : (list[0]?.app ?? "")), [list, picked]);
   useEffect(() => {
     if (app && app !== picked) patch({ app });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [app, picked]);
 
-  // 只看在线时才带 live 参数：不带是全部，带了 false 会被当成「只看离线的」
+  // 仅在开启「仅显示在线实例」时传递 live 参数：不传递表示全部，传递 false 时服务端按「仅离线实例」处理
   const instances = useFetch(() => (app ? appsApi.instances(liveOnly ? { app, live: true } : { app }) : Promise.resolve([])), [app, liveOnly], {
     interval: 10_000,
   });
@@ -45,7 +46,7 @@ export default function Executors() {
 
   const refreshAll = () => (apps.refresh(), instances.refresh(), reported.refresh());
 
-  // 移除一个离线的实例：只删掉它的登记，任务档案和执行记录不动
+  // 移除一个离线实例：只删除其注册记录，任务和执行记录不受影响
   const removeOne = async (r: InstanceView) => {
     setBusy(true);
     try {
@@ -53,21 +54,21 @@ export default function Executors() {
       message.success(`已移除 ${r.address}`);
       refreshAll();
     } catch (e) {
-      message.error(errorMessage(e, "没移除掉"));
+      message.error(errorMessage(e, "移除失败"));
     } finally {
       setBusy(false);
     }
   };
 
-  // 一次清掉这个应用所有离线的实例：执行器换地址重启之后，旧地址会一直留着
+  // 移除应用下全部离线实例：执行器更换地址重启后，旧地址始终保留
   const cleanup = async () => {
     setBusy(true);
     try {
       const { removed } = await appsApi.cleanupInstances(app);
-      message.success(removed > 0 ? `移除了 ${removed} 个离线的实例` : "没有离线的实例要清理");
+      message.success(removed > 0 ? `已移除 ${removed} 个离线实例` : "暂无可移除的离线实例");
       refreshAll();
     } catch (e) {
-      message.error(errorMessage(e, "没清理成"));
+      message.error(errorMessage(e, "移除失败"));
     } finally {
       setBusy(false);
     }
@@ -99,10 +100,10 @@ export default function Executors() {
       dataIndex: "live",
       width: 200,
       render: (_, r) => (
-        <Tooltip title={`最近心跳 ${fmtTime(r.lastBeat)}`}>
+        <Tooltip title={`最近心跳：${fmtTime(r.lastBeat)}`}>
           <span className="cell-inline">
             {r.live ? <Dot on>在线</Dot> : <Dot on={false} tone="warn">离线</Dot>}
-            <span className="cell-note">{r.live ? fmtAgo(r.lastBeat) : `最后 ${fmtAgo(r.lastBeat)}`}</span>
+            <span className="cell-note">{r.live ? fmtAgo(r.lastBeat) : `最近心跳 ${fmtAgo(r.lastBeat)}`}</span>
           </span>
         </Tooltip>
       ),
@@ -129,13 +130,13 @@ export default function Executors() {
       width: 96,
       render: (_, r) =>
         !can(P.executorsCleanup) ? null : r.live ? (
-          <Tooltip title="在线的实例移不掉：它下一次心跳又会回来。要移除，先停掉这个执行器">
+          <Tooltip title="无法移除在线实例：下次心跳后会重新出现。移除前请先停止该执行器">
             <span className="faint">—</span>
           </Tooltip>
         ) : (
           <Popconfirm
-            title="移除这个实例？"
-            description="只删掉它的登记，任务和执行记录不受影响，执行器还在跑的话，下一次心跳会重新出现"
+            title="确认移除该实例？"
+            description="只删除其注册记录，任务和执行记录不受影响；执行器仍在运行时，下次心跳后会重新出现"
             okText="移除"
             okButtonProps={{ danger: true }}
             cancelText="取消"
@@ -163,7 +164,7 @@ export default function Executors() {
           ) : (
             <span className="cell-title mono">{j.name}</span>
           )}
-          <span className="cell-sub">{j.title || "没有标题"}</span>
+          <span className="cell-sub">{j.title || "暂无标题"}</span>
         </div>
       ),
     },
@@ -171,25 +172,25 @@ export default function Executors() {
       title: "定时",
       dataIndex: "cron",
       width: 200,
-      render: (v?: string) => (v ? <span className="mono ellipsis" title={v}>{v}</span> : <span className="faint">只能手动执行</span>),
+      render: (v?: string) => (v ? <span className="mono ellipsis" title={v}>{v}</span> : <span className="faint">仅支持手动执行</span>),
     },
     {
-      title: "来自",
+      title: "上报实例",
       dataIndex: "from",
       width: 120,
       align: "right",
       render: (v: string[]) => <span className="cell-note">{v?.length ?? 0} 个实例</span>,
     },
     {
-      title: "建档",
+      title: "注册",
       key: "registered",
       width: 100,
       render: (_, j) =>
         j.registered ? (
-          <Chip tone="ok">已建档</Chip>
+          <Chip tone="ok">已注册</Chip>
         ) : (
           <Button size="small" type="primary" ghost onClick={() => navigate(`/jobs?app=${encodeURIComponent(app)}&create=${encodeURIComponent(j.name)}`)}>
-            创建
+            注册
           </Button>
         ),
     },
@@ -204,7 +205,7 @@ export default function Executors() {
       <div className="page-head">
         <div>
           <h1 className="page-title">执行器</h1>
-          <p className="page-sub">接入进来的应用、它们的实例，以及代码里上报上来的任务</p>
+          <p className="page-sub">已接入的应用、执行器实例和上报的任务</p>
         </div>
         <div className="page-actions">
           <Button icon={<ReloadOutlined />} onClick={() => (apps.refresh(), instances.refresh(), reported.refresh())}>
@@ -216,10 +217,10 @@ export default function Executors() {
       {apps.error && !apps.loading && (
         <section className="panel">
           <div className="panel-body state-box">
-            <h3>应用没取到</h3>
+            <h3>应用列表加载失败</h3>
             <p>{errorMessage(apps.error, "加载失败")}</p>
             <div className="state-actions">
-              <Button onClick={() => apps.refresh()}>再试一次</Button>
+              <Button onClick={() => apps.refresh()}>重试</Button>
             </div>
           </div>
         </section>
@@ -230,7 +231,7 @@ export default function Executors() {
           <div className="panel-body state-box">
             <Empty
               image={Empty.PRESENTED_IMAGE_SIMPLE}
-              description={isAdmin ? "还没有应用接进来。执行器第一次心跳之后会出现在这里。" : "你能看的应用现在没有执行器实例。执行器报过心跳之后会出现在这里。"}
+              description="暂无应用"
             />
           </div>
         </section>
@@ -249,12 +250,12 @@ export default function Executors() {
                   {a.instances} 个实例在线 · {a.jobs} 个任务
                 </span>
                 <span className="app-meta">
-                  时区 {a.timezone || "UTC"} · 记录保留 {a.retentionDays} 天{a.autoCreate ? " · 自动建档" : ""}
+                  时区 {a.timezone || "UTC"} · 记录保留 {a.retentionDays} 天{a.autoCreate ? " · 自动注册" : ""}
                 </span>
                 {a.reported > a.registered && (
                   <span className="app-badges">
-                    <Tooltip title={`有 ${a.reported - a.registered} 个上报上来的任务还没建档`}>
-                      <Chip tone="warn">{a.reported - a.registered} 个没建档</Chip>
+                    <Tooltip title={`有 ${a.reported - a.registered} 个上报的任务尚未注册`}>
+                      <Chip tone="warn">{a.reported - a.registered} 个未注册</Chip>
                     </Tooltip>
                   </span>
                 )}
@@ -271,19 +272,19 @@ export default function Executors() {
                 <div className="panel-extra">
                   {can(P.executorsCleanup) && !liveOnly && offline > 0 && (
                     <Popconfirm
-                      title={`移除 ${offline} 个离线的实例？`}
-                      description="只删掉它们的登记，任务和执行记录不受影响"
+                      title={`确认移除 ${offline} 个离线实例？`}
+                      description="只删除其注册记录，任务和执行记录不受影响"
                       okText="移除"
                       okButtonProps={{ danger: true }}
                       cancelText="取消"
                       onConfirm={cleanup}
                     >
                       <Button size="small" icon={<ClearOutlined />} loading={busy}>
-                        清理离线
+                        移除离线实例
                       </Button>
                     </Popconfirm>
                   )}
-                  <span className="toolbar-label">只看在线</span>
+                  <span className="toolbar-label">仅显示在线实例</span>
                   <Switch size="small" checked={liveOnly} onChange={(v) => patch({ live: v ? "1" : null })} />
                 </div>
               </div>
@@ -296,8 +297,8 @@ export default function Executors() {
                 loading={instances.loading}
                 dataSource={instances.data ?? []}
                 columns={instanceColumns}
-                pagination={{ defaultPageSize: 10, showSizeChanger: true, pageSizeOptions: [10, 20, 50], showTotal: (n) => `共 ${n} 个` }}
-                locale={{ emptyText: liveOnly ? "这个应用现在没有在线的实例" : "这个应用还没有实例报过心跳" }}
+                pagination={{ defaultPageSize: PAGE_SIZE, showSizeChanger: true, pageSizeOptions: PAGE_SIZE_OPTIONS, showTotal: (n) => `共 ${n} 个` }}
+                locale={{ emptyText: liveOnly ? "该应用暂无在线实例" : "该应用尚无实例上报心跳" }}
               />
             </section>
 
@@ -305,10 +306,10 @@ export default function Executors() {
               <div className="panel-head">
                 <h3 className="panel-title">
                   上报的任务
-                  {unregistered > 0 && <span className="panel-sub">{unregistered} 个还没建档</span>}
+                  {unregistered > 0 && <span className="panel-sub">{unregistered} 个未注册</span>}
                 </h3>
                 <div className="panel-extra">
-                  <Link to={`/jobs?app=${encodeURIComponent(app)}`}>看这个应用的任务</Link>
+                  <Link to={`/jobs?app=${encodeURIComponent(app)}`}>查看该应用的任务</Link>
                 </div>
               </div>
               <Table<ReportedJob>
@@ -320,8 +321,8 @@ export default function Executors() {
                 loading={reported.loading}
                 dataSource={reported.data ?? []}
                 columns={jobColumns}
-                pagination={{ defaultPageSize: 10, showSizeChanger: true, pageSizeOptions: [10, 20, 50], showTotal: (n) => `共 ${n} 个` }}
-                locale={{ emptyText: "在线的实例没有上报任务" }}
+                pagination={{ defaultPageSize: PAGE_SIZE, showSizeChanger: true, pageSizeOptions: PAGE_SIZE_OPTIONS, showTotal: (n) => `共 ${n} 个` }}
+                locale={{ emptyText: "在线实例未上报任务" }}
               />
             </section>
           </div>

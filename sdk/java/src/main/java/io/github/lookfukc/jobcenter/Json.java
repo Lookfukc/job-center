@@ -10,18 +10,18 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * 极简的 JSON 读写，只给这个 Starter 自己用：任务参数、日志、结果都要经它上线，所以不能靠第三方库
- * （这个 jar 要能在只有 JDK 和 Spring Framework 的程序里跑）。
+ * 极简的 JSON 读写，仅供本 Starter 内部使用：任务参数、日志、结果都经它传输，因此不依赖第三方库
+ * （本 jar 需能在只有 JDK 和 Spring Framework 的程序中运行）。
  *
- * 读：只认 RFC 8259 的写法——不加引号的键、单引号、尾逗号、注释都不认；读完最后一个值后面还有字符就算错；
- * 嵌套最多 {@link #MAX_DEPTH} 层。解出来的是最普通的 Java 类型：{@link LinkedHashMap}（键按出现顺序）、
- * {@link ArrayList}、String、Long、Double、Boolean、null。数字没有小数和指数、又在 long 范围内就是 Long，否则是 Double。
+ * 读：只接受 RFC 8259 的写法——不带引号的键、单引号、尾逗号、注释均不接受；最后一个值之后还有字符视为错误；
+ * 嵌套最多 {@link #MAX_DEPTH} 层。解析结果为普通 Java 类型：{@link LinkedHashMap}（键按出现顺序）、
+ * {@link ArrayList}、String、Long、Double、Boolean、null。数字不含小数和指数且在 long 范围内时为 Long，否则为 Double。
  *
- * 写：Map 写成对象，Iterable 和数组写成数组，字符串按规则转义，非原样保留的只有引号、反斜杠和控制字符；
- * 非_ascii 字符原样写出，不转成 \\uXXXX。写不了的类型（对象、NaN、无穷大）直接报错，不猜。
+ * 写：Map 写成对象，Iterable 和数组写成数组，字符串按规则转义，需要转义的只有引号、反斜杠和控制字符；
+ * 非 ASCII 字符按原值写出，不转成 \\uXXXX。不支持的类型（对象、NaN、无穷大）直接抛出异常，不做猜测。
  */
 final class Json {
-    /** 嵌套的层数上限：中心和执行器都不会发这么深的结构，太深的多半是坏数据。 */
+    /** 嵌套层数上限：中心和执行器都不会发送如此深的结构，超过上限的视为异常数据。 */
     static final int MAX_DEPTH = 64;
 
     private static final char[] HEX = "0123456789abcdef".toCharArray();
@@ -29,29 +29,29 @@ final class Json {
     private Json() {
     }
 
-    /** JSON 读不出来时抛的错。是 IllegalArgumentException，不用单独 catch。 */
+    /** JSON 解析失败时抛出的异常。继承 IllegalArgumentException，无需单独捕获。 */
     static final class ParseException extends IllegalArgumentException {
         ParseException(String message) {
             super(message);
         }
     }
 
-    /** 解一段 JSON 文本，返回它表示的值（见类注释里的类型）。 */
+    /** 解析一段 JSON 文本，返回其表示的值（类型见类注释）。 */
     static Object parse(String text) {
         if (text == null) {
-            throw new ParseException("JSON 文本是空的（null）");
+            throw new ParseException("JSON 文本为 null");
         }
         Parser p = new Parser(text);
         p.skipWs();
         Object v = p.value(0);
         p.skipWs();
         if (p.pos != p.len) {
-            throw p.error("后面还有多余的内容");
+            throw p.error("之后有多余的内容");
         }
         return v;
     }
 
-    /** 解一段 JSON 文本，要求它是一个对象。 */
+    /** 解析一段 JSON 文本，并要求其为对象。 */
     static Map<String, Object> parseObject(String text) {
         return asObject(parse(text));
     }
@@ -59,7 +59,7 @@ final class Json {
     @SuppressWarnings("unchecked")
     static Map<String, Object> asObject(Object v) {
         if (!(v instanceof Map)) {
-            throw new ParseException("这段 JSON 不是对象，而是 " + typeName(v));
+            throw new ParseException("JSON 不是对象，而是 " + typeName(v));
         }
         return (Map<String, Object>) v;
     }
@@ -67,7 +67,7 @@ final class Json {
     @SuppressWarnings("unchecked")
     static List<Object> asArray(Object v) {
         if (!(v instanceof List)) {
-            throw new ParseException("这段 JSON 不是数组，而是 " + typeName(v));
+            throw new ParseException("JSON 不是数组，而是 " + typeName(v));
         }
         return (List<Object>) v;
     }
@@ -91,19 +91,19 @@ final class Json {
         return "布尔值";
     }
 
-    /** 取一个字符串字段。没有就是 null；有但不是字符串就报错（线上的字段类型是固定的，错了就是发错了）。 */
+    /** 读取字符串字段。字段不存在时返回 null；存在但不是字符串时抛出异常（线上字段类型固定，类型不符说明数据有误）。 */
     static String string(Map<String, Object> m, String key) {
         Object v = m.get(key);
         if (v == null) {
             return null;
         }
         if (!(v instanceof String)) {
-            throw new ParseException("字段 " + key + " 应该是字符串");
+            throw new ParseException("字段 " + key + " 应为字符串");
         }
         return (String) v;
     }
 
-    /** 取一个整数字段。没有就是 def；有但不是整数（带小数、不是数字）就报错。 */
+    /** 读取整数字段。字段不存在时返回 def；存在但不是整数（带小数或不是数字）时抛出异常。 */
     static long integral(Map<String, Object> m, String key, long def) {
         Object v = m.get(key);
         if (v == null) {
@@ -118,10 +118,10 @@ final class Json {
                 return (long) d;
             }
         }
-        throw new ParseException("字段 " + key + " 应该是整数");
+        throw new ParseException("字段 " + key + " 应为整数");
     }
 
-    /** 把一个值写成 JSON 文本。 */
+    /** 将一个值写成 JSON 文本。 */
     static String write(Object v) {
         StringBuilder b = new StringBuilder();
         writeValue(b, v, 0);
@@ -129,10 +129,10 @@ final class Json {
     }
 
     private static void writeValue(StringBuilder b, Object v, int depth) {
-        // 只有对象和数组算一层：最外面是第 0 层，第 MAX_DEPTH 层就不让写了
+        // 只有对象和数组算一层：最外层为第 0 层，第 MAX_DEPTH 层不再写出
         if (depth >= MAX_DEPTH
                 && (v instanceof Map || v instanceof Iterable || (v != null && v.getClass().isArray()))) {
-            throw new IllegalArgumentException("JSON 嵌套太深（最多 " + MAX_DEPTH + " 层）");
+            throw new IllegalArgumentException("JSON 嵌套过深（最多 " + MAX_DEPTH + " 层）");
         }
         if (v == null) {
             b.append("null");
@@ -186,13 +186,13 @@ final class Json {
             }
             b.append(']');
         } else {
-            throw new IllegalArgumentException("JSON 写不了 " + v.getClass().getName() + " 类型的值");
+            throw new IllegalArgumentException("JSON 无法写出 " + v.getClass().getName() + " 类型的值");
         }
     }
 
     private static void writeFloating(StringBuilder b, double d) {
         if (Double.isNaN(d) || Double.isInfinite(d)) {
-            throw new IllegalArgumentException("JSON 里没有 NaN 和无穷大，写不了 " + d);
+            throw new IllegalArgumentException("JSON 不支持 NaN 和无穷大，无法写出 " + d);
         }
         b.append(Double.toString(d));
     }
@@ -228,7 +228,7 @@ final class Json {
                     if (c < 0x20) {
                         unicodeEscape(b, c);
                     } else if (c >= 0xD800 && c <= 0xDBFF) {
-                        // 代理对是合法的字符（emoji 等），原样写出；落单的代理项编码不成 UTF-8，换成 U+FFFD
+                        // 代理对是合法字符（emoji 等），按原值写出；孤立的代理项无法编码为 UTF-8，替换为 U+FFFD
                         if (i + 1 < n && s.charAt(i + 1) >= 0xDC00 && s.charAt(i + 1) <= 0xDFFF) {
                             b.append(c).append(s.charAt(++i));
                         } else {
@@ -248,7 +248,7 @@ final class Json {
         b.append("\\u00").append(HEX[c >>> 4]).append(HEX[c & 15]);
     }
 
-    /** 递归下降的读法器。 */
+    /** 递归下降解析器。 */
     private static final class Parser {
         private final String s;
         private final int len;
@@ -271,7 +271,7 @@ final class Json {
                     col++;
                 }
             }
-            String at = pos < len ? "（这里是 '" + printable(s.charAt(pos)) + "'）" : "（文本到这里就完了）";
+            String at = pos < len ? "（当前为 '" + printable(s.charAt(pos)) + "'）" : "（文本已结束）";
             return new ParseException("JSON 第 " + line + " 行第 " + col + " 个字符" + at + what);
         }
 
@@ -292,14 +292,14 @@ final class Json {
 
         private char peek() {
             if (pos >= len) {
-                throw error("没了，JSON 没写完");
+                throw error("输入意外结束");
             }
             return s.charAt(pos);
         }
 
         private void expect(char c) {
             if (pos >= len || s.charAt(pos) != c) {
-                throw error("应该是 '" + c + "'");
+                throw error("应为 '" + c + "'");
             }
             pos++;
         }
@@ -314,9 +314,9 @@ final class Json {
 
         Object value(int depth) {
             char c = peek();
-            // 只有对象和数组算一层：最外面是第 0 层，第 MAX_DEPTH 层就不让读了
+            // 只有对象和数组算一层：最外层为第 0 层，第 MAX_DEPTH 层不再读取
             if (depth >= MAX_DEPTH && (c == '{' || c == '[')) {
-                throw error("嵌套太深（最多 " + MAX_DEPTH + " 层）");
+                throw error("嵌套过深（最多 " + MAX_DEPTH + " 层）");
             }
             switch (c) {
                 case '{':
@@ -338,13 +338,13 @@ final class Json {
                     if (c == '-' || (c >= '0' && c <= '9')) {
                         return number();
                     }
-                    throw error("不是 JSON 里能有的东西");
+                    throw error("不是合法的 JSON 值");
             }
         }
 
         private void literal(String word) {
             if (!s.startsWith(word, pos)) {
-                throw error("应该是 " + word);
+                throw error("应为 " + word);
             }
             pos += word.length();
         }
@@ -359,7 +359,7 @@ final class Json {
             while (true) {
                 skipWs();
                 if (peek() != '"') {
-                    throw error("对象的键要加双引号");
+                    throw error("对象的键必须加双引号");
                 }
                 String key = string();
                 skipWs();
@@ -370,14 +370,14 @@ final class Json {
                 if (eat(',')) {
                     skipWs();
                     if (pos < len && s.charAt(pos) == '}') {
-                        throw error("逗号后面少了一对键值（最后一个值后面不该有逗号）");
+                        throw error("逗号后缺少键值对（最后一个值之后不允许有逗号）");
                     }
                     continue;
                 }
                 if (eat('}')) {
                     return m;
                 }
-                throw error("应该是 ',' 或 '}'");
+                throw error("应为 ',' 或 '}'");
             }
         }
 
@@ -395,14 +395,14 @@ final class Json {
                 if (eat(',')) {
                     skipWs();
                     if (pos < len && s.charAt(pos) == ']') {
-                        throw error("逗号后面少了一个值（最后一个值后面不该有逗号）");
+                        throw error("逗号后缺少值（最后一个值之后不允许有逗号）");
                     }
                     continue;
                 }
                 if (eat(']')) {
                     return l;
                 }
-                throw error("应该是 ',' 或 ']'");
+                throw error("应为 ',' 或 ']'");
             }
         }
 
@@ -411,7 +411,7 @@ final class Json {
             StringBuilder b = new StringBuilder();
             while (true) {
                 if (pos >= len) {
-                    throw error("字符串没有收尾的引号");
+                    throw error("字符串缺少结束引号");
                 }
                 char c = s.charAt(pos++);
                 if (c == '"') {
@@ -420,15 +420,15 @@ final class Json {
                 if (c == '\\') {
                     escape(b);
                 } else if (c < 0x20) {
-                    throw error("控制字符要转义");
+                    throw error("控制字符必须转义");
                 } else if (c >= 0xD800 && c <= 0xDBFF) {
-                    // 原样写的代理对：后面必须紧跟低位代理项
+                    // 按原值写出的代理对：后面必须紧跟低位代理项
                     if (pos >= len || s.charAt(pos) < 0xDC00 || s.charAt(pos) > 0xDFFF) {
-                        throw error("落单的高位代理项");
+                        throw error("孤立的高位代理项");
                     }
                     b.append(c).append(s.charAt(pos++));
                 } else if (c >= 0xDC00 && c <= 0xDFFF) {
-                    throw error("落单的低位代理项");
+                    throw error("孤立的低位代理项");
                 } else {
                     b.append(c);
                 }
@@ -437,7 +437,7 @@ final class Json {
 
         private void escape(StringBuilder b) {
             if (pos >= len) {
-                throw error("转义没写完");
+                throw error("转义序列不完整");
             }
             char e = s.charAt(pos++);
             switch (e) {
@@ -469,28 +469,28 @@ final class Json {
                     char hi = hex4();
                     if (hi >= 0xD800 && hi <= 0xDBFF) {
                         if (pos + 1 >= len || s.charAt(pos) != '\\' || s.charAt(pos + 1) != 'u') {
-                            throw error("转义的高位代理项后面要跟着 \\uDC00–\\uDFFF 的低位代理项");
+                            throw error("转义的高位代理项后必须跟 \\uDC00–\\uDFFF 范围内的低位代理项");
                         }
                         pos += 2;
                         char lo = hex4();
                         if (lo < 0xDC00 || lo > 0xDFFF) {
-                            throw error("转义的高位代理项后面要跟着 \\uDC00–\\uDFFF 的低位代理项");
+                            throw error("转义的高位代理项后必须跟 \\uDC00–\\uDFFF 范围内的低位代理项");
                         }
                         b.append(hi).append(lo);
                     } else if (hi >= 0xDC00 && hi <= 0xDFFF) {
-                        throw error("落单的低位代理项");
+                        throw error("孤立的低位代理项");
                     } else {
                         b.append(hi);
                     }
                     break;
                 default:
-                    throw error("不认识的转义 \\" + printable(e));
+                    throw error("不支持的转义 \\" + printable(e));
             }
         }
 
         private char hex4() {
             if (pos + 4 > len) {
-                throw error("\\u 后面要跟 4 位十六进制数字");
+                throw error("\\u 后必须跟 4 位十六进制数字");
             }
             int v = 0;
             for (int i = 0; i < 4; i++) {
@@ -503,7 +503,7 @@ final class Json {
                 } else if (c >= 'A' && c <= 'F') {
                     d = c - 'A' + 10;
                 } else {
-                    throw error("\\u 后面要是十六进制数字");
+                    throw error("\\u 后必须是十六进制数字");
                 }
                 v = (v << 4) | d;
             }
@@ -515,11 +515,11 @@ final class Json {
             eat('-');
             if (eat('0')) {
                 if (pos < len && digit(s.charAt(pos))) {
-                    throw error("0 后面不能直接跟数字（前导 0 不合法）");
+                    throw error("0 之后不能直接跟数字（前导 0 不合法）");
                 }
             } else {
                 if (pos >= len || !digit(s.charAt(pos))) {
-                    throw error("数字写得不对");
+                    throw error("数字格式错误");
                 }
                 while (pos < len && digit(s.charAt(pos))) {
                     pos++;
@@ -529,7 +529,7 @@ final class Json {
             if (eat('.')) {
                 floating = true;
                 if (pos >= len || !digit(s.charAt(pos))) {
-                    throw error("小数点后面要有数字");
+                    throw error("小数点后必须有数字");
                 }
                 while (pos < len && digit(s.charAt(pos))) {
                     pos++;
@@ -542,7 +542,7 @@ final class Json {
                     pos++;
                 }
                 if (pos >= len || !digit(s.charAt(pos))) {
-                    throw error("指数后面要有数字");
+                    throw error("指数后必须有数字");
                 }
                 while (pos < len && digit(s.charAt(pos))) {
                     pos++;
@@ -553,12 +553,12 @@ final class Json {
                 try {
                     return Long.valueOf(text);
                 } catch (NumberFormatException overflow) {
-                    // 超出 long 的范围，按 double 算
+                    // 超出 long 范围，按 double 处理
                 }
             }
             double d = Double.parseDouble(text);
             if (Double.isInfinite(d)) {
-                throw error("数字太大");
+                throw error("数字超出范围");
             }
             return d;
         }

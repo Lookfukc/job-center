@@ -25,9 +25,9 @@ function ChangePassword() {
     setError("");
     try {
       await authApi.changePassword(v.oldPassword, v.newPassword);
-      // 改完密码所有登录都失效，直接回登录页
+      // 修改密码后所有登录失效，直接跳转登录页
       setLogout();
-      message.success("密码已修改，请用新密码重新登录");
+      message.success("密码已修改，请使用新密码重新登录");
       navigate("/login", { replace: true });
     } catch (err) {
       setError(errorMessage(err, "修改失败"));
@@ -40,7 +40,7 @@ function ChangePassword() {
     <div className="page">
       <div className="auth-card">
         <h1 className="auth-title">修改密码</h1>
-        <p className="auth-sub">当前账号 {userName || "—"}</p>
+        <p className="auth-sub">当前用户 {userName || "—"}</p>
 
         {error && <Alert className="notice" type="error" showIcon message={error} />}
 
@@ -54,12 +54,12 @@ function ChangePassword() {
             label="新密码"
             dependencies={["oldPassword"]}
             hasFeedback
-            extra="不能为空，不能带空格"
+            extra="必填，不得包含空格"
             rules={[
-              { required: true, whitespace: true, message: "新密码不能为空" },
+              { required: true, whitespace: true, message: "请输入新密码" },
               {
                 validator: (_, v: string) =>
-                  !v || !/\s/.test(v) ? Promise.resolve() : Promise.reject(new Error("新密码里不能有空格")),
+                  !v || !/\s/.test(v) ? Promise.resolve() : Promise.reject(new Error("新密码不得包含空格")),
               },
             ]}
           >
@@ -72,10 +72,10 @@ function ChangePassword() {
             dependencies={["newPassword"]}
             hasFeedback
             rules={[
-              { required: true, message: "再输一次新密码" },
+              { required: true, message: "请再次输入新密码" },
               ({ getFieldValue }) => ({
                 validator: (_, v: string) =>
-                  !v || v === getFieldValue("newPassword") ? Promise.resolve() : Promise.reject(new Error("两次输入的新密码不一样")),
+                  !v || v === getFieldValue("newPassword") ? Promise.resolve() : Promise.reject(new Error("两次输入的新密码不一致")),
               }),
             ]}
           >
@@ -87,7 +87,7 @@ function ChangePassword() {
           </Button>
         </Form>
 
-        <p className="form-hint">改完之后所有登录都会失效，需要用新密码重新登录。</p>
+        <p className="form-hint">修改后所有登录均失效，需使用新密码重新登录。</p>
       </div>
     </div>
   );

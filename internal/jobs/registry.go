@@ -21,26 +21,26 @@ import (
 // ErrNoInstance：应用没有在线的执行器。
 var ErrNoInstance = apperr.Conflict("应用没有在线的执行器")
 
-// HeartbeatRequest 是执行器报心跳时带来的内容。
+// HeartbeatRequest 是执行器上报心跳时附带的数据。
 type HeartbeatRequest struct {
 	App      string          `json:"app" binding:"required"`
-	Address  string          `json:"address" binding:"required"` // 执行器自己监听的地址，host:port
-	Name     string          `json:"name,omitempty"`             // 实例的名字，只用来显示
+	Address  string          `json:"address" binding:"required"` // 执行器监听的地址，host:port
+	Name     string          `json:"name,omitempty"`             // 实例名称，仅用于显示
 	Version  string          `json:"version,omitempty"`
 	Jobs     []model.JobSpec `json:"jobs"`
-	Settings *apps.Settings  `json:"settings,omitempty"` // 这个应用的设置（自动建档、时区、保留天数），写在业务程序的配置里；没带就不动库里原有的
+	Settings *apps.Settings  `json:"settings,omitempty"` // 应用设置（自动注册、时区、保留天数），来自业务程序的配置；未携带时保持数据库中的现有值
 }
 
-// Heartbeat 记下执行器还活着，把它带的设置记下来，并把它上报的任务清单和库里的档案对一遍。
+// Heartbeat 更新执行器实例的最近心跳时间，保存其携带的应用设置，并将其上报的任务清单与数据库中的任务对账。
 //
-// 清单对账按应用加锁：同一个应用的几个实例同时报心跳时，只有一个做对账，别的只更新自己那一行。
+// 清单对账按应用加锁：同一应用的多个实例同时上报心跳时，仅一个请求执行对账，其余请求只更新各自的实例记录。
 func (s *Service) Heartbeat(ctx context.Context, req HeartbeatRequest) error {
 	app, address := strings.TrimSpace(req.App), strings.TrimSpace(req.Address)
 	if !model.ValidJobName(app) {
 		return apperr.BadRequest("应用名不合法：%s", model.NameRule)
 	}
 	if !executor.ValidAddress(address) {
-		return apperr.BadRequest("address 要写成 host:port，是执行器自己监听的地址，中心要能访问到它")
+		return apperr.BadRequest("address 不合法：须为 host:port，即执行器监听且中心可访问的地址")
 	}
 	specs, err := cleanSpecs(req.Jobs)
 	if err != nil {
@@ -60,9 +60,9 @@ func (s *Service) Heartbeat(ctx context.Context, req HeartbeatRequest) error {
 			return err
 		}
 		if changed {
-			s.log.Info("记下了应用的设置", "app", app, "autoCreate", v.AutoCreate, "timezone", timezoneName(v.Timezone), "retentionDays", v.RetentionDays)
+			s.log.Info("已保存应用设置", "app", app, "autoCreate", v.AutoCreate, "timezone", timezoneName(v.Timezone), "retentionDays", v.RetentionDays)
 		}
-		// 时区变了，这个应用各个任务的下一次触发要按新时区重算
+		// 时区变更后，该应用各任务的下一次触发时刻按新时区重新计算
 		if changed && before.Timezone != v.Timezone {
 			if err := s.refreshTriggers(ctx, app, at); err != nil {
 				return err
@@ -70,9 +70,10 @@ func (s *Service) Heartbeat(ctx context.Context, req HeartbeatRequest) error {
 		}
 	}
 
-	// 实例的登记：有这一行就更新，没有就建一行，一句写完。
-	// 同一份心跳的另一次请求（上一次超时后执行器重发的）、或者另一份中心，可能刚好同时在处理，都交给这一句自己解决。
-	// 不用「先改、改不到再建」：MySQL 上改不到的那一句会给这一段索引加间隙锁，几十个实例同时第一次报心跳时互相等着，就死锁了
+	// 实例记录的写入：记录存在则更新，不存在则创建，由一条语句完成。
+	// 同一份心跳的另一次请求（上一次超时后执行器重发）或另一个中心实例可能同时处理，并发冲突由该语句自行解决。
+	// 不采用「先更新、更新不到再创建」：MySQL 上更新不到记录的语句会给这段索引加间隙锁，
+	// 几十个实例同时首次上报心跳时会互相等待并形成死锁
 	err = store.RetryContention(ctx, func() error {
 		return s.db.WithContext(ctx).Clauses(clause.OnConflict{
 			Columns:   []clause.Column{{Name: "app"}, {Name: "address"}},
@@ -86,8 +87,8 @@ func (s *Service) Heartbeat(ctx context.Context, req HeartbeatRequest) error {
 		return err
 	}
 
-	// 这个进程里已经有别的请求在给这个应用做对账：这一个只更新自己那一行就够了。
-	// 库里那把锁按中心实例区分，挡不住同一个进程里同时进来的几个请求
+	// 本进程内已有其他请求在对该应用执行对账时，当前请求只更新自己的实例记录。
+	// 数据库中的锁按中心实例区分，无法阻止同一进程内同时到达的多个请求
 	if !s.beginSync(app) {
 		return nil
 	}
@@ -99,31 +100,31 @@ func (s *Service) Heartbeat(ctx context.Context, req HeartbeatRequest) error {
 		return err
 	}
 	if !held {
-		return nil // 同应用的别的实例正在对账，清单差不了多少，等它下一次心跳
+		return nil // 同应用的其他实例正在对账，任务清单差异不大，等待下一次心跳
 	}
 	defer func() { _ = store.ReleaseLock(context.Background(), s.db, lock, s.instance) }()
 	return s.syncApp(ctx, app, now)
 }
 
-// cleanSpecs 检查上报的任务清单：任务名要合法、不能重复、设置要合法（定时表达式要能解析），按名字排好序。
+// cleanSpecs 校验上报的任务清单：任务名须合法且不重复，设置须合法（定时表达式可解析），并按任务名排序。
 func cleanSpecs(specs []model.JobSpec) ([]model.JobSpec, error) {
 	out := make([]model.JobSpec, 0, len(specs))
 	seen := map[string]bool{}
 	for _, spec := range specs {
 		name := strings.TrimSpace(spec.Name)
 		if !model.ValidJobName(name) {
-			return nil, apperr.BadRequest("上报的任务清单里有不合法的任务名: %s", name)
+			return nil, apperr.BadRequest("上报的任务清单含不合法的任务名：%s", name)
 		}
 		if seen[name] {
 			continue
 		}
 		seen[name] = true
 		if err := spec.JobDecl.Validate(); err != nil {
-			return nil, apperr.BadRequest("任务 %s 的设置不合法: %s", name, err)
+			return nil, apperr.BadRequest("任务 %s 的设置不合法：%s", name, err)
 		}
 		if !schedule.Valid(spec.Cron) {
 			_, err := schedule.Parse(spec.Cron)
-			return nil, apperr.BadRequest("任务 %s 的定时表达式不合法: %s", name, err)
+			return nil, apperr.BadRequest("任务 %s 的定时表达式不合法：%s", name, err)
 		}
 		spec.Name = name
 		out = append(out, spec)
@@ -132,7 +133,7 @@ func cleanSpecs(specs []model.JobSpec) ([]model.JobSpec, error) {
 	return out, nil
 }
 
-// beginSync 试着拿到这个应用在进程内的对账锁：拿到了返回 true，用完调 endSync；这个进程里已经有请求在做返回 false。
+// beginSync 尝试获取应用在进程内的对账锁：获取成功返回 true，使用完毕后调用 endSync；本进程内已有请求持有时返回 false。
 func (s *Service) beginSync(app string) bool {
 	s.syncMu.Lock()
 	mu, ok := s.syncing[app]
@@ -144,15 +145,15 @@ func (s *Service) beginSync(app string) bool {
 	return mu.TryLock()
 }
 
-// endSync 放掉进程内的对账锁。
+// endSync 释放进程内的对账锁。
 func (s *Service) endSync(app string) {
 	s.syncMu.Lock()
 	s.syncing[app].Unlock()
 	s.syncMu.Unlock()
 }
 
-// syncApp 把应用 app 的在线实例上报的任务清单合起来，和库里的档案对一遍：
-// 代码里新加的任务建档（这个应用开了自动建档的话）、代码里改了的设置透给档案、代码里删掉的任务标成 Missing。
+// syncApp 合并应用 app 在线实例上报的任务清单，并与数据库中的任务对账：
+// 代码中新增的任务自动注册（应用启用自动注册时）、代码中修改的设置同步到任务记录、代码中删除的任务标记为 Missing。
 func (s *Service) syncApp(ctx context.Context, app string, now time.Time) error {
 	union, err := s.reportedDecls(ctx, app, now)
 	if err != nil || len(union) == 0 {
@@ -176,7 +177,7 @@ func (s *Service) syncApp(ctx context.Context, app string, now time.Time) error 
 		job, ok := byName[name]
 		if !ok {
 			if !st.AutoCreate {
-				continue // 等人在页面上登记
+				continue // 等待用户在控制台注册
 			}
 			stored := decl.WithDefaults()
 			created := &model.Job{
@@ -187,7 +188,7 @@ func (s *Service) syncApp(ctx context.Context, app string, now time.Time) error 
 			if err := s.db.WithContext(ctx).Create(created).Error; err != nil {
 				return err
 			}
-			s.log.Info("自动建档", "app", app, "name", name)
+			s.log.Info("自动注册", "app", app, "name", name)
 			continue
 		}
 		if err := s.syncOne(ctx, job, decl, since); err != nil {
@@ -198,17 +199,17 @@ func (s *Service) syncApp(ctx context.Context, app string, now time.Time) error 
 		if _, ok := union[job.Name]; ok || !job.FromCode || job.Missing {
 			continue
 		}
-		// 代码里声明过、现在在线的实例都不再上报：多半是代码里删掉了。停掉定时触发，等人来删除档案。
+		// 代码中声明过、在线实例均不再上报的任务，多为代码中已删除：停止定时触发，等待用户删除任务记录。
 		if err := s.db.WithContext(ctx).Model(&model.Job{}).Where("id = ?", job.ID).
 			Updates(map[string]any{"missing": true, "next_trigger": 0, "updated": since}).Error; err != nil {
 			return err
 		}
-		s.log.Info("在线的执行器都不再上报这个任务，已停止定时触发", "app", app, "name", job.Name)
+		s.log.Info("在线执行器均不再上报该任务，已停止定时触发", "app", app, "name", job.Name)
 	}
 	return nil
 }
 
-// syncOne 把代码里现在的声明同步到已有的档案上：页面上改过的项留着，没改的项跟着代码变。
+// syncOne 将代码中当前的声明同步到已有任务：控制台修改过的项保持不变，未修改的项随代码变化。
 func (s *Service) syncOne(ctx context.Context, job *model.Job, decl model.JobDecl, since model.Time) error {
 	_, overrides, err := job.ParseSettings()
 	if err != nil {
@@ -229,7 +230,7 @@ func (s *Service) syncOne(ctx context.Context, job *model.Job, decl model.JobDec
 	return nil
 }
 
-// Live 返回应用 app 此刻在线的实例，按地址排好序。
+// Live 返回应用 app 当前在线的实例，按地址排序。
 func (s *Service) Live(ctx context.Context, app string, now time.Time) ([]model.Instance, error) {
 	var list []model.Instance
 	err := s.db.WithContext(ctx).
@@ -238,9 +239,9 @@ func (s *Service) Live(ctx context.Context, app string, now time.Time) ([]model.
 	return list, err
 }
 
-// reportedDecls 把应用 app 的在线实例各自上报的任务清单合成一份：任务名 → 设置。
+// reportedDecls 将应用 app 各在线实例上报的任务清单合并为一份：任务名 → 设置。
 //
-// 同一个任务几份清单写的不一样时（发版中途），按地址排序靠后的那份算：结果只和此刻在线的实例有关，和谁先报心跳无关。
+// 同一任务在多份清单中声明不一致时（发布过程中），以按地址排序靠后的清单为准：结果只与当前在线的实例有关，与心跳先后无关。
 func (s *Service) reportedDecls(ctx context.Context, app string, now time.Time) (map[string]model.JobDecl, error) {
 	live, err := s.Live(ctx, app, now)
 	if err != nil {
@@ -250,7 +251,7 @@ func (s *Service) reportedDecls(ctx context.Context, app string, now time.Time) 
 	for _, inst := range live {
 		var specs []model.JobSpec
 		if err := json.Unmarshal([]byte(inst.Jobs), &specs); err != nil {
-			s.log.Warn("执行器上报的任务清单读不出来", "app", app, "address", inst.Address, "err", err)
+			s.log.Warn("执行器上报的任务清单无法解析", "app", app, "address", inst.Address, "err", err)
 			continue
 		}
 		for _, spec := range specs {
@@ -260,7 +261,7 @@ func (s *Service) reportedDecls(ctx context.Context, app string, now time.Time) 
 	return union, nil
 }
 
-// InstanceView 是页面上的一行执行器实例。
+// InstanceView 是控制台中的一个执行器实例。
 type InstanceView struct {
 	App        string     `json:"app"`
 	Address    string     `json:"address"`
@@ -272,7 +273,7 @@ type InstanceView struct {
 	LastBeat   model.Time `json:"lastBeat"`
 }
 
-// Instances 列出实例，按最近心跳从新到旧。app 给了只列那个应用的；onlyLive 为真只列在线的。
+// Instances 按最近心跳时间从新到旧列出实例。app 非空时只列该应用的实例；onlyLive 为真时只列在线的实例。
 func (s *Service) Instances(ctx context.Context, app string, onlyLive bool) ([]InstanceView, error) {
 	now := s.now()
 	q := s.db.WithContext(ctx).Model(&model.Instance{})
@@ -298,23 +299,23 @@ func (s *Service) Instances(ctx context.Context, app string, onlyLive bool) ([]I
 	return out, nil
 }
 
-// ErrInstanceLive：实例还在线。在线的实例不移，它下一次心跳又会把自己登记回来，要先停掉执行器。
-var ErrInstanceLive = apperr.Conflict("这个实例还在线，停掉执行器之后才能移除")
+// ErrInstanceLive：实例仍在线。在线的实例不移除，其下一次心跳会重新注册该实例，需先停止执行器。
+var ErrInstanceLive = apperr.Conflict("实例仍在线：请先停止执行器")
 
-// offlineBefore 是此刻算离线的最近心跳时刻：不晚于它的都算离线（和 Live、Instances 的判断一致）。
+// offlineBefore 返回判定离线的最近心跳时刻：最近心跳不晚于该时刻的实例视为离线（与 Live、Instances 的判断一致）。
 func offlineBefore(now time.Time) model.Time {
 	return model.FromTime(now.Add(-LiveAfter))
 }
 
-// RemoveInstance 移除一个离线的实例：删掉它的登记和它上报的任务清单。任务档案和执行记录不动。
-// 实例还在线时返回 ErrInstanceLive，没有这个实例返回 404。
-// 执行器其实还在跑的话，下一次心跳会把它重新登记上来。
+// RemoveInstance 移除一个离线的实例：删除其实例记录和上报的任务清单，任务和执行记录保持不变。
+// 实例仍在线时返回 ErrInstanceLive，实例不存在时返回 404。
+// 执行器仍在运行时，下一次心跳会重新注册该实例。
 func (s *Service) RemoveInstance(ctx context.Context, app, address string) error {
 	if !model.ValidJobName(app) {
 		return apperr.BadRequest("应用名不合法：%s", model.NameRule)
 	}
 	if !executor.ValidAddress(address) {
-		return apperr.BadRequest("address 要写成 host:port，是执行器自己监听的地址，中心要能访问到它")
+		return apperr.BadRequest("address 不合法：须为 host:port，即执行器监听且中心可访问的地址")
 	}
 	res := s.db.WithContext(ctx).
 		Where("app = ? AND address = ? AND last_beat <= ?", app, address, offlineBefore(s.now())).
@@ -323,7 +324,7 @@ func (s *Service) RemoveInstance(ctx context.Context, app, address string) error
 		return res.Error
 	}
 	if res.RowsAffected > 0 {
-		s.log.Info("移除了执行器实例", "app", app, "address", address)
+		s.log.Info("移除执行器实例", "app", app, "address", address)
 		return nil
 	}
 	var n int64
@@ -333,11 +334,11 @@ func (s *Service) RemoveInstance(ctx context.Context, app, address string) error
 	if n > 0 {
 		return ErrInstanceLive
 	}
-	return apperr.NotFound("没有这个实例：%s 的 %s", app, address)
+	return apperr.NotFound("实例不存在：%s 的 %s", app, address)
 }
 
-// CleanupInstances 移除全部离线的实例，app 给了只移除这个应用的，返回移除了几个。
-// 执行器换了地址重启、容器重建之后，旧地址的实例会一直留在列表里，用这个一次清掉。
+// CleanupInstances 移除全部离线的实例，app 非空时只移除该应用的实例，返回移除的数量。
+// 执行器更换地址重启或容器重建后，旧地址的实例会一直保留在列表中，调用此方法可一次清除。
 func (s *Service) CleanupInstances(ctx context.Context, app string) (int64, error) {
 	if app != "" && !model.ValidJobName(app) {
 		return 0, apperr.BadRequest("应用名不合法：%s", model.NameRule)
@@ -350,24 +351,24 @@ func (s *Service) CleanupInstances(ctx context.Context, app string) (int64, erro
 	if res.Error != nil {
 		return 0, res.Error
 	}
-	s.log.Info("清理了离线的执行器实例", "app", app, "removed", res.RowsAffected)
+	s.log.Info("已清理离线的执行器实例", "app", app, "removed", res.RowsAffected)
 	return res.RowsAffected, nil
 }
 
-// AppView 是页面上的一行应用。
+// AppView 是控制台中的一个应用。
 type AppView struct {
 	App           string     `json:"app"`
 	Instances     int        `json:"instances"`  // 在线的实例数
-	Jobs          int        `json:"jobs"`       // 库里的任务数
+	Jobs          int        `json:"jobs"`       // 数据库中的任务数
 	Reported      int        `json:"reported"`   // 在线实例上报的任务数
-	Registered    int        `json:"registered"` // 上报的任务里已经建档的数
+	Registered    int        `json:"registered"` // 上报的任务中已注册的数量
 	LatestBeat    model.Time `json:"latestBeat"`
-	AutoCreate    bool       `json:"autoCreate"`    // 这个应用开了自动建档
-	Timezone      string     `json:"timezone"`      // 定时表达式按哪个时区算；空是 UTC
-	RetentionDays int        `json:"retentionDays"` // 执行记录和日志保留几天；-1 是永久
+	AutoCreate    bool       `json:"autoCreate"`    // 应用已启用自动注册
+	Timezone      string     `json:"timezone"`      // 定时表达式使用的时区；为空时为 UTC
+	RetentionDays int        `json:"retentionDays"` // 执行记录和日志的保留天数；-1 表示永久保留
 }
 
-// Apps 列出全部应用：库里有的、或者有实例报过心跳的，带上各自的设置。
+// Apps 列出全部应用（数据库中存在的或有实例上报过心跳的）及其设置。
 func (s *Service) Apps(ctx context.Context) ([]AppView, error) {
 	now := s.now()
 	type count struct {
@@ -440,15 +441,15 @@ func (s *Service) Apps(ctx context.Context) ([]AppView, error) {
 	return out, nil
 }
 
-// Reported 是在线的执行器上报的一个任务。
+// Reported 是在线执行器上报的一个任务。
 type Reported struct {
 	model.JobSpec
-	Registered bool     `json:"registered"` // 库里有没有它的档案
+	Registered bool     `json:"registered"` // 数据库中是否存在对应的任务
 	JobID      string   `json:"jobId,omitempty"`
-	From       []string `json:"from"` // 哪些实例上报了它
+	From       []string `json:"from"` // 上报该任务的实例
 }
 
-// Reported 返回应用 app 的在线实例上报的任务清单（合起来的），标明哪些已经建档。应用不在线时返回空。
+// Reported 返回应用 app 在线实例上报的任务清单（合并后），并标明哪些已注册。应用不在线时返回空列表。
 func (s *Service) Reported(ctx context.Context, app string) ([]Reported, error) {
 	live, err := s.Live(ctx, app, s.now())
 	if err != nil {
@@ -466,7 +467,7 @@ func (s *Service) Reported(ctx context.Context, app string) ([]Reported, error) 
 				r = &Reported{}
 				merged[spec.Name] = r
 			}
-			r.JobSpec, r.From = spec, append(r.From, inst.Address) // 靠后的地址覆盖靠前的，同 reportedDecls
+			r.JobSpec, r.From = spec, append(r.From, inst.Address) // 地址靠后的覆盖靠前的，与 reportedDecls 一致
 		}
 	}
 	var jobs []model.Job
@@ -494,7 +495,7 @@ func sortReported(m map[string]*Reported) []string {
 	return names
 }
 
-// timezoneName 是日志里写的时区：没写就是 UTC。
+// timezoneName 返回日志中显示的时区名，为空时为 UTC。
 func timezoneName(tz string) string {
 	if tz == "" {
 		return "UTC"

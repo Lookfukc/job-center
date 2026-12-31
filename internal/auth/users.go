@@ -13,33 +13,61 @@ import (
 	"github.com/Lookfukc/job-center/internal/model"
 )
 
-// 管用户时的错误。
+// 管理用户时的错误。
 var (
 	ErrUserNotFound = apperr.New(http.StatusNotFound, "用户不存在")
-	ErrUserDisabled = apperr.New(http.StatusForbidden, "这个账号已被停用")
-	ErrNameTaken    = apperr.New(http.StatusConflict, "这个用户名已经有了")
-	ErrLastAdmin    = apperr.New(http.StatusBadRequest, "至少要留一个启用的管理员：最后一个管理员不能停用、降级成普通用户或删除")
-	ErrSelfLockout  = apperr.New(http.StatusBadRequest, "不能停用或删除自己正登录着的账号")
+	ErrUserDisabled = apperr.New(http.StatusForbidden, "用户已停用")
+	ErrNameTaken    = apperr.New(http.StatusConflict, "用户名已存在")
+	ErrLastAdmin    = apperr.New(http.StatusBadRequest, "至少保留一个启用的管理员：最后一个管理员不可停用、降级为普通用户或删除")
+	ErrSelfLockout  = apperr.New(http.StatusBadRequest, "不可停用或删除当前登录的用户")
 )
 
-// UserInput 是新建或修改一个用户时给的东西。新建时用户名和密码必填，其余不给用默认值；修改时没给的项不动。
+// UserInput 是新建或修改用户时的输入。新建时用户名和密码必填，其余未提供时使用默认值；修改时未提供的项不变。
 type UserInput struct {
 	UserName    string   `json:"userName"`
 	Password    string   `json:"password"` // 新建时必填
-	Role        *string  `json:"role"`     // admin 或 user；新建时不给是普通用户
+	Role        *string  `json:"role"`     // admin 或 user；新建时未提供则为普通用户
 	Permissions []string `json:"permissions"`
-	Apps        []string `json:"apps"` // 普通用户能看的应用；不给就是都不给看
+	Apps        []string `json:"apps"` // 普通用户可查看的应用；未提供时不可查看任何应用
 	Enabled     *bool    `json:"enabled"`
 }
 
-// List 列出全部账号，建得早的在前。
-func (s *Service) List(ctx context.Context) ([]model.Admin, error) {
+// List 按用户名升序分页列出用户，返回当前页的用户和用户总数。
+// keyword 非空时仅列出用户名包含该关键字的用户，不区分大小写。
+func (s *Service) List(ctx context.Context, keyword string, page, size int) ([]model.Admin, int64, error) {
+	q := s.db.WithContext(ctx).Model(&model.Admin{})
+	if keyword = strings.ToLower(strings.TrimSpace(keyword)); keyword != "" {
+		pat := "%" + escapeLike(keyword) + "%"
+		q = q.Where("LOWER(username) LIKE ? ESCAPE ?", pat, likeEscape)
+	}
+	var total int64
+	if err := q.Count(&total).Error; err != nil {
+		return nil, 0, err
+	}
 	var users []model.Admin
-	err := s.db.WithContext(ctx).Order("created, id").Find(&users).Error
+	err := q.Order("username, id").Offset((page - 1) * size).Limit(size).Find(&users).Error
+	return users, total, err
+}
+
+// Options 列出全部用户的编号、用户名和启用状态，按用户名升序，供下拉框使用。
+func (s *Service) Options(ctx context.Context) ([]model.Admin, error) {
+	var users []model.Admin
+	err := s.db.WithContext(ctx).Select("id", "username", "enabled").Order("username, id").Find(&users).Error
 	return users, err
 }
 
-// Find 按编号取一个账号。
+// likeEscape 是 LIKE 使用的转义符，写在 escapeLike 转义后的 % 和 _ 之前。
+// 它通过参数传给数据库，不拼入 SQL 文本：反斜杠写入 SQL 文本时 MySQL 将其视为字符串内的转义符，
+// 同一条 SQL 在 MySQL 上会返回语法错误。
+const likeEscape = `\`
+
+// escapeLike 使字符串中的 % 和 _ 在 LIKE 中按字面匹配：在其前面加上 likeEscape，likeEscape 本身重复一次。
+func escapeLike(s string) string {
+	s = strings.ReplaceAll(s, likeEscape, likeEscape+likeEscape)
+	return strings.ReplaceAll(strings.ReplaceAll(s, "%", likeEscape+"%"), "_", likeEscape+"_")
+}
+
+// Find 按编号查询用户。
 func (s *Service) Find(ctx context.Context, id uint64) (*model.Admin, error) {
 	var user model.Admin
 	if err := s.db.WithContext(ctx).First(&user, id).Error; err != nil {
@@ -51,7 +79,7 @@ func (s *Service) Find(ctx context.Context, id uint64) (*model.Admin, error) {
 	return &user, nil
 }
 
-// Create 新建一个账号。部署后第一次启动建的那个账号是管理员（见 Bootstrap），之后新建的默认是普通用户。
+// Create 新建用户。部署后首次启动创建的用户是管理员（见 Bootstrap），之后新建的用户默认为普通用户。
 func (s *Service) Create(ctx context.Context, in UserInput) (*model.Admin, error) {
 	username := strings.ToLower(strings.TrimSpace(in.UserName))
 	if err := model.CheckAdminUser(username); err != nil {
@@ -86,12 +114,12 @@ func (s *Service) Create(ctx context.Context, in UserInput) (*model.Admin, error
 	return user, nil
 }
 
-// Update 改一个账号的角色、菜单权限、应用权限、启停、密码，没给的项不动。停用一个账号、改了它的密码，它所有的登录立刻失效。
+// Update 修改用户的角色、菜单权限、应用权限、启用状态、密码，未提供的项不变。停用用户或修改密码后，其全部会话立即失效。
 func (s *Service) Update(ctx context.Context, id uint64, in UserInput) (*model.Admin, error) {
 	if in.Role != nil && !validRole(*in.Role) {
 		return nil, errBadRole
 	}
-	// 密码那一栏是空的算不改（页面上不改密码时不送）
+	// 密码为空表示不修改（控制台不修改密码时不提交该字段）
 	newHash := ""
 	if in.Password != "" {
 		if err := model.CheckPassword(in.Password); err != nil {
@@ -123,12 +151,12 @@ func (s *Service) Update(ctx context.Context, id uint64, in UserInput) (*model.A
 			next.Enabled = *in.Enabled
 		}
 		if next.IsAdmin() {
-			// 管理员不受菜单权限和应用权限的限制；角色一栏还空着的老账号顺手补上
+			// 管理员不受菜单权限和应用权限限制；同时补齐角色列为空的旧用户
 			next.Role, next.Permissions, next.Apps = model.RoleAdmin, model.EncodeList(nil), model.EncodeList(nil)
 		} else {
 			perms, apps := in.Permissions, in.Apps
 			if perms == nil {
-				perms = model.DecodeList(cur.Permissions) // 没存过的是空的，下面按默认的算
+				perms = model.DecodeList(cur.Permissions) // 未存储过时为空，下方按默认值处理
 			}
 			if apps == nil {
 				apps = model.DecodeList(cur.Apps)
@@ -149,7 +177,7 @@ func (s *Service) Update(ctx context.Context, id uint64, in UserInput) (*model.A
 		if err := tx.Model(&model.Admin{}).Where("id = ?", id).Updates(cols).Error; err != nil {
 			return err
 		}
-		// 停用、改密码之后，原来登录着的都不算数了
+		// 停用或修改密码后，原有会话全部失效
 		if (cur.Enabled && !next.Enabled) || newHash != "" {
 			if err := tx.Where("admin_id = ?", id).Delete(&model.Session{}).Error; err != nil {
 				return err
@@ -161,7 +189,7 @@ func (s *Service) Update(ctx context.Context, id uint64, in UserInput) (*model.A
 	return out, err
 }
 
-// ResetPassword 给一个账号换密码，它所有的登录立刻失效。
+// ResetPassword 重置用户密码，其全部会话立即失效。
 func (s *Service) ResetPassword(ctx context.Context, id uint64, newPassword string) error {
 	if err := model.CheckPassword(newPassword); err != nil {
 		return apperr.BadRequest("新密码不合法：%s", err.Error())
@@ -182,7 +210,7 @@ func (s *Service) ResetPassword(ctx context.Context, id uint64, newPassword stri
 	})
 }
 
-// Delete 删掉一个账号和它的全部登录。启用的最后一个管理员删不掉。
+// Delete 删除用户及其全部会话。最后一个启用的管理员不可删除。
 func (s *Service) Delete(ctx context.Context, id uint64) error {
 	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if err := lockEnabled(tx); err != nil {
@@ -195,7 +223,7 @@ func (s *Service) Delete(ctx context.Context, id uint64) error {
 			}
 			return err
 		}
-		// 删掉之后这个账号就不在了：按「它被停用」算，看还剩不剩管理员
+		// 删除后该用户不再存在：按「已停用」处理，检查是否仍有启用的管理员
 		after := cur
 		after.Enabled = false
 		if err := keepAdmin(tx, id, after); err != nil {
@@ -208,11 +236,11 @@ func (s *Service) Delete(ctx context.Context, id uint64) error {
 	})
 }
 
-var errBadRole = apperr.New(http.StatusBadRequest, "角色只能是 admin（管理员）或 user（普通用户）")
+var errBadRole = apperr.New(http.StatusBadRequest, "角色仅支持 admin（管理员）或 user（普通用户）")
 
 func validRole(role string) bool { return role == model.RoleAdmin || role == model.RoleUser }
 
-// grants 按角色算出要存进库里的功能和应用的清单：管理员的这两栏是空的，普通用户的理一遍。返回的 err 对应 400。
+// grants 按角色计算要存储的功能和应用清单：管理员的这两列为空，普通用户的清单经整理后存储。返回的 err 对应 400。
 func (s *Service) grants(role string, perms, apps []string) (string, string, error) {
 	if role == model.RoleAdmin {
 		return model.EncodeList(nil), model.EncodeList(nil), nil
@@ -242,13 +270,13 @@ func (s *Service) grants(role string, perms, apps []string) (string, string, err
 	return model.EncodeList(perms), model.EncodeList(unique), nil
 }
 
-// lockEnabled 把启用着的账号这些行锁住：接下来数「还有几个管理员」时，并发的修改得等这一笔改完。
+// lockEnabled 锁定已启用的用户行：使后续统计「启用的管理员数量」时，并发修改须等待本次事务完成。
 func lockEnabled(tx *gorm.DB) error {
 	var ids []uint64
 	return tx.Model(&model.Admin{}).Clauses(clause.Locking{Strength: "UPDATE"}).Where("enabled = ?", true).Pluck("id", &ids).Error
 }
 
-// keepAdmin 确认 id 这个账号改成 next 之后，还有启用的管理员。
+// keepAdmin 确认用户 id 变更为 next 之后仍存在启用的管理员。
 func keepAdmin(tx *gorm.DB, id uint64, next model.Admin) error {
 	if next.Enabled && next.IsAdmin() {
 		return nil

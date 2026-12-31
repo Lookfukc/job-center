@@ -13,14 +13,14 @@ import (
 	"unicode/utf8"
 )
 
-// 一次执行在执行器这边的状态，和中心用的是同一套词。
+// 一次执行在执行器侧的状态，与中心使用的值一致。
 const (
 	runRunning = "running"
 	runSuccess = "success"
 	runFailed  = "failed"
 )
 
-// 日志的级别，和中心一致。
+// 日志级别，与中心一致。
 const (
 	levelDebug = "debug"
 	levelInfo  = "info"
@@ -28,25 +28,25 @@ const (
 	levelError = "error"
 )
 
-// 上限，都和协议里写的一样。
+// 上限，均与协议一致。
 const (
-	maxLineBytes   = 8 << 10  // 一行日志最多 8 KB
-	maxLinesPerRun = 20000    // 一次执行最多记 20000 行
+	maxLineBytes   = 8 << 10  // 单行日志最多 8 KB
+	maxLinesPerRun = 20000    // 单次执行最多记录 20000 行
 	maxResultBytes = 64 << 10 // 结果摘要最多 64 KB
 	maxErrorBytes  = 4 << 10  // 失败原因最多 4 KB
 )
 
-// 几个可以调的地方。测试里会改它们。
+// 可调节的参数。测试中会修改它们。
 var (
-	flushInterval = 2 * time.Second  // 执行过程中每隔多久推一次日志
-	flushLines    = 64               // 攒够这么多行就立刻推
-	keepFinished  = 10 * time.Minute // 结束的执行在内存里留多久，中心可能来查状态
-	maxKept       = 1000             // 内存里最多留多少次执行
-	reportTTL     = time.Hour        // 报结果一直失败时最多重试多久
-	callTimeout   = 10 * time.Second // 每次调中心接口的超时
+	flushInterval = 2 * time.Second  // 执行过程中推送日志的间隔
+	flushLines    = 64               // 缓存达到该行数时立即推送
+	keepFinished  = 10 * time.Minute // 已结束的执行在内存中的保留时长，中心可能查询其状态
+	maxKept       = 1000             // 内存中最多保留的执行数
+	reportTTL     = time.Hour        // 上报结果持续失败时的最长重试时长
+	callTimeout   = 10 * time.Second // 每次调用中心接口的超时时间
 )
 
-// 线上的几种请求和应答。
+// 传输中的请求和应答类型。
 type runRequest struct {
 	RunID       string `json:"runId"`
 	App         string `json:"app"`
@@ -55,7 +55,7 @@ type runRequest struct {
 	TimeoutSec  int    `json:"timeoutSec"`
 	Attempt     int    `json:"attempt"`
 	TriggeredAt string `json:"triggeredAt"`
-	// 分片广播：这是第几片（从 0 起）、一共几片。不是分片广播的执行两项都是 0
+	// 分片广播：当前是第几片（从 0 起）和总片数。非分片广播的执行两项均为 0
 	ShardIndex int `json:"shardIndex"`
 	ShardTotal int `json:"shardTotal"`
 }
@@ -87,7 +87,7 @@ type runStatus struct {
 	FinishedAt string `json:"finishedAt"`
 }
 
-// run 是执行器这一侧的一次执行：它的上下文、日志、结果。
+// run 是执行器侧的一次执行：包含其上下文、日志和结果。
 type run struct {
 	id         string
 	jobName    string
@@ -101,9 +101,9 @@ type run struct {
 	ctx       context.Context
 	cancel    context.CancelFunc
 	logger    *slog.Logger
-	kick      chan struct{} // 攒够一批日志了，叫推日志的循环别等了
+	kick      chan struct{} // 日志达到一批时通知推送循环立即推送
 
-	sendMu sync.Mutex // 推日志、报结果一次只发一路，中心收到的顺序才和写下的一样
+	sendMu sync.Mutex // 推送日志、上报结果串行发送，保证中心收到的顺序与写入顺序一致
 
 	mu         sync.Mutex
 	finished   bool
@@ -111,13 +111,13 @@ type run struct {
 	result     string
 	errMsg     string
 	finishedAt time.Time
-	logs       []logLine // 写下了、还没推给中心的
-	logsTotal  int       // 写下的总行数，到了上限就不再记
-	dropped    bool      // 这次执行丢过日志
-	logsDead   bool      // 中心不认这次执行了，日志不用再推
+	logs       []logLine // 已写入、尚未推送给中心的日志
+	logsTotal  int       // 已写入的总行数，达到上限后不再记录
+	dropped    bool      // 本次执行丢弃过日志
+	logsDead   bool      // 中心不存在本次执行，日志不再推送
 }
 
-// newRun 建一次执行。min 是报给中心的最低日志级别（Config.LogLevel）。
+// newRun 创建一次执行。min 是上报给中心的最低日志级别（Config.LogLevel）。
 func newRun(base context.Context, req runRequest, min slog.Level) *run {
 	r := &run{
 		id:         req.RunID,
@@ -135,7 +135,7 @@ func newRun(base context.Context, req runRequest, min slog.Level) *run {
 	return r
 }
 
-// snapshot 返回此刻的状态，给中心来查时用。
+// snapshot 返回当前状态，供中心查询使用。
 func (r *run) snapshot() runStatus {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -149,7 +149,7 @@ func (r *run) snapshot() runStatus {
 	return out
 }
 
-// reportBody 组出报结果的请求体。
+// reportBody 组装上报结果的请求体。
 func (r *run) reportBody(lines []logLine) reportRequest {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -163,7 +163,7 @@ func (r *run) reportBody(lines []logLine) reportRequest {
 	}
 }
 
-// log 往这次执行的日志里写；内容里有换行的，按行拆开。
+// log 向本次执行的日志写入内容；内容含换行时按行拆分。
 func (r *run) log(level, message string) {
 	at := formatTime(time.Now())
 	r.mu.Lock()
@@ -188,7 +188,7 @@ func (r *run) log(level, message string) {
 	}
 }
 
-// signal 叫推日志的循环现在就推；已经在等了就不重复叫。
+// signal 通知推送日志的循环立即推送；已有待处理通知时不重复发送。
 func (r *run) signal() {
 	select {
 	case r.kick <- struct{}{}:
@@ -196,7 +196,7 @@ func (r *run) signal() {
 	}
 }
 
-// takeLogs 取走攒着的日志（最多 max 行，0 是全部）。
+// takeLogs 取走缓存的日志（最多 max 行，0 表示全部）。
 func (r *run) takeLogs(max int) []logLine {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -214,7 +214,7 @@ func (r *run) takeLogs(max int) []logLine {
 	return out
 }
 
-// putBack 把没推出去的日志放回队首，下次接着推。
+// putBack 将未推送成功的日志放回队列头部，下次继续推送。
 func (r *run) putBack(lines []logLine) {
 	if len(lines) == 0 {
 		return
@@ -231,19 +231,19 @@ func (r *run) dropLogs() {
 	r.mu.Unlock()
 }
 
-// runLogHandler 是写进执行日志的 slog.Handler：任务方法里用 Logger(ctx) 拿到的日志器就是它。
-// 一条记录写成一行：内容，后面跟「键=值」。
+// runLogHandler 是写入执行日志的 slog.Handler：任务方法中通过 Logger(ctx) 获取的日志器即使用它。
+// 一条记录写为一行：内容，后跟「键=值」。
 //
-// With 加的属性记在加它的时候所在的那一组里，所以这里按组记：states[0] 是最外层，
-// 之后每个是 WithGroup 开出来的一组。slog 的 logger 每次用完就丢，所以这里从不修改、只复制。
+// With 添加的属性记录在添加时所在的组中，因此按组保存：states[0] 为最外层，
+// 之后每个为 WithGroup 开启的组。slog 的 logger 用后即弃，因此这里从不修改、只复制。
 type runLogHandler struct {
 	r *run
-	// min 是报给中心的最低级别（Config.LogLevel）：比它低的日志不记
+	// min 是上报给中心的最低级别（Config.LogLevel）：低于该级别的日志不记录
 	min    slog.Level
 	states []logGroup
 }
 
-// logGroup 是一组属性和它的组名；最外层那组的名字是空。
+// logGroup 是一组属性及其组名；最外层组的名字为空。
 type logGroup struct {
 	name  string
 	attrs []slog.Attr
@@ -275,7 +275,7 @@ func (h *runLogHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
 	if len(attrs) == 0 {
 		return h
 	}
-	// 属性加进最后一组；没有过 WithGroup 时最后一组就是最外层
+	// 属性加入最后一组；未经 WithGroup 时最后一组即最外层
 	next := h.clone()
 	g := &next[len(next)-1]
 	g.attrs = append(slices.Clip(g.attrs), attrs...)
@@ -290,7 +290,7 @@ func (h *runLogHandler) WithGroup(name string) slog.Handler {
 	return &runLogHandler{r: h.r, min: h.min, states: append(next, logGroup{name: name})}
 }
 
-// clone 复制一份组备用；还没有组时先补上最外层那一组。只有最后一组会被改，所以只复制它的属性。
+// clone 复制一份组备用；尚无组时先补上最外层组。只有最后一组会被修改，因此仅复制其属性。
 func (h *runLogHandler) clone() []logGroup {
 	if len(h.states) == 0 {
 		return []logGroup{{}}
@@ -315,13 +315,13 @@ func joinGroup(a, b string) string {
 func writeAttr(b *strings.Builder, group string, a slog.Attr) {
 	a.Value = a.Value.Resolve()
 	if a.Value.Kind() == slog.KindGroup {
-		// 组里的属性平铺着写，键前面带上组名；没有名字的组直接并进当前这一组
+		// 组内的属性平铺写入，键前附带组名；无名称的组直接并入当前组
 		for _, g := range a.Value.Group() {
 			writeAttr(b, joinGroup(group, a.Key), g)
 		}
 		return
 	}
-	if a.Key == "" { // 键和值都是空的属性按 slog 的规定忽略；只有键是空的没处放
+	if a.Key == "" { // 键和值均为空的属性按 slog 规定忽略；仅键为空的属性无处存放
 		return
 	}
 	b.WriteByte(' ')
@@ -330,7 +330,7 @@ func writeAttr(b *strings.Builder, group string, a slog.Attr) {
 	b.WriteString(valueText(a.Value))
 }
 
-// valueText 把值写成文字；有空格、引号这些容易看岔的字符时加引号。
+// valueText 将值转换为文本；含空格、引号等易混淆的字符时加引号。
 func valueText(v slog.Value) string {
 	switch v.Kind() {
 	case slog.KindString:
@@ -356,7 +356,7 @@ func quote(s string) string {
 	return s
 }
 
-// levelName 把 slog 的级别归到中心的四档上。
+// levelName 将 slog 的级别归入中心的四个级别。
 func levelName(l slog.Level) string {
 	switch {
 	case l < slog.LevelInfo:
@@ -370,7 +370,7 @@ func levelName(l slog.Level) string {
 	}
 }
 
-// truncate 按字节截断，不截在半个字中间。
+// truncate 按字节截断，不在字符中间截断。
 func truncate(s string, max int) string {
 	if len(s) <= max {
 		return s
@@ -380,12 +380,12 @@ func truncate(s string, max int) string {
 		s = s[:len(s)-1]
 	}
 	if len(s) > 0 && s[len(s)-1] >= utf8.RuneSelf {
-		s = s[:len(s)-1] // 刚才切掉的那个字的头一个字节
+		s = s[:len(s)-1] // 刚被截断的字符的首个字节
 	}
 	return s
 }
 
-// clip 按字节上限截一段文字，先去掉首尾空白；超过上限的截掉。
+// clip 按字节上限截断文本，先去除首尾空白；超过上限的部分截掉。
 func clip(s string, max int) string {
 	s = strings.TrimSpace(s)
 	if len(s) <= max {

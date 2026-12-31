@@ -5,16 +5,16 @@ import org.apache.commons.logging.LogFactory;
 import org.springframework.context.SmartLifecycle;
 
 /**
- * 执行器在 Spring 里的起停。phase 很靠后：所有 bean 都建好之后才启动，关闭时最先停，停的时候等任务收尾。
- * 没配 job-center.server 时不启动执行器，只打一行 WARN。
+ * 执行器在 Spring 中的启动与停止。phase 取较大值：所有 bean 创建完成后才启动，关闭时最先停止，停止时等待任务结束。
+ * 未配置 job-center.server 时不启动执行器，只输出一行 WARN 日志。
  */
 final class JobCenterLifecycle implements SmartLifecycle {
     /**
-     * 很靠后的 phase：应用自己的监听容器（phase 是 Integer.MAX_VALUE）先停、执行器后停，
-     * 所以消息监听器收摊之后，还在跑的任务仍能用应用里的 bean。
-     * Spring Boot 的 Web 容器是 Integer.MAX_VALUE - 1000：执行器比它小 1，Web 容器起来了才启动、
-     * 它停止之前先停，关应用时任务收尾期间 HTTP 还是通的。
-     * 容器 stop 之后又 start 时这里会再调 executor.start()：执行器停了可以重新启动，正在运行时 start 是空操作。
+     * phase 取较大值：应用自身的监听容器（phase 为 Integer.MAX_VALUE）先停止、执行器后停止，
+     * 因此消息监听器停止后，仍在运行的任务可以继续使用应用中的 bean。
+     * Spring Boot 的 Web 容器 phase 为 Integer.MAX_VALUE - 1000：执行器比它小 1，在 Web 容器启动之后启动、
+     * 在 Web 容器停止之前停止，关闭应用时任务结束期间 HTTP 仍然可用。
+     * 容器 stop 之后再次 start 时会再次调用 executor.start()：执行器停止后可以重新启动，运行中调用 start 为空操作。
      */
     static final int PHASE = Integer.MAX_VALUE - 1001;
 
@@ -34,7 +34,7 @@ final class JobCenterLifecycle implements SmartLifecycle {
             return;
         }
         if (settings.server().isEmpty()) {
-            log.warn("没有配置 job-center.server，job-center 执行器不启动（任务不会报给任何调度中心）");
+            log.warn("未配置 job-center.server，执行器不启动，任务不上报");
             return;
         }
         executor.start();

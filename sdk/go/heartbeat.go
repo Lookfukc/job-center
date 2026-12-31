@@ -13,9 +13,9 @@ import (
 	"time"
 )
 
-const maxResponseBytes = 1 << 20 // 中心的应答最多读这么多
+const maxResponseBytes = 1 << 20 // 读取中心应答的最大字节数
 
-// 线上的心跳。
+// 传输中的心跳格式。
 type heartbeatRequest struct {
 	App      string      `json:"app"`
 	Address  string      `json:"address"`
@@ -25,13 +25,13 @@ type heartbeatRequest struct {
 	Settings appSettings `json:"settings"`
 }
 
-// appSettings 是这个应用在中心那边的设置，随心跳报上去：中心按最后收到的那一次算，
-// 所以同一个应用的几个实例要配成一样的。
+// appSettings 是应用在中心侧的设置，随心跳上报：中心以最后收到的一次为准，
+// 因此同一应用的各实例必须配置为相同的值。
 type appSettings struct {
-	AutoCreate    bool   `json:"autoCreate"`         // 上报的任务自动建档
-	Timezone      string `json:"timezone,omitempty"` // 定时表达式按哪个时区算；空是 UTC
-	RetentionDays int    `json:"retentionDays"`      // 执行记录和日志保留几天；-1 一直留着
-	LogLevel      string `json:"logLevel,omitempty"` // 这边的日志报到中心哪个级别起
+	AutoCreate    bool   `json:"autoCreate"`         // 上报的任务自动注册
+	Timezone      string `json:"timezone,omitempty"` // 定时表达式所用的时区；为空时为 UTC
+	RetentionDays int    `json:"retentionDays"`      // 执行记录和日志的保留天数；-1 表示永久保留
+	LogLevel      string `json:"logLevel,omitempty"` // 日志上报到中心的最低级别
 }
 
 type heartbeatResponse struct {
@@ -39,7 +39,7 @@ type heartbeatResponse struct {
 	ServerTime   string `json:"serverTime"`
 }
 
-// apiError 是中心给了明确答复的错：status 是 HTTP 状态码（和应答里的 code 是同一个数），msg 是中心说的话。
+// apiError 表示中心返回了明确答复的错误：status 为 HTTP 状态码（与应答中的 code 相同），msg 为中心返回的说明。
 type apiError struct {
 	status int
 	msg    string
@@ -47,13 +47,13 @@ type apiError struct {
 
 func (e *apiError) Error() string {
 	if e.msg == "" {
-		return fmt.Sprintf("调度中心回了 %d", e.status)
+		return fmt.Sprintf("调度中心返回 %d", e.status)
 	}
-	return fmt.Sprintf("调度中心回了 %d: %s", e.status, e.msg)
+	return fmt.Sprintf("调度中心返回 %d：%s", e.status, e.msg)
 }
 
-// isFinal 判断一个错是不是「重试也不会变」的：中心给了 4xx，并且不是「稍后再试」「请求超时」这两种。
-// 网络不通、5xx 都还能再试。
+// isFinal 判断错误是否为重试也不会改变结果的错误：中心返回 4xx，且不包括 408（请求超时）与 429（请求过多）。
+// 网络不通和 5xx 均可重试。
 func isFinal(err error) bool {
 	var ae *apiError
 	if !errors.As(err, &ae) {
@@ -67,12 +67,12 @@ func isNotFound(err error) bool {
 	return errors.As(err, &ae) && ae.status == http.StatusNotFound
 }
 
-// subtleEqual 比较令牌，用时不随内容变化。
+// subtleEqual 以恒定时间比较令牌，耗时不随内容变化。
 func subtleEqual(got, want string) bool {
 	return subtle.ConstantTimeCompare([]byte(got), []byte(want)) == 1
 }
 
-// jitter 在时长上加减一成，免得一群执行器同一时刻一起报心跳。
+// jitter 将时长在正负一成范围内随机浮动，避免多个执行器在同一时刻上报心跳。
 func jitter(d time.Duration) time.Duration {
 	if d <= 0 {
 		return d
@@ -80,7 +80,7 @@ func jitter(d time.Duration) time.Duration {
 	return d - d/10 + time.Duration(rand.Int63n(int64(d/5)+1))
 }
 
-// heartbeat 报一次心跳，返回中心建议的间隔。
+// heartbeat 上报一次心跳，返回中心建议的间隔。
 func (e *Executor) heartbeat(ctx context.Context) (time.Duration, error) {
 	req := heartbeatRequest{
 		App:     e.cfg.App,
@@ -105,8 +105,8 @@ func (e *Executor) heartbeat(ctx context.Context) (time.Duration, error) {
 	return time.Duration(out.HeartbeatSec) * time.Second, nil
 }
 
-// call 调中心的一个执行器接口：带上令牌，解析统一的应答。
-// body 是请求体（nil 表示不带），out 用来接应答里的 data（nil 表示不看）。
+// call 调用中心的一个执行器接口：附带令牌，解析统一格式的应答。
+// body 为请求体（nil 表示不携带），out 用于接收应答中的 data（nil 表示忽略）。
 func (e *Executor) call(ctx context.Context, method, path string, body, out any) error {
 	var buf bytes.Buffer
 	if body != nil {
@@ -125,12 +125,12 @@ func (e *Executor) call(ctx context.Context, method, path string, body, out any)
 
 	resp, err := e.client.Do(req)
 	if err != nil {
-		return fmt.Errorf("联系不上调度中心: %w", err)
+		return fmt.Errorf("无法连接调度中心：%w", err)
 	}
 	defer resp.Body.Close()
 	payload, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes))
 	if err != nil {
-		return fmt.Errorf("读调度中心的应答出错: %w", err)
+		return fmt.Errorf("读取调度中心应答失败：%w", err)
 	}
 
 	var env struct {
@@ -153,12 +153,12 @@ func (e *Executor) call(ctx context.Context, method, path string, body, out any)
 		return nil
 	}
 	if err := json.Unmarshal(env.Data, out); err != nil {
-		return fmt.Errorf("调度中心的应答读不出来: %w", err)
+		return fmt.Errorf("调度中心应答解析失败：%w", err)
 	}
 	return nil
 }
 
-// snippet 取应答的开头一段，用在错误信息里。
+// snippet 提取应答的开头部分，用于错误信息。
 func snippet(payload []byte) string {
 	s := string(payload)
 	if i := bytes.IndexByte(payload, '\n'); i >= 0 {
