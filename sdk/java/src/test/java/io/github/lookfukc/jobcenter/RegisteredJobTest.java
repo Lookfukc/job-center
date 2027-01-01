@@ -11,6 +11,7 @@ import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -20,6 +21,20 @@ class RegisteredJobTest {
     static class Annotated {
         @JobCenterJob(name = "annotated")
         public String run(JobContext ctx) {
+            return "x";
+        }
+    }
+
+    static class Dependent {
+        @JobCenterJob(name = "annotated.load", upstream = { "annotated", "annotated.clean" }, depMode = DepMode.ANY)
+        public String run() {
+            return "x";
+        }
+    }
+
+    static class SelfDependent {
+        @JobCenterJob(name = "annotated.self", upstream = "annotated.self")
+        public String run() {
             return "x";
         }
     }
@@ -88,7 +103,7 @@ class RegisteredJobTest {
     void toBuilderCopiesEveryFieldAndNullStrategiesFallBackToTheDefaults() throws Exception {
         JobDefinition full = def("cleanup.tmp").title("t").description("d").cron("c").param("p").timeoutSec(9)
                 .blockStrategy(BlockStrategy.COVER).routeStrategy(RouteStrategy.ROUND).retryCount(2).retryIntervalSec(7)
-                .handler(ctx -> "h").build();
+                .upstream("cleanup.a", "cleanup.b").depMode(DepMode.ANY).handler(ctx -> "h").build();
         JobDefinition copy = full.toBuilder().build();
         assertEquals(full.toString(), copy.toString());
         assertEquals("t", copy.title());
@@ -100,12 +115,75 @@ class RegisteredJobTest {
         assertEquals(RouteStrategy.ROUND, copy.routeStrategy());
         assertEquals(2, copy.retryCount());
         assertEquals(7, copy.retryIntervalSec());
+        assertEquals(Arrays.asList("cleanup.a", "cleanup.b"), copy.upstream());
+        assertEquals(DepMode.ANY, copy.depMode());
         assertEquals("h", copy.handler().handle(null));
-        JobDefinition nulled = def("n").blockStrategy(null).routeStrategy(null).handler(null).build();
+        JobDefinition nulled = def("n").blockStrategy(null).routeStrategy(null).depMode(null).handler(null)
+                .upstream((String[]) null).build();
         assertEquals(BlockStrategy.SERIAL, nulled.blockStrategy());
         assertEquals(RouteStrategy.FIRST, nulled.routeStrategy());
+        assertEquals(DepMode.ALL, nulled.depMode());
+        assertTrue(nulled.upstream().isEmpty());
+        assertTrue(def("z").upstream().build().upstream().isEmpty());
         assertEquals(0, def("z").timeout(Duration.ZERO).retryInterval(Duration.ofSeconds(-5)).build().retryIntervalSec());
         assertEquals(0, def("z").timeout(null).build().timeoutSec());
+    }
+
+    @Test
+    void upstreamIsReportedOnlyWhenSetAndDepModeOnlyWhenAny() throws Exception {
+        // 默认值：没有上游、全部成功后触发，两项都不上报（注解与 JobDefinition 一致）
+        Method method = Annotated.class.getMethod("run", JobContext.class);
+        RegisteredJob plain = RegisteredJob.fromAnnotation(method.getAnnotation(JobCenterJob.class), ctx -> "x", "注解方法 Annotated.run()");
+        assertEquals(Arrays.asList("name", "blockStrategy", "routeStrategy"), new ArrayList<>(plain.spec().keySet()));
+        assertTrue(plain.upstream.isEmpty());
+        assertEquals(DepMode.ALL, plain.depMode);
+        assertEquals(plain.spec(), RegisteredJob.fromDefinition(def("annotated").build(), "x").spec());
+
+        JobDefinition all = def("report.weekly").upstream("report.daily", "report.hourly").build();
+        Map<String, Object> spec = RegisteredJob.fromDefinition(all, "测试").spec();
+        assertEquals(Arrays.asList("name", "blockStrategy", "routeStrategy", "upstream"), new ArrayList<>(spec.keySet()));
+        assertEquals(Arrays.asList("report.daily", "report.hourly"), spec.get("upstream"));
+        assertFalse(spec.containsKey("depMode"), "all 是默认值，不上报：" + spec);
+
+        Map<String, Object> any = RegisteredJob.fromDefinition(def("report.notify").upstream("report.weekly").depMode(DepMode.ANY).build(), "测试").spec();
+        assertEquals(Arrays.asList("name", "blockStrategy", "routeStrategy", "upstream", "depMode"), new ArrayList<>(any.keySet()));
+        assertEquals("any", any.get("depMode"));
+
+        Method dep = Dependent.class.getMethod("run");
+        Map<String, Object> fromAnnotation = RegisteredJob.fromAnnotation(dep.getAnnotation(JobCenterJob.class), ctx -> "x", "注解方法 Dependent.run()").spec();
+        assertEquals(Arrays.asList("annotated", "annotated.clean"), fromAnnotation.get("upstream"));
+        assertEquals("any", fromAnnotation.get("depMode"));
+        assertEquals(any.keySet(), fromAnnotation.keySet());
+    }
+
+    @Test
+    void upstreamNamesAreCheckedWhenRegistered() throws Exception {
+        String[] twenty = new String[20];
+        for (int i = 0; i < twenty.length; i++) {
+            twenty[i] = "up." + i;
+        }
+        RegisteredJob ok = RegisteredJob.fromDefinition(def("ok").upstream(twenty).build(), "测试");
+        assertEquals(Arrays.asList(twenty), ok.upstream);
+        String[] tooMany = Arrays.copyOf(twenty, 21);
+        tooMany[20] = "up.20";
+        Object[][] bad = { { def("ok").upstream("bad name"), "第 1 个上游任务 \"bad name\" 不合法" },
+                { def("ok").upstream("fine", ""), "第 2 个上游任务 \"\" 不合法" },
+                { def("ok").upstream("fine", null), "第 2 个上游任务 \"null\" 不合法" },
+                { def("self").upstream("other", "self"), "上游任务不得是任务自己" },
+                { def("ok").upstream("a", "b", "a"), "上游任务重复：a" },
+                { def("ok").upstream(tooMany), "上游任务（upstream）最多 20 个，当前为 21" } };
+        for (Object[] c : bad) {
+            IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
+                    () -> RegisteredJob.fromDefinition(((JobDefinition.Builder) c[0]).build(), "JobDefinition bean mine"), String.valueOf(c[1]));
+            assertTrue(e.getMessage().contains((String) c[1]), c[1] + " → " + e.getMessage());
+            assertTrue(e.getMessage().contains("任务 " + ((JobDefinition.Builder) c[0]).build().name() + "（JobDefinition bean mine）"),
+                    "应指出是哪个任务、来自哪里：" + e.getMessage());
+        }
+        // 注解写法走同一套校验，错误信息指出是哪个方法
+        IllegalArgumentException e = assertThrows(IllegalArgumentException.class, () -> RegisteredJob.fromAnnotation(
+                SelfDependent.class.getMethod("run").getAnnotation(JobCenterJob.class), ctx -> "x", "注解方法 SelfDependent.run()"));
+        assertTrue(e.getMessage().contains("任务 annotated.self（注解方法 SelfDependent.run()）") && e.getMessage().contains("上游任务不得是任务自己"),
+                e.getMessage());
     }
 
     @Test

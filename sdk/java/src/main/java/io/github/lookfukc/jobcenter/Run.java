@@ -1,11 +1,13 @@
 package io.github.lookfukc.jobcenter;
 
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.locks.ReentrantLock;
 
 /**
  * 一次执行的全部状态：日志缓冲、结果、错误、是否结束，以及传给任务代码的 {@link JobContext}。
@@ -31,7 +33,7 @@ final class Run {
     final String param;
     final long timeoutSec;
     final int attempt;
-    /** 记录的最低日志级别。 */
+    /** 记录的最低日志级别 */
     private final int minLevel;
     /** 分片广播时为分片序号和总分片数；非分片广播的执行均为 0。 */
     private final int shardIndex;
@@ -40,7 +42,7 @@ final class Run {
     final RunContext ctx = new RunContext();
 
     private final Object lock = new Object();
-    /** 日志缓冲。推送给中心失败的行会放回，因此须保持顺序。 */
+    /** 日志缓冲：推送给中心失败的行会放回，因此须保持顺序。 */
     private final List<LogLine> logs = new ArrayList<>();
     private boolean logsDead;
     /** 本次执行共记录的行数（已推送的也计入）：达到上限后不再记录。 */
@@ -65,8 +67,13 @@ final class Run {
     volatile Thread thread;
     /** 任务线程全部结束（包括上报结果）后才放行。 */
     final CountDownLatch done = new CountDownLatch(1);
+    /**
+     * 串行化本次执行发往中心的请求（推送日志、上报结果），保证同一次执行的日志按顺序到达。
+     * 每次执行一把：等待它只会被同一次执行的发送挡住，执行器关闭时按剩余时间限时等待。
+     */
+    final ReentrantLock sendLock = new ReentrantLock();
 
-    /** 最低日志级别为 info 的执行。 */
+    /** 最低日志级别为 info 的执行 */
     Run(String runId, String app, RegisteredJob job, String jobName, String param, long timeoutSec, int attempt) {
         this(runId, app, job, jobName, param, timeoutSec, attempt, JobCenterSettings.levelRank("info"), 0, 0);
     }
@@ -242,7 +249,7 @@ final class Run {
             this.status = status;
             this.result = LogFormat.clip(result, MAX_RESULT_BYTES);
             this.error = LogFormat.clip(error, MAX_ERROR_BYTES);
-            // 系统时钟可能因校时回拨。结束时间不早于开始时间，中心才不会计算出负的耗时。
+            // 系统时钟可能因校时回拨；结束时间不早于开始时间，中心才不会计算出负的耗时。
             long now = System.currentTimeMillis();
             finishedAt = now < ctx.startedEpochMillis ? startedAt : LogFormat.now();
             finishedNanos = System.nanoTime();
@@ -285,7 +292,7 @@ final class Run {
         }
     }
 
-    /** 上报结果的内容。logs 为本次随结果一起上报的行。 */
+    /** 上报结果的内容：logs 为本次随结果一起上报的行。 */
     Map<String, Object> reportBody(List<LogLine> lines) {
         synchronized (lock) {
             Map<String, Object> m = new LinkedHashMap<>();
@@ -309,7 +316,83 @@ final class Run {
         }
     }
 
-    /** 任务代码可见的上下文。 */
+    /** 这些日志按请求体中的形式写出。 */
+    static List<Object> toMaps(List<LogLine> lines) {
+        List<Object> items = new ArrayList<>(lines.size());
+        for (LogLine l : lines) {
+            items.add(l.toMap());
+        }
+        return items;
+    }
+
+    /** 一行日志在请求体中占的字节数：JSON 加上分隔用的逗号。 */
+    static int lineSize(LogLine l) {
+        return Json.write(l.toMap()).getBytes(StandardCharsets.UTF_8).length + 1;
+    }
+
+    /** 一批日志在请求体中占的字节数（每行按带逗号计算，略多于实际值） */
+    static int logSize(List<LogLine> lines) {
+        int n = 0;
+        for (LogLine l : lines) {
+            n += lineSize(l);
+        }
+        return n;
+    }
+
+    /**
+     * 从开头起一次请求最多能携带的行数：日志加上 base 字节的其余内容不超过 maxBytes。
+     * 第一行就放不下时也返回 1，由中心去拒绝。
+     */
+    static int chunkSize(List<LogLine> lines, int base, int maxBytes) {
+        int n = 0;
+        int size = base;
+        for (LogLine l : lines) {
+            int s = lineSize(l);
+            if (n > 0 && size + s > maxBytes) {
+                break;
+            }
+            size += s;
+            n++;
+        }
+        return n;
+    }
+
+    /**
+     * 上报结果时携带的日志：日志加上 base 字节的其余内容放得下（不超过 maxBytes）时原样返回；
+     * 放不下时保留开头和结尾各一部分，中间用一行 warn 说明省略了多少行。
+     */
+    static List<LogLine> fitForReport(List<LogLine> lines, int base, int maxBytes) {
+        if (lines.isEmpty() || base + logSize(lines) <= maxBytes) {
+            return lines;
+        }
+        // 说明行按最大的位数预留空间
+        int budget = maxBytes - base - lineSize(omittedLine(lines.size(), lines.size(), lines.size()));
+        int half = budget / 2;
+        int head = 0;
+        int size = 0;
+        while (head < lines.size() && size + lineSize(lines.get(head)) <= half) {
+            size += lineSize(lines.get(head));
+            head++;
+        }
+        int tail = 0;
+        while (tail < lines.size() - head && size + lineSize(lines.get(lines.size() - 1 - tail)) <= budget) {
+            size += lineSize(lines.get(lines.size() - 1 - tail));
+            tail++;
+        }
+        List<LogLine> out = new ArrayList<>(head + 1 + tail);
+        out.addAll(lines.subList(0, head));
+        out.add(omittedLine(lines.size() - head - tail, head, tail));
+        out.addAll(lines.subList(lines.size() - tail, lines.size()));
+        return out;
+    }
+
+    /** 说明中间省略了多少行日志的 warn 行：保留开头 head 行、结尾 tail 行。 */
+    static LogLine omittedLine(int omitted, int head, int tail) {
+        return new LogLine(LogFormat.now(), "warn",
+                "中间省略 " + omitted + " 行日志（保留开头 " + head + " 行、结尾 " + tail + " 行）");
+    }
+
+    /** 任务代码可见的上下文 */
     final class RunContext implements JobContext {
         @Override
         public String jobName() {
@@ -393,7 +476,7 @@ final class Run {
         };
     }
 
-    /** 一行日志。 */
+    /** 一行日志 */
     static final class LogLine {
         final String at;
         final String level;

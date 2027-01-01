@@ -28,19 +28,19 @@ import java.lang.annotation.Target;
 @Retention(RetentionPolicy.RUNTIME)
 @Target(ElementType.METHOD)
 public @interface JobCenterJob {
-    /** 任务名，必填：字母、数字、点、下划线、连字符，1–63 位。 */
+    /** 任务名，必填：字母、数字、点、下划线、连字符，1–63 位，点不能连续出现或放在首尾。 */
     String name();
 
-    /** 显示名。 */
+    /** 显示名 */
     String title() default "";
 
-    /** 说明。 */
+    /** 说明 */
     String description() default "";
 
-    /** 定时表达式（6 位，带秒）。空表示仅支持手动执行。 */
+    /** 定时表达式（6 位，带秒），空表示仅支持手动执行。 */
     String cron() default "";
 
-    /** 默认参数。 */
+    /** 默认参数 */
     String param() default "";
 
     /** 超时秒数，0 表示不限，最大 86400。 */
@@ -57,4 +57,10 @@ public @interface JobCenterJob {
 
     /** 重试间隔秒数，0–3600。 */
     int retryIntervalSec() default 0;
+
+    /** 上游任务：同一应用内的任务名，最多 20 个，不能是任务自己。全部上游成功后（或任一成功后，见 depMode）才触发本任务。 */
+    String[] upstream() default {};
+
+    /** 任务依赖的触发条件，默认全部上游成功后才触发。 */
+    DepMode depMode() default DepMode.ALL;
 }

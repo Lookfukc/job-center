@@ -106,7 +106,7 @@ func (s *Service) Save(ctx context.Context, app string, v Settings, now model.Ti
 	err = s.db.WithContext(ctx).First(&row, "app = ?", app).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		// 应用尚无设置记录时创建一行。多个中心实例同时收到该应用的首次心跳时可能同时创建，
-		// 插入冲突时按「记录已存在」继续处理
+		// 插入冲突时按「记录已存在」继续处理。
 		res := s.db.WithContext(ctx).Clauses(clause.OnConflict{DoNothing: true}).Create(&model.AppSetting{
 			App: app, AutoCreate: v.AutoCreate, Timezone: v.Timezone, RetentionDays: v.RetentionDays, Updated: now,
 		})

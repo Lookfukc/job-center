@@ -18,7 +18,7 @@ import (
 )
 
 // GET /api/v1/operation-logs?userName=&module=&operation=&status=&keyword=&ip=&from=&to=&page=&pageSize=：
-// 操作日志，按时间倒序。
+// 操作日志，按时间倒序；
 // userName、module、operation、status（响应码）、ip 精确匹配；keyword 匹配说明和请求路径；
 // from、to 限定时刻范围（RFC 3339，含 from、不含 to），可以只指定一个。
 func (a *API) listOperationLogs(c *gin.Context) {
@@ -44,6 +44,7 @@ func (a *API) listOperationLogs(c *gin.Context) {
 	if f.To, ok = queryTime(c, "to"); !ok {
 		return
 	}
+	f.Apps = auth.Admin(c).Scope() // 普通用户只看被授权应用上的操作
 	if a.records == nil {
 		respond.OK(c, listResponse{})
 		return
@@ -63,13 +64,25 @@ type Entry struct {
 	Description string // 一句话说明，如「创建用户 ops」
 	Params      any    // 请求参数；密码、密钥等字段需预先脱敏
 
-	// 登录接口尚无登录态，操作人从此字段获取
+	// 登录接口尚无登录态，操作人从此字段获取。
 	UserID   uint64
 	UserName string
 }
 
 // operKey 是操作日志在请求上下文中的键。
 const operKey = "job-center.operation"
+
+// clip 把文本截到最多 n 个字符：写进日志和操作记录的用户输入不能想多长就多长。
+func clip(s string, n int) string {
+	r := []rune(s)
+	if len(r) <= n {
+		return s
+	}
+	return string(r[:n])
+}
+
+// appKey 是请求所涉及的应用在请求上下文中的键：接口确认了当前用户有权访问某个应用时记下，操作日志按它归属到应用。
+const appKey = "job-center.app"
 
 // operate 记录一条操作日志。在执行实际操作前调用：是否成功、耗时在请求结束时补充。
 // 同一请求内调用两次时，后一次为准（首次记录概要，成功后补充名称）。
@@ -78,7 +91,7 @@ func (a *API) operate(c *gin.Context, e Entry) {
 		return
 	}
 	row := &model.OperationLog{
-		Module: e.Module, Operation: e.Operation, Description: e.Description,
+		Module: e.Module, Operation: e.Operation, Description: e.Description, App: c.GetString(appKey),
 		Method: c.Request.Method, Path: c.Request.URL.Path, IP: c.ClientIP(), Status: http.StatusOK, Created: model.Now(),
 	}
 	if admin := auth.Admin(c); admin != nil {
@@ -142,7 +155,7 @@ func (a *API) operationLog() gin.HandlerFunc {
 		v, ok := c.Get(operKey)
 		if !ok {
 			// 处理函数未记录（参数不合法、无权限，未执行到记录步骤）：接口需要记录的，按接口补记一条。
-			// 未登录的请求不记录（登录接口自行记录），避免扫描请求大量写入日志
+			// 未登录的请求不记录（登录接口自行记录），避免扫描请求大量写入日志。
 			def, logged := operationRoutes[c.Request.Method+" "+strings.TrimPrefix(c.FullPath(), "/api/v1")]
 			if !logged || auth.Admin(c) == nil {
 				return

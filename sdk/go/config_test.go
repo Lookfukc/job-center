@@ -17,7 +17,7 @@ func quietEnv(t *testing.T) {
 	t.Helper()
 	for _, name := range []string{
 		EnvServer, EnvApp, EnvToken, EnvAddress, EnvAdvertise, EnvName, EnvVersion,
-		EnvAutoCreate, EnvTimezone, EnvRetentionDays, EnvLogLevel,
+		EnvAutoCreate, EnvTimezone, EnvRetentionDays, EnvLogLevel, EnvMaxReportBytes,
 	} {
 		t.Setenv(name, "")
 	}
@@ -173,6 +173,103 @@ func TestConfigFromMapSettings(t *testing.T) {
 	if err != nil || e.cfg.Timezone != "Asia/Shanghai" || e.cfg.LogLevel != "warn" || e.cfg.minLevel != slog.LevelWarn || e.cfg.RetentionDays != defaultRetention {
 		t.Errorf("New 应填充默认值并计算出级别: %+v, %v", e.cfg, err)
 	}
+}
+
+// 单次请求的体积上限 max-report-bytes：纯数字按字节，字符串可带单位 KB、MB（不区分大小写）；
+// 留空、0 视为未设置（默认值由 New 填充）；环境变量已设置时优先；取值非法时报错并指出该项、当前值和范围。
+func TestConfigFromMapMaxReportBytes(t *testing.T) {
+	quietEnv(t)
+	base := map[string]any{"server": "http://job-center:8080", "app": "orders", "token": "secret"}
+	with := func(pairs ...any) map[string]any {
+		m := map[string]any{}
+		for k, v := range base {
+			m[k] = v
+		}
+		for i := 0; i+1 < len(pairs); i += 2 {
+			m[pairs[i].(string)] = pairs[i+1]
+		}
+		return m
+	}
+	for _, c := range []struct {
+		key   string
+		value any
+		want  int
+	}{
+		{"max-report-bytes", "2MB", 2 << 20},
+		{"max_report_bytes", "1048576", 1 << 20},
+		{"maxReportBytes", int64(2097152), 2 << 20},
+		{"max-report-bytes", float64(3145728), 3 << 20},
+		{"max-report-bytes", " 8mb ", 8 << 20},
+		{"max-report-bytes", "1.5MB", 3 << 19},
+		{"max-report-bytes", "4 MB", 4 << 20},
+		{"max-report-bytes", 65536, 65536},
+		{"max-report-bytes", "16MB", 16777216},
+	} {
+		cfg, err := ConfigFromMap(with(c.key, c.value))
+		if err != nil || cfg.MaxReportBytes != c.want {
+			t.Errorf("%s=%v: MaxReportBytes=%d, err=%v，应为 %d", c.key, c.value, cfg.MaxReportBytes, err, c.want)
+			continue
+		}
+		e, err := New(cfg)
+		if err != nil || e.reportBytes != c.want {
+			t.Errorf("%s=%v: New 后 reportBytes=%d, err=%v，应为 %d", c.key, c.value, e.reportBytes, err, c.want)
+		}
+	}
+	// 未写、留空、写 0：均视为未设置，默认 4194304
+	for _, value := range []any{nil, "", "  ", 0, int64(0), "0", "0MB"} {
+		cfg, err := ConfigFromMap(with("max-report-bytes", value))
+		if err != nil || cfg.MaxReportBytes != 0 {
+			t.Errorf("max-report-bytes=%v: 应视为未设置，实际 %d, %v", value, cfg.MaxReportBytes, err)
+			continue
+		}
+		e, err := New(cfg)
+		if err != nil || e.reportBytes != 4194304 {
+			t.Errorf("max-report-bytes=%v: 未设置时上限应为 4194304，实际 %d, %v", value, e.reportBytes, err)
+		}
+	}
+	// 取值非法：类型错误、单位不认识、不是数字、换算结果不是整数字节、太小、太大
+	for _, c := range []struct {
+		value any
+		shown string
+	}{
+		{1000, "1000"}, {20000000, "20000000"}, {"1.5KB", `"1.5KB"`}, {"32MB", `"32MB"`},
+		{"4XB", `"4XB"`}, {"soon", `"soon"`}, {-5, "-5"}, {true, "true"}, {1.5, "1.5"}, {"0.1KB", `"0.1KB"`},
+	} {
+		_, err := ConfigFromMap(with("max-report-bytes", c.value))
+		if err == nil || !strings.Contains(err.Error(), "max-report-bytes") || !strings.Contains(err.Error(), c.shown) ||
+			!strings.Contains(err.Error(), "65536–16777216") {
+			t.Errorf("max-report-bytes=%v: 应报错并指出该项、当前值和范围，实际为 %v", c.value, err)
+		}
+	}
+
+	// 同一项的环境变量已设置时，环境变量优先于配置文件
+	quietEnv(t)
+	t.Setenv(EnvServer, "http://job-center:8080")
+	t.Setenv(EnvApp, "orders")
+	t.Setenv(EnvToken, "secret")
+	t.Setenv(EnvMaxReportBytes, "512KB")
+	got, err := ConfigFromMap(with("max-report-bytes", "2MB"))
+	if err != nil || got.rawMaxReportBytes != "512KB" || got.MaxReportBytes != 0 {
+		t.Fatalf("环境变量应优先于配置文件: %+v, %v", got, err)
+	}
+	e, err := New(got)
+	if err != nil || e.reportBytes != 512<<10 {
+		t.Errorf("JOB_CENTER_MAX_REPORT_BYTES=512KB 应生效: reportBytes=%d, err=%v", e.reportBytes, err)
+	}
+	// 环境变量写 0 表示未设置：仍以环境变量为准（默认值），配置文件中的值不生效
+	t.Setenv(EnvMaxReportBytes, "0")
+	got, err = ConfigFromMap(with("max-report-bytes", "2MB"))
+	if e, err = New(got); err != nil || e.reportBytes != 4194304 {
+		t.Errorf("JOB_CENTER_MAX_REPORT_BYTES=0 应使用默认值: reportBytes=%d, err=%v", e.reportBytes, err)
+	}
+	// 环境变量取值非法时照常报错，指出的是环境变量而不是配置文件中的值
+	t.Setenv(EnvMaxReportBytes, "4XB")
+	got, err = ConfigFromMap(with("max-report-bytes", "2MB"))
+	if err != nil {
+		t.Fatalf("取值非法的检查在 New 中进行，ConfigFromMap 不应报错: %v", err)
+	}
+	_, err = New(got)
+	assertBadReportBytes(t, err, EnvMaxReportBytes, `"4XB"`)
 }
 
 func TestConfigFromMapErrors(t *testing.T) {

@@ -96,7 +96,7 @@ func TestCronOnceRegistersOnce(t *testing.T) {
 		t.Fatal("自动注册时应计算下一次触发时刻")
 	}
 
-	// 第一个中心实例：到点时刻为任务记录的 next_trigger。推进该时刻并创建一次执行记录
+	// 第一个中心实例：到点时刻为任务记录的 next_trigger。推进该时刻并创建一次执行记录。
 	run, err := s.cronOnce(ctx, &job, job.NextTrigger.Time)
 	if err != nil || run == nil {
 		t.Fatalf("到点应创建一次执行记录: %v, %v", run, err)

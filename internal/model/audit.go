@@ -10,7 +10,7 @@ const (
 	ModuleAlert    = "alert"    // 告警设置
 )
 
-// 操作日志的操作类型。
+// 操作日志的操作类型
 const (
 	OpLogin    = "login"    // 登录
 	OpPassword = "password" // 修改密码
@@ -45,6 +45,7 @@ type OperationLog struct {
 	IP          string `gorm:"size:64;not null" json:"ip"`
 	CostMs      int64  `gorm:"not null;default:0" json:"costMs"` // 耗时（毫秒）
 	Created     Time   `gorm:"not null;index" json:"createdAt"`
+	App         string `gorm:"size:63;not null;default:'';index" json:"app"` // 操作涉及的应用；不涉及具体应用时为空
 }
 
 func (OperationLog) TableName() string { return "operation_logs" }

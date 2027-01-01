@@ -19,7 +19,7 @@ import Users from "@/pages/Users";
 import ChangePassword from "@/pages/ChangePassword";
 import NotFound from "@/pages/NotFound";
 
-// 每个页面所需的功能权限。普通用户直接输入地址访问时显示「没有权限」，而不是报错
+// 每个页面所需的功能权限。普通用户直接输入地址访问时显示「没有权限」，而不是报错。
 const page = (perm: string, element: ReactNode) => <RequirePerm perm={perm}>{element}</RequirePerm>;
 
 // 中心对页面内的每个路径均返回首页（index.html），因此使用普通的浏览器路由。

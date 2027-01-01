@@ -8,8 +8,11 @@ interface Options<T> {
   poll?: (data: T | null) => boolean;
 }
 
+const sameDeps = (a: unknown[], b: unknown[]) => a.length === b.length && a.every((v, i) => Object.is(v, b[i]));
+
 // 请求一次接口数据，可按间隔自动刷新。loading 仅在尚无数据时为真：自动刷新时页面不闪烁。
 // deps 变化时重新请求（如筛选条件）；fetcher 每次渲染均可传入新的函数。
+// stale 为真表示条件变了、新数据还没回来：此时 data 是上一次条件下的数据，不能当作当前条件的结果展示。
 export function useFetch<T>(fetcher: () => Promise<T>, deps: unknown[], opts: Options<T> = {}) {
   const fetcherRef = useRef(fetcher);
   fetcherRef.current = fetcher;
@@ -17,12 +20,18 @@ export function useFetch<T>(fetcher: () => Promise<T>, deps: unknown[], opts: Op
   const [data, setData] = useState<T | null>(null);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
+  const [stale, setStale] = useState(false);
   const [tick, setTick] = useState(0);
+  // 上一次请求时的 deps，用来判断这次是不是条件变了
+  const lastDeps = useRef<unknown[] | null>(null);
 
   const refresh = useCallback(() => setTick((t) => t + 1), []);
 
   useEffect(() => {
     let alive = true;
+    const prev = lastDeps.current;
+    lastDeps.current = deps;
+    if (prev && !sameDeps(prev, deps)) setStale(true);
     fetcherRef
       .current()
       .then((d) => {
@@ -34,7 +43,9 @@ export function useFetch<T>(fetcher: () => Promise<T>, deps: unknown[], opts: Op
         if (alive) setError(errorMessage(err, "加载失败"));
       })
       .finally(() => {
-        if (alive) setLoading(false);
+        if (!alive) return;
+        setLoading(false);
+        setStale(false);
       });
     return () => {
       alive = false;
@@ -51,5 +62,5 @@ export function useFetch<T>(fetcher: () => Promise<T>, deps: unknown[], opts: Op
     return () => window.clearTimeout(id);
   }, [on, interval, tick, refresh]);
 
-  return { data, error, loading, refresh };
+  return { data, error, loading, stale, refresh };
 }

@@ -92,13 +92,13 @@ export default function Jobs() {
       message.error(errorMessage(e, "任务详情加载失败"));
       return;
     }
-    if (detail.changed.length === 0) {
+    if (!(detail.changed ?? []).length) {
       message.info("没有在控制台修改过的设置");
       return;
     }
     modal.confirm({
       title: "确认恢复代码中的设置？",
-      content: `${job.title || job.name} 在控制台修改的设置将全部恢复为代码中的值。`,
+      content: `${job.title || job.name} 在控制台修改的设置和上游依赖将全部恢复为代码中的值。`,
       okText: "恢复",
       cancelText: "取消",
       onOk: async () => {
@@ -193,6 +193,23 @@ export default function Jobs() {
             {job.retryCount > 0 ? ` · 失败后重试 ${job.retryCount} 次` : ""}
           </span>
           {(job.upstream?.length ?? 0) > 0 && <span className="cell-sub">依赖 {job.upstream?.length} 个上游任务</span>}
+          {(job.unresolved?.length ?? 0) > 0 && (
+            <Tooltip
+              title={
+                <div>
+                  {job.unresolved!.map((u) => (
+                    <div key={u.name}>
+                      {u.name}：{u.reason === "cycle" ? "循环依赖" : "未注册"}
+                    </div>
+                  ))}
+                </div>
+              }
+            >
+              <span className="cell-sub">
+                <Chip tone="warn">{job.unresolved!.length} 个上游未生效</Chip>
+              </span>
+            </Tooltip>
+          )}
         </div>
       ),
     },

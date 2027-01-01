@@ -3,6 +3,7 @@ package alert
 import (
 	"context"
 	"net/http"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -31,7 +32,7 @@ func TestDeleteEvents(t *testing.T) {
 			removed = ev
 		}
 	}
-	deleted, err := svc.DeleteEvents(ctx, []int64{removed.ID, removed.ID, 9999})
+	deleted, err := svc.DeleteEvents(ctx, []int64{removed.ID, removed.ID, 9999}, nil)
 	if err != nil || deleted != 1 {
 		t.Fatalf("应删除 1 条告警记录: %d, %v", deleted, err)
 	}
@@ -50,11 +51,54 @@ func TestDeleteEvents(t *testing.T) {
 	if got := len(bot.take()); got != 2 {
 		t.Fatalf("已删除的待发送记录不应再发送，其余 2 条应发送: %d 次", got)
 	}
-	if deleted, err = svc.DeleteEvents(ctx, []int64{removed.ID}); err != nil || deleted != 0 {
+	if deleted, err = svc.DeleteEvents(ctx, []int64{removed.ID}, nil); err != nil || deleted != 0 {
 		t.Fatalf("重复删除应删除 0 条: %d, %v", deleted, err)
 	}
-	if deleted, err = svc.DeleteEvents(ctx, nil); err != nil || deleted != 0 {
+	if deleted, err = svc.DeleteEvents(ctx, nil, nil); err != nil || deleted != 0 {
 		t.Fatalf("编号为空时应删除 0 条: %d, %v", deleted, err)
+	}
+}
+
+// 普通用户只能看到、删除被授权应用的告警：告警记录按所属的应用过滤。
+func TestEventsFilteredByApp(t *testing.T) {
+	svc, db, now := newService(t)
+	ctx := context.Background()
+	for i, app := range []string{"orders", "stock", "orders"} {
+		ev := &model.AlertEvent{Kind: KindFail, Subject: "job:" + strconv.Itoa(i+1), App: app, Title: "任务失败：" + app, Status: StatusSent, Created: model.FromTime(*now)}
+		if err := svc.add(ctx, ev); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// 升级前留下的记录没有记应用
+	if err := db.Create(&model.AlertEvent{Kind: KindFail, Subject: "job:9", Title: "任务失败：旧记录", Status: StatusSent, Created: model.FromTime(*now)}).Error; err != nil {
+		t.Fatal(err)
+	}
+	scope := []string{"orders"}
+	items, total, err := svc.Events(ctx, EventFilter{Apps: scope}, 1, 10)
+	if err != nil || total != 2 || len(items) != 2 {
+		t.Fatalf("普通用户应只看到被授权应用的 2 条告警: %d 条, 共 %d, %v", len(items), total, err)
+	}
+	for _, it := range items {
+		if it.App != "orders" {
+			t.Fatalf("看到了其它应用的告警: %+v", it)
+		}
+	}
+	var other int64
+	if err := db.Model(&model.AlertEvent{}).Where("app = ?", "stock").Select("id").First(&other).Error; err != nil {
+		t.Fatal(err)
+	}
+	if deleted, err := svc.DeleteEvents(ctx, []int64{items[0].ID, other}, scope); err != nil || deleted != 1 {
+		t.Fatalf("删除所选时只应删掉被授权应用的 1 条: %d, %v", deleted, err)
+	}
+	if deleted, err := svc.ClearEvents(ctx, EventFilter{Apps: scope}); err != nil || deleted != 1 {
+		t.Fatalf("清空时只应删掉被授权应用剩下的 1 条: %d, %v", deleted, err)
+	}
+	if rows := allEvents(t, db); len(rows) != 2 {
+		t.Fatalf("其它应用的告警和没记应用的旧记录都不应被删: %s", titles(rows))
+	}
+	// 管理员不受限制：没记应用的旧记录也看得到
+	if _, total, err = svc.Events(ctx, EventFilter{}, 1, 10); err != nil || total != 2 {
+		t.Fatalf("管理员应看到全部 2 条: 共 %d, %v", total, err)
 	}
 }
 
@@ -114,7 +158,7 @@ func TestEventFilterParamsFilter(t *testing.T) {
 		!f.To.Equal(time.Date(2026, 12, 1, 16, 0, 0, 0, time.UTC)) {
 		t.Fatalf("合法的筛选条件解析不正确: %+v, %v", f, err)
 	}
-	if f, err = (EventFilterParams{}).Filter(); err != nil || f != (EventFilter{}) {
+	if f, err = (EventFilterParams{}).Filter(); err != nil || f.Status != "" || f.Kind != "" || !f.From.IsZero() || !f.To.IsZero() || len(f.Apps) > 0 {
 		t.Fatalf("未提供筛选条件时应为空条件: %+v, %v", f, err)
 	}
 	for name, in := range map[string]EventFilterParams{

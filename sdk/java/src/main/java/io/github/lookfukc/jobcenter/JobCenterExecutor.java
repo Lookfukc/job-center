@@ -26,7 +26,6 @@ import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.locks.ReentrantLock;
 
 import org.apache.commons.logging.Log;
 import org.apache.commons.logging.LogFactory;
@@ -45,26 +44,28 @@ import com.sun.net.httpserver.HttpServer;
  * <p>本类不依赖 Spring 容器，Spring 装配见 {@code JobCenterAutoConfiguration}。
  */
 public final class JobCenterExecutor {
-    /** 携带令牌的请求头。 */
+    /** 携带令牌的请求头 */
     public static final String TOKEN_HEADER = CenterClient.TOKEN_HEADER;
-    /** 中心请求体的最大读取字节数。 */
+    /** 中心请求体的最大读取字节数 */
     static final int MAX_REQUEST_BYTES = 1 << 20;
-    /** 关闭时为每个「未完成」的执行上报结果的总时长上限。 */
+    /** 关闭时为每个「未完成」的执行上报结果的总时长上限 */
     private static final Duration SHUTDOWN_REPORT_BUDGET = Duration.ofSeconds(5);
 
-    /** 日志推送间隔。 */
+    /** 日志推送间隔 */
     private Duration flushInterval = Duration.ofSeconds(2);
-    /** 触发推送的行数阈值。 */
+    /** 触发推送的行数阈值 */
     private int flushLines = 64;
     /** 已结束的执行保留多久供中心查询状态。 */
     private Duration keepFinished = Duration.ofMinutes(10);
-    /** 内存中最多保留的执行数。 */
+    /** 内存中最多保留的执行数 */
     private int maxKept = 1000;
-    /** 结果上报失败时的最长重试时间。 */
+    /** 结果上报失败时的最长重试时间 */
     private Duration reportTTL = Duration.ofHours(1);
-    /** 心跳失败后的重试间隔。 */
+    /** 单次推送日志、上报结果的请求体上限，构造时取自 job-center.max-report-bytes（默认 4 MB，中心限制 16 MB）。 */
+    private int maxReportBytes = JobCenterSettings.DEFAULT_MAX_REPORT_BYTES;
+    /** 心跳失败后的重试间隔 */
     private Duration retryHeartbeat = Duration.ofSeconds(10);
-    /** 中心未指定间隔时使用的心跳间隔。 */
+    /** 中心未指定间隔时使用的心跳间隔 */
     private Duration defaultHeartbeat = Duration.ofSeconds(30);
 
     private final JobCenterSettings settings;
@@ -74,8 +75,6 @@ public final class JobCenterExecutor {
     private final Object registryLock = new Object();
     private final TreeMap<String, RegisteredJob> jobs = new TreeMap<>();
     private final ConcurrentHashMap<String, Run> runs = new ConcurrentHashMap<>();
-    /** 所有发往中心的 HTTP 请求（推送日志、上报结果）共用此锁：保证同一次执行的日志顺序。 */
-    private final ReentrantLock sendLock = new ReentrantLock();
     private final Object flushSignal = new Object();
     private static final SecureRandom RANDOM = new SecureRandom();
 
@@ -96,6 +95,7 @@ public final class JobCenterExecutor {
         }
         settings.validate();
         this.settings = settings;
+        this.maxReportBytes = settings.maxReportBytes();
         this.center = new CenterClient(settings.server(), settings.token());
     }
 
@@ -121,6 +121,10 @@ public final class JobCenterExecutor {
         this.reportTTL = d;
     }
 
+    void setMaxReportBytes(int n) {
+        this.maxReportBytes = n;
+    }
+
     void setRetryHeartbeat(Duration d) {
         this.retryHeartbeat = d;
     }
@@ -129,7 +133,7 @@ public final class JobCenterExecutor {
         this.defaultHeartbeat = d;
     }
 
-    /** 当前心跳间隔（中心上次指定的值或默认值）。 */
+    /** 当前心跳间隔（中心上次指定的值或默认值） */
     Duration heartbeatInterval() {
         return heartbeatInterval;
     }
@@ -178,7 +182,7 @@ public final class JobCenterExecutor {
 
     // ------------------------------------------------------------------ 生命周期
 
-    /** 上报给中心的地址（host:port）。启动后有效。 */
+    /** 上报给中心的地址（host:port），启动后有效。 */
     public String address() {
         return address;
     }
@@ -226,7 +230,10 @@ public final class JobCenterExecutor {
                 + " jobs=" + snapshotJobs().size());
     }
 
-    /** 停止：不再接收新执行，取消运行中的任务，等待其结束并上报结果，超时未结束的按失败上报。可重复调用。 */
+    /**
+     * 停止：不再接收新执行，取消运行中的任务，等待其结束并上报结果，超时未结束的按失败上报。可重复调用。
+     * 关闭开始后不再推送日志，正在推送的请求立即断开（它们持有的锁随即释放，结果上报不会被卡住的推送拖住）。
+     */
     public void stop() {
         synchronized (this) {
             if (!running) {
@@ -235,6 +242,7 @@ public final class JobCenterExecutor {
             running = false;
             closing = true;
         }
+        center.stopPushes();
         Thread hb = heartbeatThread;
         if (hb != null) {
             hb.interrupt();
@@ -391,9 +399,6 @@ public final class JobCenterExecutor {
         if (!settings.timezone().isEmpty()) {
             app.put("timezone", settings.timezone());
         }
-        if (!settings.logLevel().isEmpty()) {
-            app.put("logLevel", settings.logLevel());
-        }
         m.put("settings", app);
         return m;
     }
@@ -503,23 +508,30 @@ public final class JobCenterExecutor {
         }
     }
 
-    /** 推送一次。推送成功（或无待推送内容）返回 true；无法连接中心返回 false。 */
+    /** 推送一次。推送成功（或无待推送内容）返回 true；无法连接中心或执行器正在关闭返回 false。 */
     private boolean flush(Run r) {
-        sendLock.lock();
+        if (closing) {
+            return false;
+        }
+        boolean locked = false;
         try {
-            if (r.logsClosed || r.isFinished()) {
+            // 只与同一次执行的上报结果互斥；执行器停止时本线程被中断，不再等待
+            r.sendLock.lockInterruptibly();
+            locked = true;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return false;
+        }
+        try {
+            if (closing || r.logsClosed || r.isFinished()) {
                 return true;
             }
             List<Run.LogLine> lines = r.takeLogs(flushLines);
             if (lines.isEmpty()) {
                 return true;
             }
-            List<Object> items = new ArrayList<>(lines.size());
-            for (Run.LogLine l : lines) {
-                items.add(l.toMap());
-            }
             try {
-                center.pushLogs(r.runId, items);
+                center.pushLogs(r.runId, Run.toMaps(lines));
                 r.flushSucceeded();
                 return true;
             } catch (ApiException e) {
@@ -533,7 +545,9 @@ public final class JobCenterExecutor {
                 return false;
             }
         } finally {
-            sendLock.unlock();
+            if (locked) {
+                r.sendLock.unlock();
+            }
         }
     }
 
@@ -570,7 +584,7 @@ public final class JobCenterExecutor {
 
     /**
      * 上报结果，带重试：首次等待 1 秒，之后翻倍，最多 30 秒；中心明确拒绝、执行器关闭或超过 budget（默认 1 小时）时停止上报。
-     * 未推送的日志随结果一起上报。
+     * 未推送的日志随结果一起上报。等待本次执行的日志推送让出（同一把锁）的时间计入 budget，不会无限等。
      */
     private void report(Run r, Duration budget) {
         long start = System.nanoTime();
@@ -583,23 +597,27 @@ public final class JobCenterExecutor {
                 log.error("结果上报失败，停止重试 runId=" + r.runId + " job=" + r.jobName + " err=已等待 " + budget);
                 return;
             }
-            ApiException failure = null;
-            List<Run.LogLine> lines;
-            sendLock.lock();
+            boolean locked = false;
             try {
-                lines = r.takeLogs(0);
-                try {
-                    center.report(r.runId, r.reportBody(lines), TimeUnit.NANOSECONDS.toMillis(left));
-                } catch (ApiException e) {
-                    failure = e;
-                }
+                locked = r.sendLock.tryLock(left, TimeUnit.NANOSECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                log.error("结果上报失败，停止重试 runId=" + r.runId + " job=" + r.jobName + " err=等待日志推送结束时被中断");
+                return;
+            }
+            if (!locked) {
+                log.error("结果上报失败，停止重试 runId=" + r.runId + " job=" + r.jobName + " err=已等待 " + budget);
+                return;
+            }
+            ApiException failure;
+            try {
+                List<Run.LogLine> lines = r.takeLogs(0);
+                failure = sendReport(r, lines, budgetNanos - (System.nanoTime() - start));
                 if (failure == null) {
                     r.dropLogs();
-                } else {
-                    r.putBack(lines);
                 }
             } finally {
-                sendLock.unlock();
+                r.sendLock.unlock();
             }
             if (failure == null) {
                 if (attempt > 0) {
@@ -639,6 +657,58 @@ public final class JobCenterExecutor {
             }
             backoff = Math.min(backoff * 2, TimeUnit.SECONDS.toNanos(30));
         }
+    }
+
+    /**
+     * 发送终报，返回失败原因（成功为 null）。未推送的日志加上其余内容超过 maxReportBytes 时一次请求放不下：
+     * 先把它们从开头起分批推送给中心（每批不超过 maxReportBytes），推不完或推送不了的日志随终报发送，
+     * 由 {@link Run#fitForReport} 保留开头和结尾各一部分、中间用一行说明代替；中心明确拒绝这些日志时放弃日志，结果照常上报。
+     * 终报失败时把尚未推送的行全部放回缓冲（分批推送成功的行已在中心，不再重发），下次重试重新分批推送：
+     * 这次终报里被省略的中间那段因此也不会丢。
+     */
+    private ApiException sendReport(Run r, List<Run.LogLine> lines, long budgetNanos) {
+        long start = System.nanoTime();
+        int base = reportBaseBytes(r);
+        List<Run.LogLine> rest = lines;
+        while (!rest.isEmpty() && base + Run.logSize(rest) > maxReportBytes) {
+            long left = budgetNanos - (System.nanoTime() - start);
+            if (left <= 0) {
+                break;
+            }
+            int n = Run.chunkSize(rest, base, maxReportBytes);
+            List<Run.LogLine> batch = new ArrayList<>(rest.subList(0, n));
+            try {
+                center.pushLogs(r.runId, Run.toMaps(batch), TimeUnit.NANOSECONDS.toMillis(left));
+            } catch (ApiException e) {
+                if (e.isFinal()) {
+                    // 中心拒绝这些日志（如执行不存在）：与推送失败的处理一致，放弃日志，结果照常上报
+                    logAbandoned("推送日志", r, e);
+                    r.dropLogs();
+                    rest = Collections.emptyList();
+                    break;
+                }
+                log.warn("日志分批推送失败，上报结果时只携带放得下的部分 runId=" + r.runId + " job=" + r.jobName
+                        + " err=" + e.getMessage());
+                break;
+            }
+            rest = rest.subList(n, rest.size());
+        }
+        List<Run.LogLine> carried = Run.fitForReport(rest, base, maxReportBytes);
+        try {
+            center.report(r.runId, r.reportBody(carried),
+                    TimeUnit.NANOSECONDS.toMillis(Math.max(1, budgetNanos - (System.nanoTime() - start))));
+            return null;
+        } catch (ApiException e) {
+            // 放回的是尚未推送的全部行，而不是随终报携带的开头和结尾：中间被省略的那段下次还在
+            r.putBack(rest);
+            return e;
+        }
+    }
+
+    /** 上报结果的请求体中除日志以外的字节数（含 logs 键和方括号） */
+    private static int reportBaseBytes(Run r) {
+        // 没有日志时 reportBody 不带 logs 键，补上 ,"logs":[] 的长度
+        return Json.write(r.reportBody(Collections.emptyList())).getBytes(StandardCharsets.UTF_8).length + ",\"logs\":[]".length();
     }
 
     private void logAbandoned(String what, Run r, ApiException e) {
@@ -722,7 +792,7 @@ public final class JobCenterExecutor {
                 reply(ex, 200, "{\"status\":\"ok\"}");
                 return;
             }
-            if (!settings.token().equals(ex.getRequestHeaders().getFirst(TOKEN_HEADER))) {
+            if (!CenterClient.tokenMatches(settings.token(), ex.getRequestHeaders().getFirst(TOKEN_HEADER))) {
                 drain(ex);
                 reply(ex, 401, Json.write(errorBody(401, "执行器令牌无效")));
                 return;

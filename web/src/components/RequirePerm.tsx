@@ -21,7 +21,7 @@ export default function RequirePerm({ perm, admin, children }: Props) {
     <Result
       status="403"
       title="没有权限"
-      subTitle={admin ? "仅管理员可访问该页面。" : "当前用户无权访问该页面。如需访问，请管理员在「用户管理」的菜单权限中勾选。"}
+      subTitle={admin ? "仅管理员可访问该页面。" : "当前用户无权访问该页面，如需访问，请管理员在「用户管理」的菜单权限中勾选。"}
       extra={<Link to={pages[0]?.path ?? "/password"}>返回{pages[0]?.title ?? "修改密码"}</Link>}
     />
   );

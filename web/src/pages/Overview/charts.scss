@@ -3,3 +3,9 @@
   width: 100%;
   min-width: 0;
 }
+
+// 图表库还在下载时的占位：与图表等高，转圈居中
+.chart-pending {
+  display: grid;
+  place-items: center;
+}

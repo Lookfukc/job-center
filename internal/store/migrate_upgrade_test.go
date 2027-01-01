@@ -44,7 +44,7 @@ func emptyDatabase(t *testing.T) *gorm.DB {
 	}
 	t.Cleanup(func() { _ = Close(db) })
 	if os.Getenv("JOB_CENTER_TEST_DATABASE") != "" {
-		err := db.Exec("DROP TABLE IF EXISTS operation_logs, alert_events, alert_settings, audit_logs, run_logs, job_runs, jobs, instances, app_settings, sessions, admins, locks").Error
+		err := db.Exec("DROP TABLE IF EXISTS job_dependencies, report_schedules, operation_logs, alert_events, alert_settings, audit_logs, run_logs, job_runs, jobs, instances, app_settings, sessions, admins, locks").Error
 		if err != nil {
 			t.Fatal(err)
 		}

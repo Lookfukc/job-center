@@ -20,7 +20,7 @@ const ROLES = [
 
 const isAdmin = (r: AdminProfile) => r.role === "admin" || r.role === "";
 
-// 普通用户的功能选择：按菜单分组的树。菜单层只作分组，不带勾选框；勾选的是菜单下的功能
+// 普通用户的功能选择：按菜单分组的树。菜单层只作分组，不带勾选框；勾选的是菜单下的功能。
 const PERM_TREE = PERM_PAGES.map((p) => ({
   title: p.title,
   value: p.key,

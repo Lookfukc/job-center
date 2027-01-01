@@ -1,6 +1,6 @@
 import { useEffect, useState, type Key } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
-import { Alert, App as AntdApp, Button, DatePicker, Empty, Select, Switch, Table, Tooltip, type TableColumnsType } from "antd";
+import { Alert, App as AntdApp, Button, DatePicker, Descriptions, Drawer, Empty, Select, Switch, Table, Tooltip, type TableColumnsType } from "antd";
 import { ReloadOutlined, SettingOutlined } from "@ant-design/icons";
 import dayjs, { type Dayjs } from "dayjs";
 import { alertsApi, type AlertEventParams } from "@/api";
@@ -29,7 +29,7 @@ const STATUS_LABEL: Record<string, string> = Object.fromEntries(STATUSES.map((s)
 const TONE: Record<string, Tone> = { fail: "err", recover: "ok", offline: "warn", online: "info", sent: "ok", failed: "err", pending: "info" };
 
 // 各列宽度之和：窗口窄于该值时表格横向滚动，不压缩列宽
-const TABLE_WIDTH = 892;
+const TABLE_WIDTH = 1076;
 // 选择列的宽度，与 antd 的默认值一致；选择状态下表格的最小宽度相应增加
 const SELECT_WIDTH = 32;
 // 地址栏中的 to 是不包含在范围内的终点（次日 00:00）：恰为 00:00 时，选择器中最后一天按前一天计算
@@ -80,6 +80,9 @@ export default function Alerts() {
   // 选择状态：点击「删除」后显示复选框；selected 为已选记录的 ID
   const [selecting, setSelecting] = useState(false);
   const [selected, setSelected] = useState<Key[]>([]);
+  // 详情抽屉显示的记录；列表自动刷新后同一编号的记录有变化时，抽屉里跟着变
+  const [current, setCurrent] = useState<AlertEvent | null>(null);
+  const shown = current ? (rows.find((e) => e.id === current.id) ?? current) : null;
   // 列表数据变化后去掉已不在当前页中的选中项；自动刷新不影响仍在当前页中的选中项
   useEffect(() => {
     const items = list.data?.items;
@@ -104,6 +107,14 @@ export default function Alerts() {
       render: (k: string) => <Chip tone={TONE[k]}>{KIND_LABEL[k] ?? k}</Chip>,
     },
     {
+      // 普通用户只看得到被授权应用的告警；升级前补不上所属应用的旧记录显示为 —
+      title: "应用",
+      dataIndex: "app",
+      width: 120,
+      ellipsis: true,
+      render: (v: string | undefined) => (v ? <span className="mono ellipsis">{v}</span> : <span className="cell-sub">—</span>),
+    },
+    {
       // 标题一行、正文一行；完整正文在鼠标悬停时显示
       title: "内容",
       key: "title",
@@ -120,13 +131,16 @@ export default function Alerts() {
       title: "状态",
       dataIndex: "status",
       width: 110,
-      // 发送失败的记录：鼠标悬停时显示原因和尝试次数
-      render: (s: string, e) => (
-        <Tooltip title={s === "failed" && e.error ? `${e.error}（尝试 ${e.attempts} 次）` : undefined}>
-          <span>
-            <Chip tone={TONE[s]}>{STATUS_LABEL[s] ?? s}</Chip>
-          </span>
-        </Tooltip>
+      render: (s: string) => <Chip tone={TONE[s]}>{STATUS_LABEL[s] ?? s}</Chip>,
+    },
+    {
+      title: "操作",
+      key: "actions",
+      width: 64,
+      render: (_, e) => (
+        <Button type="link" size="small" onClick={(ev) => { ev.stopPropagation(); setCurrent(e); }}>
+          详情
+        </Button>
       ),
     },
   ];
@@ -182,8 +196,8 @@ export default function Alerts() {
         <>
           <div>
             {conds.length
-              ? "将删除符合以下筛选条件的全部告警记录。删除后无法恢复。"
-              : "当前未设置筛选条件，将删除全部告警记录。删除后无法恢复。"}
+              ? "将删除符合以下筛选条件的全部告警记录，删除后无法恢复。"
+              : "当前未设置筛选条件，将删除全部告警记录，删除后无法恢复。"}
           </div>
           {conds.length > 0 && (
             <div className="tag-row gap-top">
@@ -324,6 +338,8 @@ export default function Alerts() {
           columns={columns}
           dataSource={rows}
           loading={list.loading}
+          // 选择状态下点一行不打开详情：勾选用第一列的复选框
+          onRow={(e) => (selecting ? {} : { onClick: () => setCurrent(e), style: { cursor: "pointer" } })}
           pagination={{
             current: page,
             pageSize,
@@ -335,6 +351,51 @@ export default function Alerts() {
           locale={{ emptyText: <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={filtered ? "暂无符合条件的结果" : "暂无告警记录"} /> }}
         />
       </div>
+
+      <Drawer title="告警详情" width={600} open={!!shown} onClose={() => setCurrent(null)}>
+        {shown && (
+          <>
+            <Descriptions
+              bordered
+              size="small"
+              column={1}
+              labelStyle={{ width: 120 }}
+              items={[
+                { key: "id", label: "编号", children: shown.id },
+                { key: "kind", label: "类型", children: <Chip tone={TONE[shown.kind]}>{KIND_LABEL[shown.kind] ?? shown.kind}</Chip> },
+                {
+                  key: "app",
+                  label: "应用",
+                  children: shown.app ? <span className="mono">{shown.app}</span> : <span className="cell-sub">—</span>,
+                },
+                { key: "created", label: "发生时间", children: fmtTime(shown.created) },
+                {
+                  key: "status",
+                  label: "状态",
+                  children: (
+                    <span className="cell-inline">
+                      <Chip tone={TONE[shown.status]}>{STATUS_LABEL[shown.status] ?? shown.status}</Chip>
+                      {shown.status !== "sent" && shown.attempts > 0 && <span className="cell-sub">已尝试 {shown.attempts} 次</span>}
+                    </span>
+                  ),
+                },
+                // 发送成功后记录发送时刻；发送失败时同一个时刻是最近一次尝试的时刻
+                ...(shown.status !== "pending" && shown.sent
+                  ? [{ key: "sent", label: shown.status === "sent" ? "发送时间" : "最近一次尝试", children: fmtTime(shown.sent) }]
+                  : []),
+              ]}
+            />
+            <div className="detail-title">内容</div>
+            <pre className="detail-pre">{`${shown.title}\n${shown.text}`}</pre>
+            {shown.status === "failed" && shown.error && (
+              <>
+                <div className="detail-title">失败原因</div>
+                <pre className="detail-pre">{shown.error}</pre>
+              </>
+            )}
+          </>
+        )}
+      </Drawer>
     </div>
   );
 }

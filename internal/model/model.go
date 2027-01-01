@@ -10,7 +10,7 @@ type Admin struct {
 	Username     string `gorm:"size:63;uniqueIndex;not null"` // 统一小写存储
 	PasswordHash string `gorm:"size:100;not null"`            // bcrypt
 	Role         string `gorm:"size:16;not null;default:''"`
-	// 以下两列存储 JSON 数组。允许为空、不带默认值：MySQL 不允许 text 列有默认值，否则建表和补列均会失败；读出的空值为空串
+	// 以下两列存储 JSON 数组，允许为空、不带默认值：MySQL 不允许 text 列有默认值，否则建表和补列均会失败；读出的空值为空串
 	Permissions string `gorm:"type:text"`
 	Apps        string `gorm:"type:text"`
 	Enabled     bool   `gorm:"not null;default:true"`
@@ -78,7 +78,7 @@ type Job struct {
 	ID               uint64 `gorm:"primaryKey"`
 	App              string `gorm:"size:63;uniqueIndex:idx_jobs_app_name;not null"`
 	Name             string `gorm:"size:63;uniqueIndex:idx_jobs_app_name;not null"` // 代码中的任务名
-	FromCode         bool   `gorm:"not null"`                                       // 代码中声明的任务（控制台手动注册的为 false）。仅此类任务在代码中删除后标记为 Missing
+	FromCode         bool   `gorm:"not null"`                                       // 代码中声明的任务（控制台手动注册的为 false）；仅此类任务在代码中删除后标记为 Missing
 	Title            string `gorm:"size:127;not null"`
 	Description      string `gorm:"type:text"`
 	Param            string `gorm:"type:text"`                   // 执行时传给任务的参数
@@ -102,17 +102,6 @@ type Job struct {
 // TableName 是存储任务的表。
 func (Job) TableName() string { return "jobs" }
 
-// 上游依赖的触发方式（Job.DepMode）。
-const (
-	DepAll = "all" // 全部上游各有一次成功执行后才触发
-	DepAny = "any" // 任一上游有一次成功执行就触发
-)
-
-// ValidDepMode 判断取值是否为合法的依赖触发方式。
-func ValidDepMode(mode string) bool {
-	return mode == DepAll || mode == DepAny
-}
-
 // ParseSettings 解析任务的代码声明和控制台修改的项。
 func (j *Job) ParseSettings() (JobDecl, JobOverrides, error) {
 	decl, err := ParseDecl(j.Decl)
@@ -132,7 +121,7 @@ func (j *Job) Effective() (JobDecl, error) {
 	return Effective(decl, overrides), nil
 }
 
-// 触发一次执行的原因。
+// 触发一次执行的原因
 const (
 	TriggerCron   = "cron"   // 到达定时时间
 	TriggerManual = "manual" // 在控制台手动执行
@@ -140,7 +129,7 @@ const (
 	TriggerDep    = "dep"    // 上游任务的一次执行满足依赖条件
 )
 
-// 一次执行的状态。
+// 一次执行的状态
 const (
 	RunQueued  = "queued"  // 已创建执行记录，尚未下发
 	RunRunning = "running" // 已下发给执行器，正在执行
@@ -189,8 +178,9 @@ type JobRun struct {
 	Error      string `gorm:"type:text"`                                                                                                     // 失败原因
 	ShardIndex int    `gorm:"not null;default:0"`                                                                                            // 分片广播时的分片序号，从 0 开始；非分片执行为 0
 	ShardTotal int    `gorm:"not null;default:0"`                                                                                            // 分片广播时的总分片数；非分片执行为 0
+	ShardGroup string `gorm:"size:32;index"`                                                                                                 // 分片广播这一次执行的编号：同一次执行展开出的各片及其重试相同；非分片执行为空
 
-	// 依赖关系的三个列。DepRunID 是依赖触发时满足依赖条件的那一次上游执行，其余情况为空。
+	// 依赖关系的三个列：DepRunID 是依赖触发时满足依赖条件的那一次上游执行，其余情况为空。
 	// Propagate 表示本次执行结束后是否处理它的下游依赖：定时触发、失败重试、依赖触发的执行为 true；
 	// 手动执行默认为 false，调用方可以选择为 true。
 	// DepDone 表示本次执行的下游依赖已处理完毕：仅 Propagate 为 true 且已结束的执行会被处理，每条执行只处理一次。

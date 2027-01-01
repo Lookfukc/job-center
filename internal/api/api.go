@@ -96,7 +96,7 @@ func (a *API) Router() *gin.Engine {
 	}
 	r.GET("/healthz", a.healthz)
 
-	// operationLog 记录操作日志：调用过 a.operate 的请求在结束时补全字段并写入数据库
+	// operationLog 记录操作日志：调用过 a.operate 的请求在结束时补全字段并写入数据库。
 	v1 := r.Group("/api/v1", a.limitBody(), a.operationLog())
 	v1.POST("/auth/login", a.login)
 	v1.POST("/auth/refresh", a.refresh)
@@ -146,7 +146,7 @@ func (a *API) Router() *gin.Engine {
 
 	authed.GET("/operation-logs", a.listOperationLogs) // 操作日志
 
-	// 用户管理接口仅管理员可访问
+	// 用户管理接口仅管理员可访问。
 	admin := authed.Group("/users", requireAdmin())
 	admin.GET("", a.listUsers)
 	admin.GET("/options", a.userOptions) // 全部用户的用户名和启用状态
@@ -169,7 +169,7 @@ func (a *API) Router() *gin.Engine {
 			return
 		}
 		if pages == nil {
-			c.String(http.StatusNotFound, "控制台未构建。接口位于 /api/v1 下，文档见 https://github.com/Lookfukc/job-center")
+			c.String(http.StatusNotFound, "控制台未构建，接口位于 /api/v1 下，文档见 https://github.com/Lookfukc/job-center")
 			return
 		}
 		// 执行到这里时 gin 已将状态码记为 404，控制台静态文件处理不会修改它，需要先改回 200。
@@ -188,7 +188,9 @@ func (a *API) healthz(c *gin.Context) {
 		err = pool.PingContext(ctx)
 	}
 	if err != nil {
-		c.JSON(http.StatusServiceUnavailable, gin.H{"status": "down", "db": err.Error()})
+		// 原因只写进日志：健康检查谁都能访问，不回显数据库的连接信息。
+		a.log.Warn("健康检查：数据库连不上", "err", err)
+		c.JSON(http.StatusServiceUnavailable, gin.H{"status": "down"})
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"status": "ok"})

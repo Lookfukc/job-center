@@ -1,4 +1,4 @@
-// 任务中代码和控制台均可设置的项。空串和 0 表示「未指定」，按默认值处理。
+// 任务中代码和控制台均可设置的项：空串和 0 表示「未指定」，按默认值处理。
 export interface JobDecl {
   title?: string;
   description?: string;
@@ -9,10 +9,19 @@ export interface JobDecl {
   routeStrategy?: string;
   retryCount?: number;
   retryIntervalSec?: number;
+  // 在代码中声明的任务依赖（在线执行器上报的任务清单里带回来）：上游任务名、触发条件
+  upstream?: string[];
+  depMode?: DepMode;
 }
 
-// 在控制台修改过的设置项：提交时只包含修改的项，null 表示清空该项。depMode、upstream 为任务依赖设置，不属于代码中的声明。
-export type JobOverrides = { [K in keyof JobDecl]?: JobDecl[K] | null } & { depMode?: DepMode | null; upstream?: string[] | null };
+// 在控制台修改过的设置项：提交时只包含修改的项，null 表示清空该项。
+// depMode、upstream 为任务依赖设置：来自代码的任务也可以在代码中声明上游，没在控制台改过时跟代码走，改过后以控制台为准；
+// revertUpstream 为 true 时恢复为代码中声明的值，此时不提交 depMode、upstream。
+export type JobOverrides = { [K in keyof JobDecl]?: JobDecl[K] | null } & {
+  depMode?: DepMode | null;
+  upstream?: string[] | null;
+  revertUpstream?: boolean;
+};
 
 export type BlockStrategy = "serial" | "discard" | "cover" | "merge";
 export type RouteStrategy = "first" | "round" | "failover" | "shard";
@@ -52,7 +61,15 @@ export interface JobDownstream {
   name: string;
 }
 
-// 任务列表中的一行：任务信息及最近一次执行的结果。
+/** 代码中声明、尚未生效的上游任务 */
+export interface UnresolvedUpstream {
+  /** 声明的上游任务名 */
+  name: string;
+  /** missing：上游任务尚未注册，注册后自动生效；cycle：会形成循环依赖，不生效 */
+  reason: "missing" | "cycle";
+}
+
+// 任务列表中的一行：任务信息及最近一次执行的结果
 export interface JobView {
   id: string;
   app: string;
@@ -70,14 +87,18 @@ export interface JobView {
   /** 代码中已删除该任务（在线的执行器均不再上报） */
   missing: boolean;
   fromCode: boolean;
-  /** 在控制台修改过的项 */
-  changed: string[];
+  /** 在控制台修改过的项：设置项的名称，以及 upstream、depMode；没有修改过的不带该字段 */
+  changed?: string[];
   /** 触发条件：全部上游成功或任一上游成功 */
   depMode: DepMode;
   /** 上游任务 */
   upstream: JobDependency[];
   /** 下游任务 */
   downstream: JobDownstream[];
+  /** 代码中声明的上游任务名；非空时才有 */
+  declaredUpstream?: string[];
+  /** 代码中声明、尚未生效的上游：只有来自代码、且没在控制台修改过依赖的任务才有；没有时不带该字段 */
+  unresolved?: UnresolvedUpstream[];
   nextTrigger: string | null;
   lastTrigger: string | null;
   /** 最近一次执行的状态；无执行记录时为空串 */
@@ -110,13 +131,18 @@ export interface DependencyNode {
   cron: string;
   /** 最近一次执行的状态；无执行记录时为空串 */
   lastStatus: string;
-  lastRunId: string;
+  /** 最近一次执行的编号；没有执行记录时不带该字段 */
+  lastRunId?: string;
+  /** 未注册的上游是占位节点：jobId 为合成编号，name 为声明的任务名，其余字段为空；不可跳转 */
+  unregistered?: true;
 }
 
 export interface DependencyEdge {
   from: string;
   to: string;
   mode: DepMode;
+  /** 代码中声明、尚未生效的依赖；missing：上游未注册，自占位节点指出；cycle：会形成循环依赖，不生效，两端都是真实任务 */
+  pending?: "missing" | "cycle";
 }
 
 export interface DependencyGraph {
@@ -234,7 +260,7 @@ export interface LogsPage {
   next: number;
 }
 
-// 应用列表中的一行。后四项为执行器配置中随心跳上报的应用设置，记录在应用名下
+// 应用列表中的一行：后四项为执行器配置中随心跳上报的应用设置，记录在应用名下
 export interface AppView {
   app: string;
   instances: number;
@@ -282,7 +308,7 @@ export interface SystemInfo {
 export interface AlertBot {
   enabled: boolean;
   webhook: string;
-  /** 签名密钥。不返回实际值：secret 为空，secretSet 表示是否已保存 */
+  /** 签名密钥；不返回实际值：secret 为空，secretSet 表示是否已保存 */
   secret: string;
   secretSet: boolean;
 }
@@ -294,7 +320,7 @@ export interface AlertEmail {
   /** ssl：连接即使用 TLS（通常为 465）；starttls：连接后再升级（通常为 587）；none：不加密 */
   encryption: string;
   user: string;
-  /** 密码或授权码。不返回实际值：password 为空，passwordSet 表示是否已保存 */
+  /** 密码或授权码；不返回实际值：password 为空，passwordSet 表示是否已保存 */
   password: string;
   passwordSet: boolean;
   /** 发件人地址，未指定时为登录账号 */
@@ -323,6 +349,8 @@ export interface AlertEvent {
   id: number;
   /** fail：任务失败；recover：任务恢复；offline：执行器全部离线；online：执行器恢复在线 */
   kind: string;
+  /** 告警对象所属的应用；升级前留下、又补不上所属应用的旧记录为空 */
+  app?: string;
   title: string;
   /** 正文，多行文本 */
   text: string;

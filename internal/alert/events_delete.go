@@ -53,12 +53,16 @@ func (p EventFilterParams) Filter() (EventFilter, error) {
 }
 
 // DeleteEvents 删除编号为 ids 的告警记录，返回删除的条数；不存在的编号忽略。
+// apps 为 nil 时不限应用（管理员）；为空时不删除任何记录（普通用户没有分配应用）；不为空时只删这些应用的记录。
 // 待发送的记录删除后不再发送：发送协程更新已删除的记录时不产生任何影响。
-func (s *Service) DeleteEvents(ctx context.Context, ids []int64) (int64, error) {
+func (s *Service) DeleteEvents(ctx context.Context, ids []int64, apps []string) (int64, error) {
 	var deleted int64
 	for start := 0; start < len(ids); start += deleteBatch {
-		res := s.db.WithContext(ctx).Where("id IN ?", ids[start:min(start+deleteBatch, len(ids))]).
-			Delete(&model.AlertEvent{})
+		q := s.db.WithContext(ctx).Where("id IN ?", ids[start:min(start+deleteBatch, len(ids))])
+		if apps != nil {
+			q = q.Where("app IN ?", apps) // 空列表不匹配任何记录（IN (NULL)）
+		}
+		res := q.Delete(&model.AlertEvent{})
 		if res.Error != nil {
 			return deleted, res.Error
 		}
@@ -80,7 +84,7 @@ func (s *Service) ClearEvents(ctx context.Context, f EventFilter) (int64, error)
 		if len(ids) == 0 {
 			return deleted, nil
 		}
-		n, err := s.DeleteEvents(ctx, ids)
+		n, err := s.DeleteEvents(ctx, ids, f.Apps)
 		if err != nil {
 			return deleted, err
 		}
@@ -101,6 +105,9 @@ func eventFiltered(q *gorm.DB, f EventFilter) *gorm.DB {
 	}
 	if !f.To.IsZero() {
 		q = q.Where("created < ?", f.To)
+	}
+	if f.Apps != nil {
+		q = q.Where("app IN ?", f.Apps) // 空列表不匹配任何记录（IN (NULL)）
 	}
 	return q
 }

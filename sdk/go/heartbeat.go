@@ -10,12 +10,15 @@ import (
 	"io"
 	"math/rand"
 	"net/http"
+	"strconv"
+	"strings"
+	"sync"
 	"time"
 )
 
 const maxResponseBytes = 1 << 20 // 读取中心应答的最大字节数
 
-// 传输中的心跳格式。
+// 传输中的心跳格式
 type heartbeatRequest struct {
 	App      string      `json:"app"`
 	Address  string      `json:"address"`
@@ -26,17 +29,108 @@ type heartbeatRequest struct {
 }
 
 // appSettings 是应用在中心侧的设置，随心跳上报：中心以最后收到的一次为准，
-// 因此同一应用的各实例必须配置为相同的值。
+// 因此同一应用的各实例必须配置为相同的值。日志级别（Config.LogLevel）只在本程序内过滤日志，中心不读取，不在此列。
 type appSettings struct {
 	AutoCreate    bool   `json:"autoCreate"`         // 上报的任务自动注册
 	Timezone      string `json:"timezone,omitempty"` // 定时表达式所用的时区；为空时为 UTC
 	RetentionDays int    `json:"retentionDays"`      // 执行记录和日志的保留天数；-1 表示永久保留
-	LogLevel      string `json:"logLevel,omitempty"` // 日志上报到中心的最低级别
 }
 
 type heartbeatResponse struct {
 	HeartbeatSec int    `json:"heartbeatSec"`
 	ServerTime   string `json:"serverTime"`
+	Version      string `json:"version"` // 中心的版本号；0.7.1 之前的中心不返回
+}
+
+// minDepVersion 是支持在代码中声明任务依赖（Job.Upstream）的最低中心版本，更早的中心忽略声明的依赖。
+var minDepVersion = version{minor: 7, patch: 1}
+
+// depMu 保护 depWarned：判断是否已警告与打日志、置位在同一临界区内，多个执行器的多次心跳之间只打一次。
+var (
+	depMu     sync.Mutex
+	depWarned bool // 「中心版本过低」的警告是否已打过：整个进程只打一次
+)
+
+// warnDepUnsupported 在有任务声明了上游、而中心的版本不支持任务依赖时打一条警告，整个进程只打一次。
+// 应答中没有版本号（0.7.1 之前的中心）或版本低于 minDepVersion 时视为不支持；
+// 解析不出来的版本号（如 dev）视为未知，不警告。
+func (e *Executor) warnDepUnsupported(ver string) {
+	if !e.hasUpstream() {
+		return
+	}
+	depMu.Lock()
+	defer depMu.Unlock()
+	if depWarned {
+		return
+	}
+	if ver != "" {
+		v, ok := parseVersion(ver)
+		if !ok || !v.less(minDepVersion) {
+			return
+		}
+	}
+	e.log.Warn("调度中心版本过低，不支持在代码里声明任务依赖，声明的上游暂不生效，请升级调度中心到 "+minDepVersion.String()+" 及以上",
+		"center", e.cfg.Center, "version", ver)
+	depWarned = true
+}
+
+// hasUpstream 判断是否有已注册的任务声明了上游。
+func (e *Executor) hasUpstream() bool {
+	e.jobsMu.RLock()
+	defer e.jobsMu.RUnlock()
+	for _, j := range e.jobs {
+		if len(j.Upstream) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// version 是解析后的版本号。
+type version struct{ major, minor, patch int }
+
+// parseVersion 解析版本号：取 major.minor.patch，可带前导 v，忽略 - 之后的内容（如 v0.7.1-rc1 为 0.7.1），
+// 缺少的部分按 0 计。解析不出来返回 false。
+func parseVersion(s string) (version, bool) {
+	s = strings.TrimPrefix(s, "v")
+	if i := strings.IndexAny(s, "-+"); i >= 0 {
+		s = s[:i]
+	}
+	parts := strings.Split(s, ".")
+	if len(parts) > 3 {
+		return version{}, false
+	}
+	var v version
+	for i, p := range parts {
+		n, err := strconv.Atoi(p)
+		if err != nil || n < 0 {
+			return version{}, false
+		}
+		switch i {
+		case 0:
+			v.major = n
+		case 1:
+			v.minor = n
+		case 2:
+			v.patch = n
+		}
+	}
+	return v, true
+}
+
+func (v version) String() string {
+	return fmt.Sprintf("%d.%d.%d", v.major, v.minor, v.patch)
+}
+
+// less 判断 v 是否低于 w。
+func (v version) less(w version) bool {
+	switch {
+	case v.major != w.major:
+		return v.major < w.major
+	case v.minor != w.minor:
+		return v.minor < w.minor
+	}
+	return v.patch < w.patch
 }
 
 // apiError 表示中心返回了明确答复的错误：status 为 HTTP 状态码（与应答中的 code 相同），msg 为中心返回的说明。
@@ -92,13 +186,13 @@ func (e *Executor) heartbeat(ctx context.Context) (time.Duration, error) {
 			AutoCreate:    e.cfg.AutoCreate,
 			Timezone:      e.cfg.Timezone,
 			RetentionDays: e.cfg.RetentionDays,
-			LogLevel:      e.cfg.LogLevel,
 		},
 	}
 	var out heartbeatResponse
 	if err := e.call(ctx, http.MethodPost, "/api/v1/executor/heartbeat", req, &out); err != nil {
 		return 0, err
 	}
+	e.warnDepUnsupported(out.Version)
 	if out.HeartbeatSec <= 0 {
 		return defaultHeartbeat, nil
 	}

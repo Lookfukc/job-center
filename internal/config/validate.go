@@ -14,7 +14,7 @@ import (
 // 以避免使用可被猜测的令牌运行。
 func (c *Config) Validate() error {
 	if strings.TrimSpace(c.ExecutorToken) == "" {
-		return errors.New("必须设置 executor_token：执行器令牌，执行器和中心须设置为同一个值。写入配置文件，或通过环境变量 " + EnvPrefix + "EXECUTOR_TOKEN 提供")
+		return errors.New("必须设置 executor_token：执行器令牌，执行器和中心须设置为同一个值，写入配置文件，或通过环境变量 " + EnvPrefix + "EXECUTOR_TOKEN 提供")
 	}
 	if len(c.ExecutorToken) < minExecutorTokenBytes {
 		return fmt.Errorf("executor_token 至少 %d 位：它是执行器接入的唯一凭据", minExecutorTokenBytes)

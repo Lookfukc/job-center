@@ -22,7 +22,7 @@ const HOUR_LABELS = Array.from({ length: 24 }, (_, h) => String(h).padStart(2, "
 const MAX_ROWS = 8;
 const DAY = 24 * 60 * 60 * 1000;
 
-// 各状态的当前数量。pageSize 设为 1 以减少数据量，只使用 total。
+// 各状态的当前数量：pageSize 设为 1 以减少数据量，只使用 total。
 const countRuns = (status?: string) => runsApi.list({ pageSize: 1, status });
 
 // 当日 00:00 至次日 00:00：概览的数字和柱状图只统计当天
@@ -264,7 +264,7 @@ function Overview() {
         </div>
         <div className="panel-body">
           {frame(
-            <Suspense fallback={<Spin />}>
+            <Suspense fallback={<div className="chart-pending" style={{ height: 240 }}><Spin /></div>}>
               <Chart build={hours} height={240} />
             </Suspense>,
             total > 0,
@@ -290,7 +290,7 @@ function Overview() {
         </div>
         <div className="panel-body">
           {frame(
-            <Suspense fallback={<Spin />}>
+            <Suspense fallback={<div className="chart-pending" style={{ height: Math.max(150, 44 + runsChart.rows * 36) }}><Spin /></div>}>
               <Chart build={runsChart.build} height={Math.max(150, 44 + runsChart.rows * 36)} onClick={openRun} />
             </Suspense>,
             runs.length > 0,

@@ -220,7 +220,7 @@ func (a *API) exportLogs(c *gin.Context) {
 		return
 	}
 	if n > maxExportRuns || lines > maxExportLines {
-		respond.Fail(c, nil, apperr.BadRequest("导出范围过大：%d 次执行、%d 行日志，单次最多导出 %d 次执行、%d 行。请缩小时间范围或增加筛选条件",
+		respond.Fail(c, nil, apperr.BadRequest("导出范围过大：%d 次执行、%d 行日志，单次最多导出 %d 次执行、%d 行，请缩小时间范围或增加筛选条件",
 			n, lines, maxExportRuns, maxExportLines))
 		return
 	}

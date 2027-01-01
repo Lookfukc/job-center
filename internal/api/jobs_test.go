@@ -93,8 +93,8 @@ func TestExecutorHeartbeat(t *testing.T) {
 	if status != http.StatusOK {
 		t.Fatalf("心跳: %d %v", status, body)
 	}
-	if d := data(t, body); d["heartbeatSec"] != float64(30) || d["serverTime"] == nil {
-		t.Fatalf("心跳应返回建议的心跳间隔和服务器时间: %v", body)
+	if d := data(t, body); d["heartbeatSec"] != float64(30) || d["serverTime"] == nil || d["version"] != "test" {
+		t.Fatalf("心跳应返回建议的心跳间隔、服务器时间和中心版本: %v", body)
 	}
 
 	if status, _ = asExecutor(t, r, http.MethodPost, path, heartbeat("bad app!", "10.0.0.5:8081")); status != http.StatusBadRequest {

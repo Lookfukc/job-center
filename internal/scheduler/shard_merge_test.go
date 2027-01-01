@@ -230,7 +230,7 @@ func TestMergeStrategy(t *testing.T) {
 		t.Fatalf("应合并到已在等待的那一次，并按本次触发计算: %+v %v", third, err)
 	}
 	e.clock.Advance(time.Second)
-	fourth, err := e.jobs.TriggerCron(e.ctx, id, e.clock.Now())
+	fourth, err := e.jobs.TriggerCron(e.ctx, id, e.nextTrigger("merge"))
 	if err != nil || fourth == nil || !fourth.Merged || fourth.ID != second.ID {
 		t.Fatalf("定时触发也应合并进去: %+v %v", fourth, err)
 	}

@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
+	"strings"
 	"time"
 
 	"gorm.io/gorm"
@@ -32,7 +34,7 @@ func TryLock(ctx context.Context, db *gorm.DB, name, holder string, ttl time.Dur
 		return true, nil
 	}
 	// 该行不存在时插入新行。主键冲突表示其它实例已插入并持有该锁。
-	// 三个以上中心实例同时竞争时，MySQL 可能判定其中一个死锁并要求重试：重试时遇主键冲突，同样按获取失败处理
+	// 三个以上中心实例同时竞争时，MySQL 可能判定其中一个死锁并要求重试：重试时遇主键冲突，同样按获取失败处理。
 	err := RetryContention(ctx, func() error {
 		return db.WithContext(ctx).Create(&model.Lock{Name: name, Holder: holder, Expires: expires}).Error
 	})
@@ -82,7 +84,8 @@ func Migrate(ctx context.Context, db *gorm.DB, holder string) error {
 	if err := db.WithContext(ctx).AutoMigrate(&model.Lock{}); err != nil && !db.WithContext(ctx).Migrator().HasTable(&model.Lock{}) {
 		return fmt.Errorf("建表失败: %w", err)
 	}
-	release, err := AcquireLock(ctx, db, LockMigrate, holder, time.Minute, 500*time.Millisecond)
+	// 锁的有效期不短于本次表结构变更的时间上限（上面的 2 分钟）：变更没做完锁先过期，别的实例就会同时改表
+	release, err := AcquireLock(ctx, db, LockMigrate, holder, 2*time.Minute, 500*time.Millisecond)
 	if err != nil {
 		return fmt.Errorf("等待其它中心实例完成表结构变更超时: %w", err)
 	}
@@ -92,9 +95,66 @@ func Migrate(ctx context.Context, db *gorm.DB, holder string) error {
 			return fmt.Errorf("建表失败: %w", err)
 		}
 	}
-	// 0.6.x 的操作日志表。0.7.0 起改为 operation_logs，旧表直接删除，其中的记录不迁移
+	// 0.6.x 的操作日志表：0.7.0 起改为 operation_logs，旧表直接删除，其中的记录不迁移。
 	if err := db.WithContext(ctx).Migrator().DropTable(model.LegacyAuditLog{}); err != nil {
 		return fmt.Errorf("删除旧表失败: %w", err)
 	}
+	// 0.7.0 及以前的告警记录没有记所属的应用：按告警对象补上，升级后普通用户才能按应用权限看到它们
+	if err := backfillEventApps(ctx, db); err != nil {
+		return fmt.Errorf("补全告警记录所属的应用失败: %w", err)
+	}
 	return nil
+}
+
+// backfillEventApps 给还没有所属应用的告警记录补上应用：对象是 app:<应用名> 的直接取应用名，
+// 是 job:<编号> 的查任务所属的应用（任务已删除的补不上，保持为空）。
+func backfillEventApps(ctx context.Context, db *gorm.DB) error {
+	var rows []model.AlertEvent
+	if err := db.WithContext(ctx).Select("id", "subject").Where("app = ''").Find(&rows).Error; err != nil || len(rows) == 0 {
+		return err
+	}
+	apps := map[uint64]string{} // 任务编号 → 所属的应用
+	var want []uint64
+	for _, r := range rows {
+		if id, ok := subjectID(r.Subject); ok {
+			want = append(want, id)
+		}
+	}
+	if len(want) > 0 {
+		var jobs []model.Job
+		if err := db.WithContext(ctx).Select("id", "app").Where("id IN ?", want).Find(&jobs).Error; err != nil {
+			return err
+		}
+		for _, j := range jobs {
+			apps[j.ID] = j.App
+		}
+	}
+	for _, r := range rows {
+		var app string
+		switch {
+		case strings.HasPrefix(r.Subject, "app:"):
+			app = strings.TrimPrefix(r.Subject, "app:")
+		default:
+			if id, ok := subjectID(r.Subject); ok {
+				app = apps[id]
+			}
+		}
+		if app == "" {
+			continue
+		}
+		if err := db.WithContext(ctx).Model(&model.AlertEvent{}).Where("id = ?", r.ID).Update("app", app).Error; err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// subjectID 取 job:<编号> 形式的告警对象里的任务编号。
+func subjectID(subject string) (uint64, bool) {
+	id, ok := strings.CutPrefix(subject, "job:")
+	if !ok {
+		return 0, false
+	}
+	n, err := strconv.ParseUint(id, 10, 64)
+	return n, err == nil
 }

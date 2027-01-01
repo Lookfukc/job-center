@@ -13,6 +13,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/Lookfukc/job-center/internal/model"
 )
 
 const (
@@ -185,7 +187,7 @@ func TestAlertAPI(t *testing.T) {
 		t.Fatalf("留空保存应沿用原有密钥: %d %v", code, body)
 	}
 
-	// 测试消息：按控制台提交的设置发送，无需先保存。邮件发送到模拟服务器
+	// 测试消息：按控制台提交的设置发送，无需先保存；邮件发送到模拟服务器
 	code, body = call(t, r, http.MethodPost, "/api/v1/alerts/test", token, map[string]any{"settings": in, "channel": "email"})
 	if code != http.StatusOK || !strings.Contains(box.text(), "To: a@example.com") || !strings.Contains(mailText(t, box.text()), "job-center") {
 		t.Fatalf("发送测试消息: %d %v\n收到的邮件:\n%s", code, body, box.text())
@@ -243,5 +245,93 @@ func TestAlertAPI(t *testing.T) {
 	}
 	if code, _ := call(t, r, http.MethodGet, "/api/v1/alerts/events", "", nil); code != http.StatusUnauthorized {
 		t.Fatalf("未登录不应能查看告警记录: %d", code)
+	}
+}
+
+// Webhook 地址即凭据：管理员看到整串，普通用户只看到打码后的地址；操作日志的请求参数一律打码；
+// 普通用户原样提交打码的地址时，库中的地址和密钥不变
+func TestAlertSettingsWebhookMasked(t *testing.T) {
+	_, r := newTestAPI(t)
+	admin := loginAs(t, r, testUser, testPass)
+
+	put := func(token string, in map[string]any) map[string]any {
+		t.Helper()
+		status, body := call(t, r, http.MethodPut, "/api/v1/alerts/settings", token, in)
+		if status != http.StatusOK {
+			t.Fatalf("保存告警设置: %d %v", status, body)
+		}
+		return data(t, body)
+	}
+	get := func(token string) map[string]any {
+		t.Helper()
+		status, body := call(t, r, http.MethodGet, "/api/v1/alerts/settings", token, nil)
+		if status != http.StatusOK {
+			t.Fatalf("读取告警设置: %d %v", status, body)
+		}
+		return data(t, body)
+	}
+	botOf := func(st map[string]any, name string) map[string]any {
+		m, _ := st[name].(map[string]any)
+		return m
+	}
+	const maskedWeCom = "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=****"
+
+	saved := put(admin, map[string]any{
+		"wecom":    map[string]any{"enabled": true, "webhook": apiWeComHook, "secret": "w-key"},
+		"feishu":   map[string]any{"enabled": true, "webhook": apiFeishuHook, "secret": "f-key"},
+		"dingtalk": map[string]any{"enabled": false},
+		"email":    map[string]any{"enabled": false},
+	})
+	if str(botOf(saved, "wecom"), "webhook") != apiWeComHook || str(botOf(get(admin), "wecom"), "webhook") != apiWeComHook {
+		t.Fatalf("管理员应看到 Webhook 整串: %v", saved["wecom"])
+	}
+
+	createUser(t, r, admin, map[string]any{
+		"userName": "viewer", "password": "viewer-password-1",
+		"permissions": []string{model.PermAlertSettingsView, model.PermAlertSettingsUpdate, model.PermAuditView},
+	})
+	viewer := loginAs(t, r, "viewer", "viewer-password-1")
+	seen := get(viewer)
+	wecom, feishu := botOf(seen, "wecom"), botOf(seen, "feishu")
+	if str(wecom, "webhook") != maskedWeCom || str(feishu, "webhook") != "https://open.feishu.cn/open-apis/bot/v2/hook/****" {
+		t.Fatalf("普通用户应只看到打码后的地址: %v %v", wecom, feishu)
+	}
+	if wecom["secretSet"] != true || str(wecom, "secret") != "" {
+		t.Fatalf("密钥仍不返回: %v", wecom)
+	}
+
+	// 普通用户原样提交打码后的地址，只改静默时长：返回的仍是打码的地址，库中的地址、密钥不变
+	seen["silenceMinutes"] = 45
+	after := put(viewer, seen)
+	if str(botOf(after, "wecom"), "webhook") != maskedWeCom {
+		t.Fatalf("普通用户保存后仍应只看到打码的地址: %v", after["wecom"])
+	}
+	full := get(admin)
+	if str(botOf(full, "wecom"), "webhook") != apiWeComHook || str(botOf(full, "feishu"), "webhook") != apiFeishuHook {
+		t.Fatalf("提交打码的地址不应改动库中的地址: %v %v", full["wecom"], full["feishu"])
+	}
+	if botOf(full, "wecom")["secretSet"] != true || botOf(full, "feishu")["secretSet"] != true || full["silenceMinutes"] != float64(45) {
+		t.Fatalf("地址未变时密钥应保留，静默时长应已修改: %v", full)
+	}
+
+	// 操作日志所有管理员都能看：其中的 Webhook 地址一律打码
+	status, body := call(t, r, http.MethodGet, "/api/v1/operation-logs?module=alert&pageSize=50", admin, nil)
+	if status != http.StatusOK {
+		t.Fatalf("读取操作日志: %d %v", status, body)
+	}
+	items := pageItems(t, body)
+	if len(items) != 2 {
+		t.Fatalf("应有两条保存告警设置的操作日志，实际 %d", len(items))
+	}
+	for _, item := range items {
+		raw, _ := json.Marshal(item["params"])
+		for _, leak := range []string{"key=abc", "hook/abc", "w-key", "f-key"} {
+			if strings.Contains(string(raw), leak) {
+				t.Errorf("操作日志的请求参数不应含 Webhook 地址或密钥: %s", raw)
+			}
+		}
+		if !strings.Contains(string(raw), "key=****") || !strings.Contains(string(raw), "hook/****") {
+			t.Errorf("操作日志应记录打码后的地址: %s", raw)
+		}
 	}
 }

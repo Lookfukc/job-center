@@ -4,6 +4,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -52,9 +53,14 @@ class ExecutorTest {
 
     /** 在已有的模拟中心上创建执行器：随机端口、日志每 300ms 推送、心跳失败后 200ms 重试、关闭最多等待 1 秒。 */
     private JobCenterExecutor use(FakeCenter c) {
-        exe = new JobCenterExecutor(JobCenterSettings.builder().server(c.baseUrl()).app("demo").token(TOKEN)
+        return use(c, JobCenterSettings.builder().server(c.baseUrl()).app("demo").token(TOKEN)
                 .bind("127.0.0.1").port(0).instanceName("inst-1").version("v1")
                 .shutdownTimeout(Duration.ofSeconds(1)).build());
+    }
+
+    /** 同 {@link #use(FakeCenter)}，配置由调用方给出（用于 max-report-bytes 这类只能通过配置设置的项）。 */
+    private JobCenterExecutor use(FakeCenter c, JobCenterSettings settings) {
+        exe = new JobCenterExecutor(settings);
         exe.setFlushInterval(Duration.ofMillis(300));
         exe.setFlushLines(32);
         exe.setRetryHeartbeat(Duration.ofMillis(200));
@@ -218,7 +224,7 @@ class ExecutorTest {
     }
 
     @Test
-    void appSettingsRideOnTheHeartbeatAndTheLogLevelFiltersRunLogs() throws Exception {
+    void appSettingsRideOnTheHeartbeatButTheLogLevelStaysLocalAndFiltersRunLogs() throws Exception {
         center = new FakeCenter();
         exe = new JobCenterExecutor(JobCenterSettings.builder().server(center.baseUrl()).app("demo").token(TOKEN)
                 .bind("127.0.0.1").port(0).instanceName("inst-1")
@@ -238,8 +244,9 @@ class ExecutorTest {
         assertEquals(Boolean.TRUE, settings.get("autoCreate"));
         assertEquals("Asia/Shanghai", settings.get("timezone"));
         assertEquals(-1, ((Number) settings.get("retentionDays")).intValue());
-        assertEquals("warn", settings.get("logLevel"));
-        assertEquals(4, settings.size(), settings.toString());
+        // 日志级别只在本程序内过滤，不随心跳上报
+        assertFalse(settings.containsKey("logLevel"), settings.toString());
+        assertEquals(3, settings.size(), settings.toString());
 
         String[] r = call("POST", "/run", Json.write(runRequest("r-lv", "demo", "a-first", "", 0, 0)));
         assertEquals("200", r[0]);
@@ -479,7 +486,248 @@ class ExecutorTest {
         assertTrue(center.successfulReports("r-reject").isEmpty());
     }
 
+    @Test
+    void aReportWithTooManyLogsIsChunkedUnderTheLimitAndNothingIsLost() throws Exception {
+        JobCenterExecutor e = newExecutor();
+        int max = 16 << 10; // 单次请求上限压到 16 KB，2000 行约 150 KB，必须分批
+        exe.setMaxReportBytes(max);
+        int count = 2000;
+        String pad = " 0123456789012345678901234567890123456789";
+        e.register(job("verbose", ctx -> {
+            for (int i = 0; i < count; i++) {
+                ctx.logger().info("line-" + i + pad);
+            }
+            return "ok";
+        }));
+        e.start();
+        dispatch("r-big", "verbose");
+        Map<String, Object> report = awaitReport("r-big");
+        assertEquals("success", report.get("status"));
+
+        // 单独推送的日志（含终报前的分批推送）：每次请求不超过上限
+        List<String> pushed = new ArrayList<>();
+        for (FakeCenter.Request p : center.requestsTo("/executor/runs/r-big/logs")) {
+            assertTrue(p.raw.getBytes(StandardCharsets.UTF_8).length <= max, "一次推送超过上限: " + p.raw.length());
+            pushed.addAll(FakeCenter.messages(FakeCenter.linesOf(p.body, "lines")));
+        }
+        assertTrue(center.requestsTo("/executor/runs/r-big/logs").size() > 1, "应分多批推送");
+        // 终报：请求不超过上限，携带剩下的日志
+        FakeCenter.Request req = center.requestsTo("/executor/runs/r-big/report").get(0);
+        assertTrue(req.raw.getBytes(StandardCharsets.UTF_8).length <= max, "终报超过上限: " + req.raw.length());
+        List<String> all = new ArrayList<>(pushed);
+        all.addAll(FakeCenter.messages(FakeCenter.linesOf(report)));
+        List<String> expect = new ArrayList<>();
+        for (int i = 0; i < count; i++) {
+            expect.add("line-" + i + pad);
+        }
+        assertEquals(expect, all, "分批推送的和随终报携带的按原来的顺序衔接，不丢行也不重复");
+    }
+
+    @Test
+    void theConfiguredMaxReportBytesLimitsEachPushAndNoLogLineIsLost() throws Exception {
+        center = new FakeCenter();
+        int max = 64 << 10; // 通过配置把单次请求的上限压到 64 KB
+        JobCenterExecutor e = use(center, JobCenterSettings.builder().server(center.baseUrl()).app("demo").token(TOKEN)
+                .bind("127.0.0.1").port(0).instanceName("inst-1").version("v1")
+                .shutdownTimeout(Duration.ofSeconds(1)).maxReportBytes("64KB").build());
+        exe.setFlushLines(1 << 20); // 运行期间不推送，全部日志留到终报，由终报前的分批推送按配置的上限切分
+        int count = 2000;
+        String pad = " 0123456789012345678901234567890123456789";
+        e.register(job("verbose", ctx -> {
+            for (int i = 0; i < count; i++) {
+                ctx.logger().info("line-" + i + pad);
+            }
+            return "ok";
+        }));
+        e.start();
+        dispatch("r-cfg", "verbose");
+        Map<String, Object> report = awaitReport("r-cfg");
+        assertEquals("success", report.get("status"));
+
+        List<String> all = new ArrayList<>();
+        List<FakeCenter.Request> pushes = center.requestsTo("/executor/runs/r-cfg/logs");
+        assertTrue(pushes.size() > 1, "约 150 KB 的日志按 64 KB 的上限应分多批推送，实际 " + pushes.size() + " 批");
+        for (FakeCenter.Request p : pushes) {
+            assertTrue(p.raw.getBytes(StandardCharsets.UTF_8).length <= max, "一次推送超过配置的上限: " + p.raw.length());
+            all.addAll(FakeCenter.messages(FakeCenter.linesOf(p.body, "lines")));
+        }
+        FakeCenter.Request req = center.requestsTo("/executor/runs/r-cfg/report").get(0);
+        assertTrue(req.raw.getBytes(StandardCharsets.UTF_8).length <= max, "终报超过配置的上限: " + req.raw.length());
+        all.addAll(FakeCenter.messages(FakeCenter.linesOf(report)));
+        List<String> expect = new ArrayList<>();
+        for (int i = 0; i < count; i++) {
+            expect.add("line-" + i + pad);
+        }
+        assertEquals(expect, all, "分批推送的和随终报携带的按原来的顺序衔接，不丢行也不重复");
+    }
+
+    @Test
+    void whenExtraLogsCannotBePushedTheReportKeepsHeadAndTailAndSaysHowManyWereLeftOut() throws Exception {
+        JobCenterExecutor e = newExecutor();
+        int max = 16 << 10;
+        exe.setMaxReportBytes(max);
+        exe.setFlushInterval(Duration.ofSeconds(60)); // 日志全部留到终报
+        int count = 2000;
+        String pad = " 0123456789012345678901234567890123456789";
+        AtomicInteger pushes = new AtomicInteger();
+        center.on("/runs/r-omit/logs", req -> {
+            pushes.incrementAndGet();
+            return FakeCenter.Response.fail(500);
+        });
+        e.register(job("verbose", ctx -> {
+            for (int i = 0; i < count; i++) {
+                ctx.logger().info("line-" + i + pad);
+            }
+            return "ok";
+        }));
+        e.start();
+        dispatch("r-omit", "verbose");
+        Map<String, Object> report = awaitReport("r-omit");
+        assertEquals("success", report.get("status"), "终报不因日志放不下而失败");
+        assertTrue(pushes.get() > 0, "先尝试过分批推送");
+
+        FakeCenter.Request req = center.requestsTo("/executor/runs/r-omit/report").get(0);
+        assertTrue(req.raw.getBytes(StandardCharsets.UTF_8).length <= max, "终报超过上限: " + req.raw.length());
+        List<String> carried = FakeCenter.messages(FakeCenter.linesOf(report));
+        int head = -1;
+        for (int i = 0; i < carried.size(); i++) {
+            if (carried.get(i).startsWith("中间省略")) {
+                head = i;
+            }
+        }
+        assertTrue(head > 0 && head < carried.size() - 1, "终报应保留开头和结尾并以说明行分隔: " + carried);
+        int tail = carried.size() - head - 1;
+        assertEquals("中间省略 " + (count - head - tail) + " 行日志（保留开头 " + head + " 行、结尾 " + tail + " 行）",
+                carried.get(head));
+        List<String> expect = new ArrayList<>();
+        for (int i = 0; i < head; i++) {
+            expect.add("line-" + i + pad);
+        }
+        expect.add(carried.get(head));
+        for (int i = count - tail; i < count; i++) {
+            expect.add("line-" + i + pad);
+        }
+        assertEquals(expect, carried, "保留的是开头和结尾的原始行，顺序不变");
+    }
+
+    @Test
+    void whenTheCenterRejectsTheExtraLogsTheResultIsStillReportedWithoutLogs() throws Exception {
+        JobCenterExecutor e = newExecutor();
+        int max = 16 << 10;
+        exe.setMaxReportBytes(max);
+        exe.setFlushLines(1 << 20); // 运行期间不推送，全部日志留到终报
+        int count = 2000;
+        String pad = " 0123456789012345678901234567890123456789";
+        AtomicInteger pushes = new AtomicInteger();
+        center.on("/runs/r-rejected/logs", req -> {
+            pushes.incrementAndGet();
+            return FakeCenter.Response.fail(400); // 明确拒绝：不再重试
+        });
+        e.register(job("verbose", ctx -> {
+            for (int i = 0; i < count; i++) {
+                ctx.logger().info("line-" + i + pad);
+            }
+            return "ok";
+        }));
+        e.start();
+        dispatch("r-rejected", "verbose");
+        Map<String, Object> report = awaitReport("r-rejected");
+        assertEquals("success", report.get("status"), "中心拒绝日志时结果仍然上报");
+        assertEquals(1, pushes.get(), "被明确拒绝后不再推送");
+        assertTrue(center.requestsTo("/executor/runs/r-rejected/report").get(0).raw.getBytes(StandardCharsets.UTF_8).length <= max,
+                "终报不超过上限");
+        assertTrue(FakeCenter.linesOf(report).isEmpty(), "被拒绝的日志不再随终报发送");
+    }
+
+    @Test
+    void whenTheFirstPushAndReportBothFailTheRetryStillDeliversEveryLogLine() throws Exception {
+        JobCenterExecutor e = newExecutor();
+        int max = 16 << 10;
+        exe.setMaxReportBytes(max);
+        exe.setFlushLines(1 << 20); // 运行期间不推送，全部日志留到终报
+        int count = 2000;
+        String pad = " 0123456789012345678901234567890123456789";
+        AtomicInteger pushes = new AtomicInteger();
+        AtomicInteger reports = new AtomicInteger();
+        // 第一次分批推送和随后的终报都失败（如网络中断），之后中心恢复
+        center.on("/runs/r-retry/logs", req -> pushes.incrementAndGet() == 1 ? FakeCenter.Response.fail(500) : FakeCenter.Response.OK);
+        center.on("/runs/r-retry/report", req -> reports.incrementAndGet() == 1 ? FakeCenter.Response.fail(500) : FakeCenter.Response.OK);
+        e.register(job("verbose", ctx -> {
+            for (int i = 0; i < count; i++) {
+                ctx.logger().info("line-" + i + pad);
+            }
+            return "ok";
+        }));
+        e.start();
+        dispatch("r-retry", "verbose");
+        Map<String, Object> report = awaitReport("r-retry");
+        assertEquals("success", report.get("status"), "中心恢复后重试应上报成功");
+        assertEquals(2, reports.get(), "终报第一次失败、第二次成功");
+
+        // 重试成功的终报：不再省略日志，携带的是最后一次推送之后的剩余行
+        List<String> carried = FakeCenter.messages(FakeCenter.linesOf(report));
+        for (String line : carried) {
+            assertFalse(line.startsWith("中间省略"), "重试成功后的终报不应再省略日志");
+        }
+        // 中心实际收到的 = 推送成功的批次 + 成功终报携带的行（失败的那次推送不算）
+        List<String> all = new ArrayList<>();
+        int okPushes = 0;
+        for (FakeCenter.Request p : center.requestsTo("/executor/runs/r-retry/logs")) {
+            if (p.replied != 200) {
+                continue;
+            }
+            okPushes++;
+            all.addAll(FakeCenter.messages(FakeCenter.linesOf(p.body, "lines")));
+        }
+        assertTrue(okPushes > 1, "超出部分应分批推送，实际推送成功 " + okPushes + " 次");
+        all.addAll(carried);
+        List<String> expect = new ArrayList<>();
+        for (int i = 0; i < count; i++) {
+            expect.add("line-" + i + pad);
+        }
+        assertEquals(expect, all, "推送失败的那一批和没推的都留在队列里重推，中心按原来的顺序收齐全部日志");
+    }
+
     // ------------------------------------------------------------------ 关闭
+
+    @Test
+    void stopIsNotHeldUpByAPushTheCenterNeverAnswers() throws Exception {
+        JobCenterExecutor e = newExecutor(); // 凑满 32 行即推送，关闭最多等待 1 秒
+        CountDownLatch release = new CountDownLatch(1);
+        CountDownLatch arrived = new CountDownLatch(1);
+        center.on("/runs/r-stuck/logs", req -> {
+            arrived.countDown();
+            try {
+                release.await(30, TimeUnit.SECONDS);
+            } catch (InterruptedException ignored) {
+                Thread.currentThread().interrupt();
+            }
+            return FakeCenter.Response.OK;
+        });
+        e.register(job("noisy", ctx -> {
+            for (int i = 0; i < 32; i++) {
+                ctx.logger().info("line-" + i);
+            }
+            Thread.sleep(60_000); // 等关闭来取消
+            return "x";
+        }));
+        e.start();
+        dispatch("r-stuck", "noisy");
+        assertTrue(arrived.await(WAIT, TimeUnit.MILLISECONDS), "第一批日志应推送到中心并卡在那里");
+
+        long before = System.currentTimeMillis();
+        exe.stop();
+        long elapsed = System.currentTimeMillis() - before;
+        release.countDown();
+        assertTrue(elapsed < 5_000, "关闭不应等卡住的推送超时: " + elapsed + "ms");
+        Map<String, Object> report = awaitReport("r-stuck");
+        assertEquals("任务被取消", report.get("error"), "被取消的任务照常上报，没有被卡住的推送挡住");
+        List<String> stuckLines = new ArrayList<>();
+        for (int i = 0; i < 32; i++) {
+            stuckLines.add("line-" + i);
+        }
+        assertEquals(stuckLines, FakeCenter.messages(FakeCenter.linesOf(report)), "卡住的那批日志随结果上报");
+    }
 
     @Test
     void stopCancelsRunningJobsReportsThemAndReleasesThePort() throws Exception {

@@ -30,7 +30,7 @@ import "./container.scss";
 
 const { Header, Sider, Content } = Layout;
 
-// 菜单项的图标。菜单项定义在 perms.ts 中，按登录用户的权限筛选
+// 菜单项的图标。菜单项定义在 perms.ts 中，按登录用户的权限筛选。
 const ICONS: Record<string, ReactNode> = {
   overview: <DashboardOutlined />,
   jobs: <ScheduleOutlined />,

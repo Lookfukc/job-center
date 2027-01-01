@@ -1,9 +1,13 @@
 package io.github.lookfukc.jobcenter;
 
 import java.time.Duration;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.List;
 
 /**
- * 一个任务的注册信息。声明为 Spring bean（类型为 {@code JobDefinition}）后自动收集，无需标注注解。
+ * 一个任务的注册信息：声明为 Spring bean（类型为 {@code JobDefinition}）后自动收集，无需标注注解。
  *
  * <pre>{@code
  * @Bean
@@ -39,6 +43,8 @@ public final class JobDefinition {
     private final RouteStrategy routeStrategy;
     private final int retryCount;
     private final int retryIntervalSec;
+    private final List<String> upstream;
+    private final DepMode depMode;
     private final Handler handler;
 
     private JobDefinition(Builder b) {
@@ -52,6 +58,8 @@ public final class JobDefinition {
         this.routeStrategy = b.routeStrategy;
         this.retryCount = b.retryCount;
         this.retryIntervalSec = b.retryIntervalSec;
+        this.upstream = b.upstream;
+        this.depMode = b.depMode;
         this.handler = b.handler;
     }
 
@@ -99,6 +107,16 @@ public final class JobDefinition {
         return retryIntervalSec;
     }
 
+    /** 上游任务名（同一应用内），没有时为空列表。 */
+    public List<String> upstream() {
+        return upstream;
+    }
+
+    /** 任务依赖的触发条件，没有设置时为 {@link DepMode#ALL}。 */
+    public DepMode depMode() {
+        return depMode;
+    }
+
     public Handler handler() {
         return handler;
     }
@@ -125,6 +143,8 @@ public final class JobDefinition {
         private RouteStrategy routeStrategy = RouteStrategy.FIRST;
         private int retryCount;
         private int retryIntervalSec;
+        private List<String> upstream = Collections.emptyList();
+        private DepMode depMode = DepMode.ALL;
         private Handler handler;
 
         private Builder() {
@@ -141,6 +161,8 @@ public final class JobDefinition {
             this.routeStrategy = d.routeStrategy;
             this.retryCount = d.retryCount;
             this.retryIntervalSec = d.retryIntervalSec;
+            this.upstream = d.upstream;
+            this.depMode = d.depMode;
             this.handler = d.handler;
         }
 
@@ -202,9 +224,22 @@ public final class JobDefinition {
             return this;
         }
 
-        /** 重试间隔秒数。 */
+        /** 重试间隔秒数 */
         public Builder retryIntervalSec(int value) {
             this.retryIntervalSec = value;
+            return this;
+        }
+
+        /** 上游任务（同一应用内的任务名），全部成功后（或任一成功后，见 {@link #depMode}）才触发本任务。传入 null 等同于没有上游。 */
+        public Builder upstream(String... names) {
+            this.upstream = names == null ? Collections.<String>emptyList()
+                    : Collections.unmodifiableList(new ArrayList<>(Arrays.asList(names)));
+            return this;
+        }
+
+        /** 任务依赖的触发条件，null 表示全部上游成功后才触发。 */
+        public Builder depMode(DepMode value) {
+            this.depMode = value == null ? DepMode.ALL : value;
             return this;
         }
 

@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/signal"
 	"runtime/debug"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -30,6 +31,8 @@ type Executor struct {
 
 	advertiseHost string // 上报给中心的地址
 	advertisePort string
+
+	reportBytes int // 单次推送日志、上报结果的请求体上限（Config.MaxReportBytes）
 
 	jobsMu sync.RWMutex
 	jobs   map[string]*Job
@@ -81,6 +84,7 @@ func New(cfg Config) (*Executor, error) {
 		client:        &http.Client{Timeout: callTimeout},
 		advertiseHost: host,
 		advertisePort: port,
+		reportBytes:   cfg.MaxReportBytes,
 		jobs:          map[string]*Job{},
 		runs:          map[string]*run{},
 		lifetime:      lifetime,
@@ -128,10 +132,12 @@ func (e *Executor) setActualPort(addr net.Addr) {
 }
 
 // Register 注册一个任务。须在 Start 之前调用；重名或设置不合法时返回错误。
+// 上游任务（Upstream）在这里复制一份：注册之后调用方改动原来的切片，不影响上报的内容。
 func (e *Executor) Register(job Job) error {
 	if err := job.validate(); err != nil {
 		return err
 	}
+	job.Upstream = slices.Clone(job.Upstream)
 	e.jobsMu.Lock()
 	defer e.jobsMu.Unlock()
 	if _, dup := e.jobs[job.Name]; dup {
@@ -220,7 +226,7 @@ func (e *Executor) Run() error {
 	return e.Start(ctx)
 }
 
-// Attach 不自行监听端口，只上报心跳并处理挂载到程序路由上的请求。程序已有 HTTP 服务时使用：
+// Attach 不自行监听端口，只上报心跳并处理挂载到程序路由上的请求；程序已有 HTTP 服务时使用：
 //
 //	h := exe.Handler()
 //	mux.Handle("/run", h)  // 下发执行：POST /run
@@ -517,22 +523,17 @@ func (e *Executor) flush(ctx context.Context, r *run) {
 }
 
 // report 将结果上报给中心，持续失败时退避重试；中心明确拒绝或重试时间过长时放弃。
-// 每次重试时附带尚未推送的日志。
+// 每次重试时附带尚未推送的日志，日志过多时的处理见 reportOnce。
 func (e *Executor) report(ctx context.Context, r *run) {
 	backoff := time.Second
 	for attempt := 1; ; attempt++ {
-		r.sendMu.Lock()
-		lines := r.takeLogs(0)
-		err := e.call(ctx, http.MethodPost, "/api/v1/executor/runs/"+r.id+"/report", r.reportBody(lines), nil)
-		r.sendMu.Unlock()
+		err := e.reportOnce(ctx, r)
 		if err == nil {
 			if attempt > 1 {
 				e.log.Info("执行结果已上报", "runId", r.id, "job", r.jobName, "attempt", attempt)
 			}
 			return
 		}
-		r.putBack(lines)
-
 		if isFinal(err) {
 			e.logAbandoned(r, "上报结果", err)
 			return
@@ -553,6 +554,41 @@ func (e *Executor) report(ctx context.Context, r *run) {
 		}
 		backoff = min(backoff*2, 30*time.Second)
 	}
+}
+
+// reportOnce 上报一次结果，附带尚未推送的日志；失败时把尚未推送的日志全部放回队列，下次重试重新分批推送。
+// 中心限制单次请求的体积（16 MB），日志特别多时一次上报放不下：超出单次上限（reportBytes，默认 4 MB）的部分先分批推送给中心；
+// 推送不了（无法连接）时只携带开头和结尾各一部分，中间省略的行数写进日志。无论日志多少，结果都能上报。
+// 省略只是本次请求的取舍：终报成功才算这些日志处理完，终报失败时中间那段仍留在队列里，不会丢。
+func (e *Executor) reportOnce(ctx context.Context, r *run) error {
+	r.sendMu.Lock()
+	defer r.sendMu.Unlock()
+	lines := r.takeLogs(0)
+	body := r.reportBody(nil, e.reportBytes)
+	base, _ := json.Marshal(body)
+	for len(lines) > 0 && len(base)+len(`,"logs":`)+logSize(lines) > e.reportBytes {
+		n := chunkLen(lines, e.reportBytes)
+		err := e.call(ctx, http.MethodPost, "/api/v1/executor/runs/"+r.id+"/logs", logsRequest{Lines: lines[:n]}, nil)
+		if err != nil {
+			if isFinal(err) {
+				e.logAbandoned(r, "推送日志", err)
+				r.dropLogs()
+				lines = nil
+				break
+			}
+			e.log.Warn("日志分批推送失败，上报结果时只携带放得下的部分", "runId", r.id, "job", r.jobName, "err", err)
+			break
+		}
+		// 这一批中心已收到：从待处理的部分去掉，重试时不再推送
+		lines = lines[n:]
+	}
+	body = r.reportBody(lines, e.reportBytes)
+	err := e.call(ctx, http.MethodPost, "/api/v1/executor/runs/"+r.id+"/report", body, nil)
+	if err != nil {
+		// 放回的是尚未推送的全部日志，而不是随终报携带的开头和结尾：中间被省略的那段下次还在
+		r.putBack(lines)
+	}
+	return err
 }
 
 // logAbandoned 记录一条放弃上报的日志：中心不存在该执行属于常见情况，其他拒绝源于配置或程序错误。

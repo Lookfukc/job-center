@@ -134,7 +134,7 @@ func (s *Service) SendNow(ctx context.Context) SendResult {
 	return s.send(ctx, st, at, now)
 }
 
-// Run 周期性检查发送时刻，直到 ctx 结束。仅当前实例为主实例时检查；发送权通过条件更新抢占，
+// Run 周期性检查发送时刻，直到 ctx 结束，仅当前实例为主实例时检查；发送权通过条件更新抢占，
 // 多个实例不会重复发送同一封报表。发送失败不重试，等待下一个发送时刻。
 func (s *Service) Run(ctx context.Context) {
 	s.tick(ctx)
@@ -199,13 +199,14 @@ func (s *Service) claim(ctx context.Context, seen, next model.Time) (bool, error
 
 // send 生成并发送一封报表邮件，并把结果记入行中：成功时记录最近发送时刻并清空最近错误，失败时记录原因。
 // at 为本次发送对应的发送时刻，决定统计范围；now 为实际发送的时刻。
+// 记下的原因是给人看的（见 alert.Reason），发送失败的原始报错写进日志。
 func (s *Service) send(ctx context.Context, st Settings, at, now time.Time) SendResult {
 	res := s.deliver(ctx, st, at, now)
 	var err error
 	if res.Err == nil {
 		err = s.record(ctx, map[string]any{"last_sent_at": model.FromTime(now), "last_error": ""})
 	} else {
-		err = s.record(ctx, map[string]any{"last_error": truncate(res.Err.Error(), 1000)})
+		err = s.record(ctx, map[string]any{"last_error": truncate(alert.Reason(res.Err), 1000)})
 	}
 	if err != nil {
 		s.log.Warn("记录报表的发送结果失败", "err", err)

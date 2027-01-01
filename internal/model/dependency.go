@@ -1,5 +1,19 @@
 package model
 
+// MaxUpstream 是一个任务最多可配置的上游任务数。
+const MaxUpstream = 20
+
+// 依赖触发方式（Job.DepMode、JobDecl.DepMode）
+const (
+	DepAll = "all" // 全部上游各有一次成功执行后才触发
+	DepAny = "any" // 任一上游有一次成功执行就触发
+)
+
+// ValidDepMode 判断取值是否为合法的依赖触发方式。
+func ValidDepMode(mode string) bool {
+	return mode == DepAll || mode == DepAny
+}
+
 // JobDependency 是依赖关系中的一条边：UpstreamID 所指的任务（上游）的一次执行满足下游的依赖条件后，
 // 触发 DownstreamID 所指的任务（下游）。
 //

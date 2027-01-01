@@ -18,7 +18,7 @@ const (
 // Database 是解析后的数据库地址。
 type Database struct {
 	Driver string // sqlite、mysql 或 postgres
-	DSN    string // 传给驱动的连接串。SQLite 时为数据库文件的绝对路径
+	DSN    string // 传给驱动的连接串。SQLite 时为数据库文件的绝对路径。
 }
 
 // ParseDatabase 解析配置中的 database：开头的类型名决定数据库类型，其后为地址。

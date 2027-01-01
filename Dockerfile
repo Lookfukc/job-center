@@ -28,7 +28,7 @@ COPY --from=web /src/internal/console/dist ./internal/console/dist
 # 目标平台由 docker build / buildx 自动提供；不使用 buildx 直接构建时为构建机平台，两个值留空效果相同。
 ARG TARGETOS
 ARG TARGETARCH
-ARG VERSION=0.5.0
+ARG VERSION=0.7.1
 ARG VCS_REF=unknown
 RUN GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath \
         -ldflags "-s -w -X main.version=${VERSION}" -o /out/job-center . \
@@ -38,7 +38,7 @@ RUN GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath \
 # 不含 shell 和包管理器：除 job-center 本身外，不包含任何可执行程序。
 FROM scratch
 # 镜像信息，docker inspect 与镜像仓库均会显示
-ARG VERSION=0.5.0
+ARG VERSION=0.7.1
 ARG VCS_REF=unknown
 LABEL org.opencontainers.image.title="job-center" \
       org.opencontainers.image.description="定时任务调度中心：按时间表向执行器下发任务，记录每次执行的结果和日志" \

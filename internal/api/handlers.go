@@ -69,13 +69,14 @@ func (a *API) login(c *gin.Context) {
 	if !respond.Bind(c, &req) {
 		return
 	}
-	a.operate(c, Entry{Module: model.ModuleAuth, Operation: model.OpLogin, Description: "登录", UserName: req.UserName, Params: map[string]any{"userName": req.UserName}})
+	name := clip(req.UserName, 64) // 未登录时提交的用户名不可信：写进日志和操作记录前先截短
+	a.operate(c, Entry{Module: model.ModuleAuth, Operation: model.OpLogin, Description: "登录", UserName: name, Params: map[string]any{"userName": name}})
 	admin, tokens, err := a.auth.Login(c.Request.Context(), req.UserName, req.Password, c.ClientIP())
 	if err != nil {
 		respond.Fail(c, a.log, err)
 		return
 	}
-	a.operate(c, Entry{Module: model.ModuleAuth, Operation: model.OpLogin, Description: "登录", UserID: admin.ID, UserName: admin.Username, Params: map[string]any{"userName": req.UserName}})
+	a.operate(c, Entry{Module: model.ModuleAuth, Operation: model.OpLogin, Description: "登录", UserID: admin.ID, UserName: admin.Username, Params: map[string]any{"userName": admin.Username}})
 	respond.OK(c, tokensResponse{
 		AccessToken:  tokens.AccessToken,
 		RefreshToken: tokens.RefreshToken,
@@ -117,7 +118,7 @@ func (a *API) logout(c *gin.Context) {
 	respond.OK(c, nil)
 }
 
-// GET /api/v1/auth/profile：当前登录用户及其角色、菜单权限、应用权限。控制台据此决定菜单和按钮的显示。
+// GET /api/v1/auth/profile：当前登录用户及其角色、菜单权限、应用权限；控制台据此决定菜单和按钮的显示。
 func (a *API) profile(c *gin.Context) {
 	respond.OK(c, viewAdmin(auth.Admin(c)))
 }

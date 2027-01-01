@@ -1,9 +1,13 @@
 package io.github.lookfukc.jobcenter;
 
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * 已注册并校验过的任务：上报给中心的任务清单（{@link #spec()}）和实际执行的代码（{@link #invoke}）均在此处。
@@ -22,6 +26,7 @@ final class RegisteredJob {
     static final int MAX_TIMEOUT_SEC = 86400;
     static final int MAX_RETRY_COUNT = 10;
     static final int MAX_RETRY_INTERVAL_SEC = 3600;
+    static final int MAX_UPSTREAM = 20;
 
     final String name;
     final String title;
@@ -33,13 +38,16 @@ final class RegisteredJob {
     final RouteStrategy routeStrategy;
     final int retryCount;
     final int retryIntervalSec;
+    /** 上游任务名（同一应用内），没有时为空列表。 */
+    final List<String> upstream;
+    final DepMode depMode;
     final Invocation invocation;
     /** 任务的来源（哪个 bean 的哪个方法、哪个 bean），用于错误信息。 */
     final String source;
 
     private RegisteredJob(String name, String title, String description, String cron, String param, int timeoutSec,
             BlockStrategy blockStrategy, RouteStrategy routeStrategy, int retryCount, int retryIntervalSec,
-            Invocation invocation, String source) {
+            List<String> upstream, DepMode depMode, Invocation invocation, String source) {
         this.name = name;
         this.title = title == null ? "" : title;
         this.description = description == null ? "" : description;
@@ -50,6 +58,8 @@ final class RegisteredJob {
         this.routeStrategy = routeStrategy;
         this.retryCount = retryCount;
         this.retryIntervalSec = retryIntervalSec;
+        this.upstream = upstream;
+        this.depMode = depMode;
         this.invocation = invocation;
         this.source = source;
     }
@@ -58,8 +68,9 @@ final class RegisteredJob {
     static RegisteredJob fromAnnotation(JobCenterJob a, Invocation invocation, String source) {
         BlockStrategy block = a.blockStrategy() == null ? BlockStrategy.SERIAL : a.blockStrategy();
         RouteStrategy route = a.routeStrategy() == null ? RouteStrategy.FIRST : a.routeStrategy();
+        DepMode depMode = a.depMode() == null ? DepMode.ALL : a.depMode();
         return create(a.name(), a.title(), a.description(), a.cron(), a.param(), a.timeoutSec(), block, route,
-                a.retryCount(), a.retryIntervalSec(), invocation, source);
+                a.retryCount(), a.retryIntervalSec(), Arrays.asList(a.upstream()), depMode, invocation, source);
     }
 
     /** 从 {@link JobDefinition} bean 创建。source 例如「JobDefinition bean cleanupJob」。 */
@@ -68,16 +79,16 @@ final class RegisteredJob {
             throw new IllegalArgumentException("JobDefinition bean 不得为 null（" + source + "）");
         }
         return create(d.name(), d.title(), d.description(), d.cron(), d.param(), d.timeoutSec(), d.blockStrategy(),
-                d.routeStrategy(), d.retryCount(), d.retryIntervalSec(),
+                d.routeStrategy(), d.retryCount(), d.retryIntervalSec(), d.upstream(), d.depMode(),
                 d.handler() == null ? null : ctx -> d.handler().handle(ctx), source);
     }
 
     private static RegisteredJob create(String name, String title, String description, String cron, String param,
             int timeoutSec, BlockStrategy block, RouteStrategy route, int retryCount, int retryIntervalSec,
-            Invocation invocation, String source) {
+            List<String> upstream, DepMode depMode, Invocation invocation, String source) {
         String what = "任务 " + name + "（" + source + "）";
         if (!JobCenterSettings.isValidName(name)) {
-            throw new IllegalArgumentException("任务名 \"" + name + "\" 不合法（字母、数字、点、下划线、连字符，1–63 位）");
+            throw new IllegalArgumentException("任务名 \"" + name + "\" 不合法（字母、数字、点、下划线、连字符，1–63 位，点不能连续出现或放在首尾）");
         }
         if (invocation == null) {
             throw new IllegalArgumentException("任务 " + name + " 没有任务方法（" + source + "）");
@@ -106,8 +117,29 @@ final class RegisteredJob {
         if (retryIntervalSec < 0 || retryIntervalSec > MAX_RETRY_INTERVAL_SEC) {
             throw new IllegalArgumentException(what + "的重试间隔（retryIntervalSec）须在 0 到 1 小时之间，当前为 " + retryIntervalSec);
         }
+        List<String> ups = upstream == null ? Collections.<String>emptyList() : upstream;
+        if (ups.size() > MAX_UPSTREAM) {
+            throw new IllegalArgumentException(what + "的上游任务（upstream）最多 " + MAX_UPSTREAM + " 个，当前为 " + ups.size());
+        }
+        Set<String> seen = new HashSet<>();
+        for (int i = 0; i < ups.size(); i++) {
+            String up = ups.get(i);
+            if (!JobCenterSettings.isValidName(up)) {
+                throw new IllegalArgumentException(what + "的第 " + (i + 1) + " 个上游任务 \"" + up
+                        + "\" 不合法（字母、数字、点、下划线、连字符，1–63 位，点不能连续出现或放在首尾）");
+            }
+            if (up.equals(name)) {
+                throw new IllegalArgumentException(what + "的上游任务不得是任务自己");
+            }
+            if (!seen.add(up)) {
+                throw new IllegalArgumentException(what + "的上游任务重复：" + up);
+            }
+        }
+        if (depMode == null) {
+            throw new IllegalArgumentException(what + "的触发条件（depMode）无法识别（可选 all、any）");
+        }
         return new RegisteredJob(name, title, description, cron, param, timeoutSec, block, route, retryCount,
-                retryIntervalSec, invocation, source);
+                retryIntervalSec, Collections.unmodifiableList(new ArrayList<>(ups)), depMode, invocation, source);
     }
 
     private static int codePoints(String s) {
@@ -132,6 +164,12 @@ final class RegisteredJob {
         }
         if (retryIntervalSec > 0) {
             m.put("retryIntervalSec", retryIntervalSec);
+        }
+        if (!upstream.isEmpty()) {
+            m.put("upstream", upstream);
+        }
+        if (depMode != DepMode.ALL) {
+            m.put("depMode", depMode.wire());
         }
         return m;
     }

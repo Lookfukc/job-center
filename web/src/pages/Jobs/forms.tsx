@@ -10,12 +10,12 @@ import type { DepMode, JobCreatePayload, JobOverrides, JobView } from "@/types";
 
 // 任务页面的三个弹层：编辑抽屉、新建抽屉和手动执行弹窗
 
-/** 与中心一致的任务名规则：字母、数字、点、下划线、连字符，1–63 位 */
-const NAME_PATTERN = /^[A-Za-z0-9._-]{1,63}$/;
+/** 与中心一致的任务名规则：字母、数字、点、下划线、连字符，1–63 位，点不能连续出现，也不能放在开头或结尾 */
+const NAME_PATTERN = /^(?!.*\.\.)[A-Za-z0-9_-](?:[A-Za-z0-9._-]{0,61}[A-Za-z0-9_-])?$/;
 
 export const NAME_RULES = [
   { required: true, message: "请输入任务名" },
-  { pattern: NAME_PATTERN, message: "仅支持字母、数字、点、下划线和连字符，最多 63 位" },
+  { pattern: NAME_PATTERN, message: "仅支持字母、数字、点、下划线和连字符，1–63 位，点不能连续出现或放在首尾" },
 ];
 
 /** 任务依赖的表单值：触发条件与上游任务编号 */
@@ -70,6 +70,11 @@ export function CreateJobModal({ open, defaults, onClose, onCreated }: CreatePro
   const appOptions = (apps.data ?? []).map((a) => ({ value: a.app }));
   const app = Form.useWatch("app", form) ?? "";
   const name = Form.useWatch("name", form) ?? "";
+  const appName = app.trim();
+  // 在代码中声明了上游的任务在这里手动注册：不选上游任务时按代码中的声明连上，先让用户看到代码里声明了什么
+  const reported = useFetch(() => (appName ? appsApi.reported(appName) : Promise.resolve([])), [appName]);
+  // 应用名改了、新清单还没回来时不算：可能匹配到上一个应用里的同名任务
+  const declared = (reported.stale ? undefined : reported.data)?.find((j) => j.name === name.trim())?.upstream ?? [];
 
   useEffect(() => {
     if (open) form.setFieldsValue({ app: defaults.app, name: defaults.name, ...SETTINGS_DEFAULTS, ...DEPENDENCY_DEFAULTS });
@@ -123,7 +128,7 @@ export function CreateJobModal({ open, defaults, onClose, onCreated }: CreatePro
             <Input className="mono-input" placeholder="nightly-settle" />
           </Form.Item>
         </JobSettingsFields>
-        <JobDependencyFields app={(app ?? "").trim()} selfName={name} />
+        <JobDependencyFields app={appName} selfName={name} createDeclared={declared} />
       </Form>
     </Drawer>
   );
@@ -136,7 +141,9 @@ interface EditProps {
 }
 
 // 编辑抽屉：打开时按编号读取任务详情（列表接口不返回 changed 等字段）；
-// 仅提交修改的项，点击过「恢复代码中的值」的项提交 null
+// 仅提交修改的项，点击过「恢复代码中的值」的项提交 null。
+// 上游任务与触发条件各自记录是否在控制台修改过；「恢复代码中的值」一次恢复两项，
+// 来自代码的任务点击恢复时提交 revertUpstream，由中心恢复为代码中声明的值。
 export function JobDrawer({ job, onClose, onSaved }: EditProps) {
   const [form] = Form.useForm<FormValues>();
   const [reverted, setReverted] = useState<string[]>([]);
@@ -165,10 +172,11 @@ export function JobDrawer({ job, onClose, onSaved }: EditProps) {
       if (reverted.includes(k)) overrides[k] = null;
       else if (values[k] !== before[k]) overrides[k] = values[k];
     });
-    if (reverted.includes("upstream")) overrides.upstream = null;
-    else if (!sameIds(values.upstream, depBefore.upstream)) overrides.upstream = values.upstream;
-    if (reverted.includes("depMode")) overrides.depMode = null;
-    else if (values.upstream.length > 0 && values.depMode !== depBefore.depMode) overrides.depMode = values.depMode;
+    if (current.fromCode && reverted.includes("upstream")) overrides.revertUpstream = true;
+    else {
+      if (!sameIds(values.upstream, depBefore.upstream)) overrides.upstream = values.upstream;
+      if (values.upstream.length > 0 && values.depMode !== depBefore.depMode) overrides.depMode = values.depMode;
+    }
     if (Object.keys(overrides).length === 0) {
       message.info("未做修改");
       onClose();
@@ -236,6 +244,8 @@ export function JobDrawer({ job, onClose, onSaved }: EditProps) {
                 overridden={overridden}
                 reverted={reverted}
                 onRevert={addRevert}
+                declared={current.fromCode ? current.declaredUpstream : undefined}
+                unresolved={current.unresolved}
               />
             </Form>
           </>

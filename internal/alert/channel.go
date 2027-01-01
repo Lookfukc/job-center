@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -172,12 +173,18 @@ func postJSON(ctx context.Context, client *http.Client, link string, body, out a
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, link, bytes.NewReader(data))
 	if err != nil {
-		return fmt.Errorf("请求地址不正确：%w", err)
+		// 原始报错里带着完整的请求地址，其中有 Webhook 的 key：只给人看原因，原始报错进日志
+		return &sendError{"请求地址不正确", err}
 	}
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := client.Do(req)
 	if err != nil {
-		return fmt.Errorf("无法连接：%w", err)
+		// http.Client 的报错带完整请求地址，其中有 Webhook 的 key：只保留底层的原因
+		var ue *url.Error
+		if errors.As(err, &ue) {
+			err = ue.Err
+		}
+		return &sendError{"无法连接", err}
 	}
 	defer resp.Body.Close()
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))

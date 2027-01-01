@@ -35,7 +35,7 @@ export default function RunDetail() {
   const r = run.data;
   const active = !!r && ACTIVE.has(r.status);
 
-  // ---- 日志：按行号增量拉取。cursor 为下一批的起点：-1 表示尚未拉取，大于 0 表示未读取完，0 表示已读取完 ----
+  // ---- 日志：按行号增量拉取。cursor 为下一批的起点：-1 表示尚未拉取，大于 0 表示未读取完，0 表示已读取完。 ----
   const [lines, setLines] = useState<LogLine[]>([]);
   const [cursor, setCursor] = useState(-1);
   const [logError, setLogError] = useState("");
@@ -362,7 +362,7 @@ export default function RunDetail() {
               )}
               {lines.length === 0 && !logError && !logLoading && (
                 <div className="log-empty">
-                  {active ? "暂无日志。任务输出日志后在此处显示。" : "该次执行无日志。"}
+                  {active ? "暂无日志，任务输出日志后在此处显示。" : "该次执行无日志。"}
                   {r.logLines > 0 ? " 调度中心记录该执行存在日志，可能已被清理。" : ""}
                 </div>
               )}

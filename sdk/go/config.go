@@ -14,7 +14,7 @@ import (
 	"time"
 )
 
-// 配置文件中 job-center 配置段的键名（规范形式，与 canonical 的结果一致）。与 Spring Boot Starter 的配置项同名；
+// 配置文件中 job-center 配置段的键名（规范形式，与 canonical 的结果一致），与 Spring Boot Starter 的配置项同名；
 // 不区分大小写、连字符、下划线，见 ConfigFromMap。
 const (
 	keyServer     = "server"
@@ -32,15 +32,16 @@ const (
 
 	keyAutoCreate = "autocreate" // 配置中写作 auto-create
 	keyTimezone   = "timezone"
-	keyRetention  = "retentiondays" // 配置中写作 retention-days
-	keyLogLevel   = "loglevel"      // 配置中写作 log-level
-	keyLog        = "log"           // 嵌套一层写法：log: { level: debug }
+	keyRetention  = "retentiondays"  // 配置中写作 retention-days
+	keyLogLevel   = "loglevel"       // 配置中写作 log-level
+	keyMaxReport  = "maxreportbytes" // 配置中写作 max-report-bytes
+	keyLog        = "log"            // 嵌套一层写法：log: { level: debug }
 )
 
 // configKeys 是配置段支持的全部键（文档中的写法），报错时列出。
 var configKeys = []string{
 	"server", "app", "token", "address", "port", "bind", "advertise", "instance-name", "version", "shutdown-timeout", "enabled",
-	"auto-create", "timezone", "retention-days", "log-level",
+	"auto-create", "timezone", "retention-days", "log-level", "max-report-bytes",
 }
 
 // defaultPort 是配置中只写了 bind 而未写 port 时使用的端口，与完全不写监听地址时相同。
@@ -48,7 +49,7 @@ const defaultPort = 9700
 
 // ConfigFromMap 用程序配置文件中 job-center 配置段填充 Config，未写的项留空（由 New 填充默认值）。
 //
-// m 是程序自身的配置库解析后的配置段。格式不限，只需解析为「键 → 值」的表：
+// m 是程序自身的配置库解析后的配置段，格式不限，只需解析为「键 → 值」的表：
 //
 //	# config.yaml                       # config.toml
 //	job-center:                         [job-center]
@@ -68,22 +69,27 @@ const defaultPort = 9700
 // instanceName 视为同一项）：
 //
 //	server、app、token   必填（enabled: false 时可省略）
-//	address              监听地址，默认 :9700。也可按 Spring Boot Starter 的方式分开写为 port 和 bind
+//	address              监听地址，默认 :9700；也可按 Spring Boot Starter 的方式分开写为 port 和 bind
 //	advertise            上报给中心的地址，默认按监听地址推断
 //	instance-name        实例名，默认为主机名
 //	version              程序版本，仅用于显示
 //	shutdown-timeout     退出时等待运行中任务的最长时间，默认 10s；可写 500ms、1m30s、2h，纯数字按秒计
-//	enabled              默认 true。为 false 时不启动执行器：不连接中心、不监听端口，注册的任务不生效；
-//	                     包级 Run、Start、Attach 仍等待至程序退出后返回。适用于本地开发和测试
+//	enabled              默认 true；为 false 时不启动执行器：不连接中心、不监听端口，注册的任务不生效；
+//	                     包级 Run、Start、Attach 仍等待至程序退出后返回，适用于本地开发和测试
 //
-// 以下四项是程序在调度中心侧的设置，随心跳上报给中心（可在控制台查看）。
+// 以下三项是程序在调度中心侧的设置，随心跳上报给中心（可在控制台查看）。
 // 同一程序的各实例必须配置为相同的值：中心以最后收到的一次心跳为准。
 //
-//	auto-create          执行器上报的任务在中心尚不存在时自动注册。默认 false：须在控制台逐个创建
-//	timezone             程序的定时表达式所用的时区，如 Asia/Shanghai。默认 UTC
+//	auto-create          执行器上报的任务在中心尚不存在时自动注册；默认 false：须在控制台逐个创建
+//	timezone             程序的定时表达式所用的时区，如 Asia/Shanghai；默认 UTC
 //	retention-days       中心保留该程序执行记录和日志的天数，默认 30；-1 表示永久保留
-//	log-level            任务日志上报到中心的最低级别：debug、info、warn、error。默认 info。
+//
+// 以下两项只在本程序内生效，不上报给中心：
+//
+//	log-level            任务日志发送到中心的最低级别：debug、info、warn、error，默认 info；
 //	                     也可嵌套一层写为 log: { level: debug }
+//	max-report-bytes     单次推送日志、上报结果的请求体上限，日志特别多时按这个大小分批推送，默认 4194304（4 MB）；
+//	                     纯数字按字节，也可带单位写 512KB、1.5MB，范围 65536–16777216（64KB–16MB），16 MB 是中心的上限
 //
 // 同一项的环境变量（JOB_CENTER_SERVER 等）已设置时优先于配置文件。
 // 存在不支持的键、值的类型错误或必填项缺失时返回错误并指出具体项；取值是否合法由 New 检查。
@@ -248,6 +254,18 @@ func ConfigFromMap(m map[string]any) (Config, error) {
 			if !envWins(EnvLogLevel) {
 				cfg.LogLevel = s
 			}
+		case keyMaxReport:
+			// 留空或写 0 均视为未设置：使用默认的 4 MB
+			if s, isText := value.(string); value != nil && (!isText || strings.TrimSpace(s) != "") {
+				n, ok := byteSize(value)
+				if !ok || n != 0 && (n < minReportBytes || n > maxReportBytes) {
+					return Config{}, fmt.Errorf("job-center 配置项 max-report-bytes 取值非法：%s（纯数字按字节，也可带单位写 512KB、4MB、16MB；%s）",
+						quoted(value), reportBytesRange)
+				}
+				if !envWins(EnvMaxReportBytes) {
+					cfg.MaxReportBytes = int(n)
+				}
+			}
 		case keyLog:
 			// 嵌套一层写法：log: { level: debug }
 			table, ok := value.(map[string]any)
@@ -332,6 +350,52 @@ func canonical(key string) string {
 		}
 		return r
 	}, strings.ToLower(key))
+}
+
+// quoted 写出配置中的一个值，报错时使用：字符串加引号，其余按原样。
+func quoted(value any) string {
+	if s, ok := value.(string); ok {
+		return strconv.Quote(s)
+	}
+	return fmt.Sprint(value)
+}
+
+// byteSize 读取配置中的一个大小：纯数字按字节；字符串还可带单位 KB、MB，见 parseByteSize。
+func byteSize(value any) (int64, bool) {
+	if s, ok := value.(string); ok {
+		return parseByteSize(s)
+	}
+	return wholeNumber(value)
+}
+
+var byteSizePattern = regexp.MustCompile(`(?i)^(\d+(?:\.\d+)?)\s*(KB|MB)?$`)
+
+// parseByteSize 解析字符串形式的字节数：纯数字按字节，也可带单位 KB、MB（不区分大小写，数字与单位之间可有空白），
+// 如 1048576、512KB、1.5MB。KB 为 1024 字节，MB 为 1024×1024 字节；换算结果须为整数字节，否则视为非法。
+func parseByteSize(text string) (int64, bool) {
+	m := byteSizePattern.FindStringSubmatch(strings.TrimSpace(text))
+	if m == nil {
+		return 0, false
+	}
+	number, err := strconv.ParseFloat(m[1], 64)
+	if err != nil {
+		return 0, false
+	}
+	factor := 1.0
+	switch strings.ToUpper(m[2]) {
+	case "KB":
+		factor = 1024
+	case "MB":
+		factor = 1024 * 1024
+	}
+	n := number * factor
+	if n != math.Trunc(n) {
+		return 0, false // 换算结果不是整数字节
+	}
+	if n >= math.MaxInt64 {
+		return math.MaxInt64, true // 过大的值按上限返回，由取值范围检查报错
+	}
+	return int64(n), true
 }
 
 // wholeNumber 读取配置中的一个整数，不依赖配置库解析出的具体类型：

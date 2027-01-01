@@ -23,7 +23,7 @@ type listResponse struct {
 	PageSize int   `json:"pageSize"`
 }
 
-// GET /api/v1/apps：应用列表，包含每个应用的在线实例数和任务数。普通用户只能看到被授权的应用。
+// GET /api/v1/apps：应用列表，包含每个应用的在线实例数和任务数；普通用户只能看到被授权的应用。
 func (a *API) listApps(c *gin.Context) {
 	items, err := a.jobs.Apps(c.Request.Context())
 	if err != nil {
@@ -33,7 +33,7 @@ func (a *API) listApps(c *gin.Context) {
 	respond.OK(c, visible(auth.Admin(c), items, func(v jobs.AppView) string { return v.App }))
 }
 
-// GET /api/v1/instances?app=&live=：执行器实例列表，按最近心跳时间倒序。
+// GET /api/v1/instances?app=&live=：执行器实例列表，按最近心跳时间倒序；
 // app 指定应用；live=true 只列在线实例。
 func (a *API) listInstances(c *gin.Context) {
 	live := queryBool(c, "live")
@@ -111,7 +111,7 @@ func (a *API) cleanupInstances(c *gin.Context) {
 	respond.OK(c, gin.H{"removed": removed})
 }
 
-// GET /api/v1/jobs?app=&keyword=&enabled=&page=&pageSize=：任务列表。普通用户只能看到被授权的应用。
+// GET /api/v1/jobs?app=&keyword=&enabled=&page=&pageSize=：任务列表；普通用户只能看到被授权的应用。
 func (a *API) listJobs(c *gin.Context) {
 	page, size, ok := paging(c)
 	if !ok {
@@ -132,7 +132,7 @@ func (a *API) listJobs(c *gin.Context) {
 	respond.OK(c, listResponse{Items: items, Total: total, Page: page, PageSize: size})
 }
 
-// GET /api/v1/jobs/:id：任务详情。
+// GET /api/v1/jobs/:id：任务详情
 func (a *API) getJob(c *gin.Context) {
 	id, ok := jobIDParam(c)
 	if !ok {
@@ -164,7 +164,8 @@ func (a *API) createJob(c *gin.Context) {
 }
 
 // PUT /api/v1/jobs/:id：修改任务设置。请求体中提供的项更新为指定值，未提供的项保持不变；
-// 给出的值与代码中声明的值相同时，该项不计入「已修改」。depMode、upstream 只在控制台中维护。
+// 给出的值与代码中声明的值相同时，该项不计入「已修改」。depMode、upstream 给出时按给出的值修改：
+// 代码中声明的任务提交的依赖与声明不同时，此后不再随代码中的声明变化；revertUpstream 为真时恢复代码中声明的依赖。
 func (a *API) updateJob(c *gin.Context) {
 	id, ok := jobIDParam(c)
 	if !ok {
@@ -187,7 +188,7 @@ func (a *API) updateJob(c *gin.Context) {
 	respond.OK(c, view)
 }
 
-// DELETE /api/v1/jobs/:id：删除任务。不影响正在进行的执行。
+// DELETE /api/v1/jobs/:id：删除任务，不影响正在进行的执行。
 func (a *API) deleteJob(c *gin.Context) {
 	id, ok := jobIDParam(c)
 	if !ok {
@@ -236,7 +237,7 @@ func (a *API) setEnabled(c *gin.Context) {
 	respond.OK(c, view)
 }
 
-// POST /api/v1/jobs/:id/revert：撤销在控制台修改的设置，恢复为代码中声明的设置。
+// POST /api/v1/jobs/:id/revert：撤销在控制台修改的设置和上游依赖，恢复为代码中声明的值。
 func (a *API) revertJob(c *gin.Context) {
 	id, ok := jobIDParam(c)
 	if !ok {
@@ -257,7 +258,7 @@ func (a *API) revertJob(c *gin.Context) {
 
 type runRequest struct {
 	Param *string `json:"param"` // 仅对本次执行生效的参数；未指定时使用任务的参数
-	// WithDeps 为真时，本次执行成功后触发依赖它的下游任务；未提供或为假时不触发
+	// WithDeps 为真时，本次执行成功后触发依赖它的下游任务；未提供或为假时不触发。
 	WithDeps *bool `json:"withDeps"`
 }
 
@@ -286,7 +287,7 @@ func (a *API) triggerJob(c *gin.Context) {
 	respond.OK(c, runs.ViewOf(run))
 }
 
-// GET /api/v1/runs?jobId=&app=&jobName=&status=&trigger=&from=&to=&page=&pageSize=：执行记录，按时间倒序。
+// GET /api/v1/runs?jobId=&app=&jobName=&status=&trigger=&from=&to=&page=&pageSize=：执行记录，按时间倒序；
 // from、to 限定触发时刻的范围（RFC 3339，含 from、不含 to），可以只指定一个。
 func (a *API) listRuns(c *gin.Context) {
 	page, size, ok := paging(c)
@@ -306,7 +307,7 @@ func (a *API) listRuns(c *gin.Context) {
 	respond.OK(c, listResponse{Items: items, Total: total, Page: page, PageSize: size})
 }
 
-// GET /api/v1/runs/:runId：执行详情。
+// GET /api/v1/runs/:runId：执行详情
 func (a *API) getRun(c *gin.Context) {
 	if _, ok := a.ownsRun(c); !ok {
 		return
@@ -331,7 +332,7 @@ type logsResponse struct {
 	Next  uint64    `json:"next"` // 可能还有未读取的日志：下一批从行号大于它的位置开始；0 表示已全部读取
 }
 
-// GET /api/v1/runs/:runId/logs?after=&limit=：一次执行的日志，按写入顺序。
+// GET /api/v1/runs/:runId/logs?after=&limit=：一次执行的日志，按写入顺序；
 // after 是上一次读取的最后一行的行号。
 func (a *API) runLogs(c *gin.Context) {
 	after, err := strconv.ParseUint(c.DefaultQuery("after", "0"), 10, 64)

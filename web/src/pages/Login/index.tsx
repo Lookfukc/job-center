@@ -24,7 +24,7 @@ function duration(mins: number): string {
   return `${Math.floor(mins / 60)}h ${String(Math.floor(mins % 60)).padStart(2, "0")}m`;
 }
 
-// 「一天里的第几分钟」落在半径 r 的圆周上的点。00:00 在正上方，顺时针走
+// 「一天里的第几分钟」落在半径 r 的圆周上的点。00:00 在正上方，顺时针走。
 function polar(mins: number, r: number): { x: number; y: number } {
   const a = (mins / DAY) * TAU - Math.PI / 2;
   return { x: C + Math.cos(a) * r, y: C + Math.sin(a) * r };

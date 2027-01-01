@@ -49,7 +49,7 @@ export interface PermPage {
   /** 页面地址，同时作为菜单项的编号 */
   path: string;
   title: string;
-  /** 该页面下可单独授权的功能。首项固定为「查看」：控制菜单和查询接口 */
+  /** 该页面下可单独授权的功能。首项固定为「查看」：控制菜单和查询接口。 */
   actions: PageAction[];
 }
 

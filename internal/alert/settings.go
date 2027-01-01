@@ -21,7 +21,7 @@ import (
 	"github.com/Lookfukc/job-center/internal/model"
 )
 
-// 四个渠道的名称。
+// 四个渠道的名称
 const (
 	ChannelWeCom    = "wecom"
 	ChannelFeishu   = "feishu"
@@ -29,11 +29,11 @@ const (
 	ChannelEmail    = "email"
 )
 
-// 邮件的三种加密方式。
+// 邮件的三种加密方式
 const (
 	EncryptSSL      = "ssl"      // 建立连接即使用 TLS，通常为 465 端口
 	EncryptStartTLS = "starttls" // 建立连接后升级为 TLS，通常为 587 端口
-	EncryptNone     = "none"     // 不加密。仅在可信内网且发信中继不要求加密时使用
+	EncryptNone     = "none"     // 不加密，仅在可信内网且发信中继不要求加密时使用
 )
 
 // DefaultSilenceMinutes 是静默时间的默认值：同一对象通知过之后 30 分钟内不再重复通知。
@@ -54,7 +54,7 @@ type Email struct {
 	Port        int      `json:"port"`
 	Encryption  string   `json:"encryption"` // ssl、starttls、none，见上述常量
 	User        string   `json:"user"`       // SMTP 登录账号
-	Password    string   `json:"password"`   // 密码或授权码。读取时为空，由 PasswordSet 表示库中是否已设置
+	Password    string   `json:"password"`   // 密码或授权码，读取时为空，由 PasswordSet 表示库中是否已设置
 	PasswordSet bool     `json:"passwordSet"`
 	From        string   `json:"from"` // 发件人地址，未设置时使用登录账号
 	Recipients  []string `json:"recipients"`
@@ -112,6 +112,28 @@ func (s Settings) View() Settings {
 	v.Email.PasswordSet = v.Email.Password != ""
 	v.Email.Password = ""
 	return v
+}
+
+// MaskedWebhooks 返回三个机器人的 Webhook 地址打码后的设置：只保留能认出渠道的平台地址，其后的 key 以 **** 代替。
+// Webhook 地址即凭据，得到地址就能往群里发消息：普通用户查看设置、写操作日志时用它，整串只有管理员可见。
+func (s Settings) MaskedWebhooks() Settings {
+	s.WeCom.Webhook = maskWebhook(ChannelWeCom, s.WeCom.Webhook)
+	s.Feishu.Webhook = maskWebhook(ChannelFeishu, s.Feishu.Webhook)
+	s.DingTalk.Webhook = maskWebhook(ChannelDingTalk, s.DingTalk.Webhook)
+	return s
+}
+
+// maskWebhook 把 Webhook 地址中平台地址之后的部分换成 ****。地址为空时仍为空；不是该平台的地址时整体打码。
+func maskWebhook(channel, hook string) string {
+	if hook == "" {
+		return ""
+	}
+	for _, prefix := range webhookPrefixes[channel] {
+		if len(hook) >= len(prefix) && strings.EqualFold(hook[:len(prefix)], prefix) {
+			return hook[:len(prefix)] + "****"
+		}
+	}
+	return "****"
 }
 
 // Normalize 为未填写的项填充默认值，并去除首尾空白。
@@ -281,17 +303,21 @@ func (s Settings) checkEmail(e Email) error {
 	return nil
 }
 
-// merge 将控制台未重新填写的密钥和密码替换为数据库中的原值：留空表示不修改。更换地址或账号后不沿用。
+// mergeSecrets 将控制台未重新填写的密钥和密码替换为数据库中的原值：留空表示不修改。更换地址或账号后不沿用。
+// 普通用户看到的 Webhook 地址是打码后的，原样提交时（与库中地址的打码形式相同）同样视为未修改。
 func (s *Settings) mergeSecrets(old Settings) {
-	keep := func(cur, prev Bot) Bot {
+	keep := func(channel string, cur, prev Bot) Bot {
+		if cur.Webhook == maskWebhook(channel, prev.Webhook) {
+			cur.Webhook = prev.Webhook
+		}
 		if cur.Secret == "" && cur.Webhook == prev.Webhook {
 			cur.Secret = prev.Secret
 		}
 		return cur
 	}
-	s.WeCom = keep(s.WeCom, old.WeCom)
-	s.Feishu = keep(s.Feishu, old.Feishu)
-	s.DingTalk = keep(s.DingTalk, old.DingTalk)
+	s.WeCom = keep(ChannelWeCom, s.WeCom, old.WeCom)
+	s.Feishu = keep(ChannelFeishu, s.Feishu, old.Feishu)
+	s.DingTalk = keep(ChannelDingTalk, s.DingTalk, old.DingTalk)
 	if s.Email.Password == "" && s.Email.Host == old.Email.Host && s.Email.User == old.Email.User {
 		s.Email.Password = old.Email.Password
 	}
@@ -357,6 +383,7 @@ func (s *Service) Save(ctx context.Context, in Settings) (Settings, error) {
 }
 
 // Test 按给定设置向 channel 发送一条测试消息，验证该渠道是否可用。密钥和密码留空时使用数据库中的值。
+// 发送失败时控制台只看到原因，原始报错写进日志。
 func (s *Service) Test(ctx context.Context, in Settings, channel string) error {
 	old, err := s.load(ctx)
 	if err != nil {
@@ -370,7 +397,8 @@ func (s *Service) Test(ctx context.Context, in Settings, channel string) error {
 	now := s.now()
 	msg := Message{Title: "测试消息", Text: "收到本消息，说明 job-center 的告警通知可发送至该渠道。", OK: true, At: now}
 	if err := in.Send(ctx, s.client, channel, msg); err != nil {
-		return apperr.BadRequest("发送失败：%s", err.Error())
+		s.log.Warn("告警测试消息发送失败", "channel", channel, "err", err)
+		return apperr.BadRequest("发送失败：%s", Reason(err))
 	}
 	s.log.Info("告警测试消息已发送", "channel", channel)
 	return nil

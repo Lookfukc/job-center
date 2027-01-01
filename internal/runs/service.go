@@ -55,7 +55,7 @@ type Service struct {
 	client *executor.Client
 	now    func() time.Time
 
-	// OnFinished 在一次执行结束且数据库更新完成后调用；retried 表示本次执行失败且将重试。用于告警等后续处理。未设置时不调用。
+	// OnFinished 在一次执行结束且数据库更新完成后调用，用于告警等后续处理；retried 表示本次执行失败且将重试。未设置时不调用。
 	OnFinished func(run *model.JobRun, retried bool)
 }
 
@@ -106,7 +106,7 @@ func (s *Service) Finish(ctx context.Context, runID, status, result, errMsg stri
 	return s.finish(ctx, run, status, result, errMsg, model.Time{}, model.Time{})
 }
 
-// finish 将 run 的状态改为 status。只更新尚未结束的执行记录，未更新到记录表示其它路径已将其结束。
+// finish 将 run 的状态改为 status，只更新尚未结束的执行记录；未更新到记录表示其它路径已将其结束。
 // 失联（lost）的执行记录同样更新：迟到的结果即为最终结果，但不再重试，此时已超过重试时机。
 //
 // run 可能是先前读取的旧数据：执行记录的当前状态以事务中加锁后读取的为准（看门狗可能恰在此之前将其标记为失联）。
@@ -187,7 +187,7 @@ func (s *Service) scheduleRetry(tx *gorm.DB, run *model.JobRun, now model.Time) 
 		ID: jobs.NewRunID(), JobID: run.JobID, App: run.App, JobName: run.JobName, Trigger: model.TriggerRetry,
 		Attempt: run.Attempt + 1, RetryOf: run.ID, Status: model.RunQueued, Param: run.Param, TimeoutSec: run.TimeoutSec,
 		Operator: run.Operator, Triggered: now.Add(time.Duration(job.RetryIntervalSec) * time.Second),
-		ShardIndex: run.ShardIndex, ShardTotal: run.ShardTotal, // 分片广播的分片重试时分片号不变
+		ShardIndex: run.ShardIndex, ShardTotal: run.ShardTotal, ShardGroup: run.ShardGroup, // 分片广播的分片重试时分片号不变，仍属于同一次执行
 		DepRunID: run.DepRunID, Propagate: run.Propagate, // 重试沿用原执行的依赖来源，成功后同样触发下游
 	}
 	if err := tx.Create(retry).Error; err != nil {
@@ -240,7 +240,8 @@ func (s *Service) appendLogs(ctx context.Context, runID string, lines []LogLine)
 }
 
 // Kill 人工终止一次执行。排队中尚未下发的执行直接作废；正在执行的执行先修改状态，再通知执行器终止。
-// 已结束的执行不再修改，直接返回。
+// 已结束的执行不再修改，直接返回。是否通知执行器按更新后的记录判断：没更新到记录说明执行已结束或已被
+// 别处终止，不再通知；读取时还在排队、更新前恰好被下发的执行，地址已写入，同样要通知。
 func (s *Service) Kill(ctx context.Context, runID, reason string) (*model.JobRun, error) {
 	if strings.TrimSpace(reason) == "" {
 		reason = "人工终止"
@@ -259,14 +260,19 @@ func (s *Service) Kill(ctx context.Context, runID, reason string) (*model.JobRun
 	if res.Error != nil {
 		return nil, res.Error
 	}
-	if res.RowsAffected == 0 {
-		return s.Get(ctx, runID)
+	fresh, err := s.Get(ctx, runID)
+	if err != nil {
+		return nil, err
 	}
-	if run.Status == model.RunRunning && run.Address != "" {
-		go s.killRemote(run, reason)
+	if res.RowsAffected == 0 {
+		// 读取之后执行已结束或已被别处终止
+		return fresh, nil
+	}
+	if fresh.Address != "" {
+		go s.killRemote(fresh, reason)
 	}
 	s.log.Info("已终止执行", "runId", runID, "reason", reason)
-	return s.Get(ctx, runID)
+	return fresh, nil
 }
 
 // KillRemote 通知执行器终止一次执行。调用方已修改状态，通知失败时仅记录日志。
@@ -463,12 +469,14 @@ func (s *Service) Logs(ctx context.Context, runID string, f LogFilter) ([]model.
 	return rows, err
 }
 
-// Due 返回已到达下发时刻的执行记录，按触发时刻先后排序。
-func (s *Service) Due(ctx context.Context, now time.Time, limit int) ([]model.JobRun, error) {
+// Due 返回已到达下发时刻的执行记录，按触发时刻先后排序。after 不为零时只取排在它之后的记录（接着上一页的末尾往后取）。
+func (s *Service) Due(ctx context.Context, now time.Time, limit int, after model.JobRun) ([]model.JobRun, error) {
+	q := s.db.WithContext(ctx).Where("status = ? AND triggered <= ?", model.RunQueued, model.FromTime(now))
+	if after.ID != "" {
+		q = q.Where("(triggered > ? OR (triggered = ? AND id > ?))", after.Triggered, after.Triggered, after.ID)
+	}
 	var rows []model.JobRun
-	err := s.db.WithContext(ctx).
-		Where("status = ? AND triggered <= ?", model.RunQueued, model.FromTime(now)).
-		Order("triggered, id").Limit(limit).Find(&rows).Error
+	err := q.Order("triggered, id").Limit(limit).Find(&rows).Error
 	return rows, err
 }
 
@@ -514,6 +522,22 @@ func (s *Service) Claim(ctx context.Context, jobID uint64, runID, address string
 	return claimed, err
 }
 
+// SkipQueued 把一条仍在排队中的执行记为已跳过并写明原因，返回是否生效。已经开始执行或已经结束的执行不动。
+func (s *Service) SkipQueued(ctx context.Context, runID, why string) (bool, error) {
+	res := s.db.WithContext(ctx).Model(&model.JobRun{}).
+		Where("id = ? AND status = ?", runID, model.RunQueued).
+		Updates(map[string]any{"status": model.RunSkipped, "error": why, "finished": model.FromTime(s.now()), "lease": 0})
+	if res.Error != nil || res.RowsAffected == 0 {
+		return false, res.Error
+	}
+	if s.OnFinished != nil {
+		if fresh, err := s.Get(ctx, runID); err == nil {
+			s.OnFinished(fresh, false)
+		}
+	}
+	return true, nil
+}
+
 // Extend 为一次执行续租。
 func (s *Service) Extend(ctx context.Context, runID string, lease time.Time) error {
 	return s.db.WithContext(ctx).Model(&model.JobRun{}).
@@ -530,7 +554,7 @@ func (s *Service) HasRunning(ctx context.Context, jobID uint64) (bool, error) {
 }
 
 // Split 将一条排队中的执行按「分片广播」展开为 n 片：自身改为第 0 片，其余 n-1 片由其复制生成，每片一条执行记录。
-// 返回全部分片（下标即分片号）。仅对尚未展开且仍在排队的执行生效：未更新到记录（已被其它路径结束，
+// 返回全部分片（下标即分片号），仅对尚未展开且仍在排队的执行生效：未更新到记录（已被其它路径结束，
 // 或两个中心实例同时为主实例且另一方刚完成展开）时返回 nil。
 func (s *Service) Split(ctx context.Context, run *model.JobRun, n int) ([]model.JobRun, error) {
 	if n < 1 {
@@ -539,7 +563,7 @@ func (s *Service) Split(ctx context.Context, run *model.JobRun, n int) ([]model.
 	var out []model.JobRun
 	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		res := tx.Model(&model.JobRun{}).Where("id = ? AND status = ? AND shard_total = 0", run.ID, model.RunQueued).
-			Updates(map[string]any{"shard_index": 0, "shard_total": n})
+			Updates(map[string]any{"shard_index": 0, "shard_total": n, "shard_group": run.ID})
 		if res.Error != nil {
 			return res.Error
 		}
@@ -553,6 +577,7 @@ func (s *Service) Split(ctx context.Context, run *model.JobRun, n int) ([]model.
 				Attempt: run.Attempt, RetryOf: run.RetryOf, Status: model.RunQueued, Param: run.Param, TimeoutSec: run.TimeoutSec,
 				Operator: run.Operator, Triggered: run.Triggered, ShardIndex: i, ShardTotal: n,
 				DepRunID: run.DepRunID, Propagate: run.Propagate, // 各分片沿用原执行的依赖来源
+				ShardGroup: run.ID, // 各分片同属这一次执行，处理下游依赖时等各片都结束
 			})
 		}
 		if len(shards) > 0 {

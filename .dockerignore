@@ -9,8 +9,12 @@ bin
 Makefile
 docker-compose.yml
 docs
-config.yaml
+# 任意目录下的 config.yaml：本地测试环境（deploy/local-test/config）也有一份
+**/config.yaml
 web/node_modules
 web/dist
 internal/console/dist
 sdk
+# 本机的环境变量和 IDE 配置：.env 里有数据库密码、令牌等，只在本机使用，不进入构建上下文
+.env
+.idea

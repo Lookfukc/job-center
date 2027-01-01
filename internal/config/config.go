@@ -6,7 +6,7 @@
 //	JOB_CENTER_EXECUTOR_TOKEN=… ./job-center           不带 -c：依次查找启动目录下的 config.yaml 与
 //	                                                  /etc/job-center/config.yaml，均不存在时仅使用环境变量
 //
-// 中心的配置共五项：监听地址、数据库地址、管理员账号和密码、执行器令牌。
+// 中心的配置共五项：监听地址、数据库地址、管理员账号和密码、执行器令牌，
 // 其中执行器令牌必须提供；数据库地址未指定时为启动目录下的 SQLite 文件（容器中为 /data 卷），仅运行单个中心实例时适用，
 // 运行多个中心实例时须改用 MySQL 或 PostgreSQL（多个中心实例必须共用同一个数据库）；其余项未指定时使用默认值。
 // 自动注册、时区、日志级别、执行记录保留天数由业务程序决定，写在业务程序的执行器配置中，中心不读取这些项。
@@ -48,11 +48,11 @@ const (
 
 // Config 是 job-center 的运行配置。
 type Config struct {
-	Address       string // HTTP 监听地址。控制台页面、管理接口、执行器接入接口共用该地址
-	Database      string // 数据库地址。未指定时为启动目录下的 SQLite 文件。开头的类型名（sqlite、mysql、postgres）决定数据库类型，见 ParseDatabase
-	AdminUser     string // 管理员用户名，统一按小写保存。仅在库中没有任何管理员时用于创建第一个管理员
-	AdminPassword string // 管理员密码，同上。用户名和密码均只要求非空且不含空白字符
-	ExecutorToken string // 执行器令牌。执行器调用中心、中心调用执行器时均须携带，两端设置为同一个值
+	Address       string // HTTP 监听地址。控制台页面、管理接口、执行器接入接口共用该地址。
+	Database      string // 数据库地址。未指定时为启动目录下的 SQLite 文件。开头的类型名（sqlite、mysql、postgres）决定数据库类型，见 ParseDatabase。
+	AdminUser     string // 管理员用户名，统一按小写保存。仅在库中没有任何管理员时用于创建第一个管理员。
+	AdminPassword string // 管理员密码，同上。用户名和密码均只要求非空且不含空白字符。
+	ExecutorToken string // 执行器令牌。执行器调用中心、中心调用执行器时均须携带，两端设置为同一个值。
 
 	// File 是所读取配置文件的路径；未使用配置文件（仅用环境变量）时为空串。
 	File string
@@ -222,7 +222,7 @@ func (f file) config() (*Config, error) {
 	if c.Address == "" {
 		c.Address = defaultAddress
 	}
-	// 数据库未指定时为启动目录下的 SQLite 文件。相对路径按启动时所在目录解析，见 ParseDatabase
+	// 数据库未指定时为启动目录下的 SQLite 文件。相对路径按启动时所在目录解析，见 ParseDatabase。
 	if c.Database == "" {
 		c.Database = defaultDatabase
 	}

@@ -48,7 +48,7 @@ const DefaultAddress = ":9700"
 // TokenHeader 是承载执行器令牌的请求头，中心发给执行器、执行器发给中心均使用该请求头。
 const TokenHeader = "X-Job-Center-Token"
 
-// ConfigFromEnv 读取的环境变量。前三项必填，其余未设置时使用默认值。
+// ConfigFromEnv 读取的环境变量：前三项必填，其余未设置时使用默认值。
 const (
 	EnvServer    = "JOB_CENTER_SERVER"             // 调度中心地址，必填
 	EnvApp       = "JOB_CENTER_APP"                // 应用名，必填
@@ -58,19 +58,32 @@ const (
 	EnvName      = "JOB_CENTER_INSTANCE_NAME"      // 实例名，默认为主机名
 	EnvVersion   = "JOB_CENTER_APP_VERSION"        // 业务程序版本，仅用于显示
 
-	// 以下四项是应用在中心侧的设置，随每次心跳上报。同一应用的各实例必须配置为相同的值：
+	// 以下三项是应用在中心侧的设置，随每次心跳上报。同一应用的各实例必须配置为相同的值：
 	// 中心以最后收到的一次心跳为准。
 	EnvAutoCreate    = "JOB_CENTER_AUTO_CREATE"    // 上报的任务自动注册，默认 false
 	EnvTimezone      = "JOB_CENTER_TIMEZONE"       // 应用的定时表达式所用的时区，默认 UTC
 	EnvRetentionDays = "JOB_CENTER_RETENTION_DAYS" // 中心保留该应用执行记录的天数，默认 30；-1 表示永久保留
-	EnvLogLevel      = "JOB_CENTER_LOG_LEVEL"      // 任务日志上报到中心的最低级别：debug、info、warn、error，默认 info
+
+	// 以下两项只在本程序内生效，不上报给中心。
+	EnvLogLevel       = "JOB_CENTER_LOG_LEVEL"        // 任务日志发送到中心的最低级别：debug、info、warn、error，默认 info
+	EnvMaxReportBytes = "JOB_CENTER_MAX_REPORT_BYTES" // 单次推送日志、上报结果的请求体上限，默认 4194304（4 MB）
 )
 
-// 默认值。
+// 默认值
 const (
 	defaultHeartbeat    = 30 * time.Second // 中心未指定心跳间隔时使用
 	defaultShutdownWait = 10 * time.Second // 退出时等待运行中任务的最长时间
 	defaultRetention    = 30               // 未设置时中心保留执行记录的天数
+)
+
+// 单次请求体积上限（Config.MaxReportBytes）的默认值与取值范围
+const (
+	defaultReportBytes = 4 << 20  // 默认 4194304（4 MB）；中心限制 16 MB，这里留有余量
+	minReportBytes     = 64 << 10 // 下限 65536（64 KB）
+	maxReportBytes     = 16 << 20 // 上限 16777216（16 MB）：中心一侧的限制，超了中心会拒收
+
+	// reportBytesRange 是取值范围的提示，报错时附带。
+	reportBytesRange = "可选 65536–16777216，或 64KB–16MB"
 )
 
 // retryHeartbeat 是心跳上报失败后的重试间隔。测试中会调短该值。
@@ -79,7 +92,7 @@ var retryHeartbeat = 10 * time.Second
 // Config 是执行器的配置。
 type Config struct {
 	Center string // 调度中心地址，如 http://job-center:8080
-	App    string // 应用名：字母、数字、点、下划线、连字符，1–63 位。同一程序的各实例使用相同的名称
+	App    string // 应用名：字母、数字、点、下划线、连字符，1–63 位，点不能连续出现或放在首尾。同一程序的各实例使用相同的名称。
 	Token  string // 执行器令牌，与中心的 executor_token 相同
 
 	Address   string // 执行器的监听地址；为空时使用 DefaultAddress
@@ -91,17 +104,24 @@ type Config struct {
 	//（原因注明执行器关闭），中心按任务的重试设置处理。默认 10 秒。
 	ShutdownTimeout time.Duration
 
-	// 以下四项是应用在中心侧的设置，随每次心跳上报给中心，可在控制台查看和修改。
+	// 以下三项是应用在中心侧的设置，随每次心跳上报给中心，可在控制台查看和修改。
 	// 同一应用的各实例必须配置为相同的值：中心以最后收到的一次心跳为准。
 
-	// AutoCreate 表示执行器上报的任务在中心尚不存在时，由中心自动注册。未开启时须在控制台逐个创建
+	// AutoCreate 表示执行器上报的任务在中心尚不存在时，由中心自动注册。未开启时须在控制台逐个创建。
 	AutoCreate bool
-	// Timezone 是应用的定时表达式所用的时区（如 Asia/Shanghai）。为空表示 UTC
+	// Timezone 是应用的定时表达式所用的时区（如 Asia/Shanghai）。为空表示 UTC。
 	Timezone string
-	// RetentionDays 是中心保留该应用执行记录和日志的天数，到期后自动清理。0 使用默认的 30 天，-1 表示永久保留
+	// RetentionDays 是中心保留该应用执行记录和日志的天数，到期后自动清理。0 使用默认的 30 天，-1 表示永久保留。
 	RetentionDays int
-	// LogLevel 是任务日志上报到中心的最低级别：debug、info、warn、error 及更高的级别。为空表示 info
+
+	// LogLevel 是任务日志发送到中心的最低级别：debug、info、warn、error。为空表示 info。
+	// 该设置只在本程序内过滤日志，不上报给中心。
 	LogLevel string
+
+	// MaxReportBytes 是单次向中心推送日志、上报结果时请求体的上限：日志特别多时按这个大小分批推送。
+	// 取值 65536–16777216（64KB–16MB），16 MB 是中心一侧的限制，超了中心会拒收；0 使用默认的 4194304（4 MB）。
+	// 只在本程序内生效，不上报给中心。配置文件和环境变量中还可带单位写（如 512KB、1.5MB），见 ConfigFromMap。
+	MaxReportBytes int
 
 	// Disabled 为 true 时关闭执行器，对应配置项 enabled: false：不连接中心、不监听端口，注册的任务不生效。
 	// New 对此配置返回错误；包级 Run、Start、Attach 仍等待至程序退出后返回。
@@ -110,10 +130,11 @@ type Config struct {
 	Logger *slog.Logger // SDK 自身的日志器；为空时使用 slog.Default()
 
 	// 环境变量中的布尔值、数字格式非法时先记录原文，New 时连同变量名一并报出
-	rawAutoCreate    string
-	rawRetentionDays string
-	rawLogLevel      string
-	minLevel         slog.Level // LogLevel 对应的 slog 级别，由 New 计算
+	rawAutoCreate     string
+	rawRetentionDays  string
+	rawLogLevel       string
+	rawMaxReportBytes string     // JOB_CENTER_MAX_REPORT_BYTES 的原文（可带单位，如 512KB），由 New 解析
+	minLevel          slog.Level // LogLevel 对应的 slog 级别，由 New 计算
 }
 
 // ConfigFromEnv 从环境变量读取配置，未设置的项留空（由 New 填充默认值）。
@@ -156,6 +177,9 @@ func ConfigFromEnv() Config {
 			c.rawLogLevel = v
 		}
 	}
+	if v, ok := envValue(EnvMaxReportBytes); ok {
+		c.rawMaxReportBytes = v
+	}
 	return c
 }
 
@@ -187,7 +211,7 @@ func (c *Config) normalize() error {
 
 	c.App = strings.TrimSpace(c.App)
 	if !validName(c.App) {
-		return fmt.Errorf("应用名 %q 不合法：应由字母、数字、点、下划线、连字符组成，长度 1–63 位", c.App)
+		return fmt.Errorf("应用名 %q 不合法：应由字母、数字、点、下划线、连字符组成，长度 1–63 位，点不能连续出现或放在首尾", c.App)
 	}
 
 	c.Token = strings.TrimSpace(c.Token)
@@ -208,6 +232,15 @@ func (c *Config) normalize() error {
 	if c.rawLogLevel != "" {
 		return fmt.Errorf("%s 取值非法：%q（可选 debug、info、warn、error）", EnvLogLevel, c.rawLogLevel)
 	}
+	// 单次请求的体积上限：环境变量可带单位（如 512KB），原文在此解析，报错时连同变量名一并报出
+	if c.rawMaxReportBytes != "" {
+		n, ok := parseByteSize(c.rawMaxReportBytes)
+		if !ok {
+			return fmt.Errorf("%s 取值非法：%q（纯数字按字节，也可带单位写 512KB、4MB、16MB；%s）",
+				EnvMaxReportBytes, c.rawMaxReportBytes, reportBytesRange)
+		}
+		c.MaxReportBytes = int(n)
+	}
 	c.Timezone = strings.TrimSpace(c.Timezone)
 	if c.Timezone != "" {
 		if _, err := time.LoadLocation(c.Timezone); err != nil {
@@ -219,6 +252,15 @@ func (c *Config) normalize() error {
 	}
 	if c.RetentionDays < -1 || c.RetentionDays > 3650 {
 		return fmt.Errorf("Config.RetentionDays 取值非法：%d，应为 -1（永久保留）或 1–3650", c.RetentionDays)
+	}
+	if c.MaxReportBytes == 0 {
+		c.MaxReportBytes = defaultReportBytes
+	}
+	if c.MaxReportBytes < minReportBytes || c.MaxReportBytes > maxReportBytes {
+		if c.rawMaxReportBytes != "" {
+			return fmt.Errorf("%s 取值非法：%q，即 %d 字节（%s）", EnvMaxReportBytes, c.rawMaxReportBytes, c.MaxReportBytes, reportBytesRange)
+		}
+		return fmt.Errorf("Config.MaxReportBytes 取值非法：%d，应为 65536–16777216（64KB–16MB）", c.MaxReportBytes)
 	}
 	switch c.LogLevel = strings.ToLower(strings.TrimSpace(c.LogLevel)); c.LogLevel {
 	case "":
@@ -266,9 +308,10 @@ func (c *Config) normalize() error {
 	return nil
 }
 
-// validName 校验应用名、任务名，规则与中心一致。
+// validName 校验应用名、任务名，规则与中心一致。点不能连续出现，也不能放在开头和结尾：
+// a..b、.a、a. 这类名字容易看错，也不像 Java 包名和类名的写法。
 func validName(name string) bool {
-	if len(name) == 0 || len(name) > 63 {
+	if len(name) == 0 || len(name) > 63 || name[0] == '.' || name[len(name)-1] == '.' || strings.Contains(name, "..") {
 		return false
 	}
 	for i := 0; i < len(name); i++ {

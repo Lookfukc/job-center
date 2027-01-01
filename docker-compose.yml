@@ -13,7 +13,7 @@ services:
   job-center:
     # 已发布的镜像。升级时修改版本号。所在网络无法拉取时，先在可访问的机器上拉取，
     # 通过 docker save / docker load 迁移，或推送到自有仓库后将此处替换为自有地址
-    image: ghcr.io/lookfukc/job-center:0.7.0
+    image: ghcr.io/lookfukc/job-center:0.7.1
     container_name: job-center
     restart: unless-stopped
     # 收到退出信号后先处理完在途请求、释放调度主实例的锁，最多等待 15 秒

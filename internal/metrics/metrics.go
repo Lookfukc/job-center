@@ -134,9 +134,9 @@ func (m *Metrics) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	var b strings.Builder
 	p := &printer{b: &b}
 
-	p.header("job_center_build_info", "gauge", "版本信息。")
+	p.header("job_center_build_info", "gauge", "版本信息")
 	p.value("job_center_build_info", labels("version", m.version, "go", runtime.Version(), "os", runtime.GOOS, "arch", runtime.GOARCH), 1)
-	p.header("job_center_uptime_seconds", "gauge", "进程启动至今的时长。")
+	p.header("job_center_uptime_seconds", "gauge", "进程启动至今的时长")
 	p.value("job_center_uptime_seconds", "", now.Sub(m.started).Seconds())
 	m.writeProcess(p)
 	m.writeMemory(p, now)
@@ -152,15 +152,15 @@ func (m *Metrics) writeProcess(p *printer) {
 	var ms runtime.MemStats
 	runtime.ReadMemStats(&ms)
 	threads, _ := runtime.ThreadCreateProfile(nil)
-	p.header("go_goroutines", "gauge", "协程数。")
+	p.header("go_goroutines", "gauge", "协程数")
 	p.value("go_goroutines", "", float64(runtime.NumGoroutine()))
-	p.header("go_threads", "gauge", "系统线程数。")
+	p.header("go_threads", "gauge", "系统线程数")
 	p.value("go_threads", "", float64(threads))
-	p.header("go_memstats_alloc_bytes", "gauge", "堆上正在使用的字节数。")
+	p.header("go_memstats_alloc_bytes", "gauge", "堆上正在使用的字节数")
 	p.value("go_memstats_alloc_bytes", "", float64(ms.Alloc))
-	p.header("go_memstats_sys_bytes", "gauge", "从系统获取的字节数。")
+	p.header("go_memstats_sys_bytes", "gauge", "从系统获取的字节数")
 	p.value("go_memstats_sys_bytes", "", float64(ms.Sys))
-	p.header("go_gc_runs_total", "counter", "进程启动以来垃圾回收的次数。")
+	p.header("go_gc_runs_total", "counter", "进程启动以来垃圾回收的次数")
 	p.value("go_gc_runs_total", "", float64(ms.NumGC))
 }
 
@@ -169,37 +169,37 @@ func (m *Metrics) writeMemory(p *printer, now time.Time) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	p.header("job_center_runs_total", "counter", "进程启动以来结束的执行次数，按应用、状态、触发方式划分。")
+	p.header("job_center_runs_total", "counter", "进程启动以来结束的执行次数，按应用、状态、触发方式划分")
 	each(m.runs, func(k runKey) string { return k.app + "\x00" + k.status + "\x00" + k.trigger }, func(k runKey, v uint64) {
 		p.value("job_center_runs_total", labels("app", k.app, "status", k.status, "trigger", k.trigger), float64(v))
 	})
-	p.header("job_center_run_duration_seconds", "histogram", "单次执行的耗时（秒），按应用划分。")
+	p.header("job_center_run_duration_seconds", "histogram", "单次执行的耗时（秒），按应用划分")
 	each(m.duration, same, func(app string, h *histogram) { p.histogram("job_center_run_duration_seconds", "app", app, h) })
 
-	p.header("job_center_alerts_total", "counter", "进程启动以来记录的告警，按类型和状态划分。记录时计一次 pending，每次发送完成后再按最终状态计一次。")
+	p.header("job_center_alerts_total", "counter", "进程启动以来记录的告警，按类型和状态划分；记录时计一次 pending，每次发送完成后再按最终状态计一次。")
 	each(m.alerts, func(k alertKey) string { return k.kind + "\x00" + k.status }, func(k alertKey, v uint64) {
 		p.value("job_center_alerts_total", labels("kind", k.kind, "status", k.status), float64(v))
 	})
 
-	p.header("job_center_http_requests_total", "counter", "进程启动以来处理的请求，按路由模板和状态码类别划分。")
+	p.header("job_center_http_requests_total", "counter", "进程启动以来处理的请求，按路由模板和状态码类别划分")
 	each(m.requests, func(k requestKey) string { return k.route + "\x00" + k.class }, func(k requestKey, v uint64) {
 		p.value("job_center_http_requests_total", labels("route", k.route, "status", k.class), float64(v))
 	})
-	p.header("job_center_http_request_duration_seconds", "histogram", "单个请求的耗时（秒），按路由模板划分。")
+	p.header("job_center_http_request_duration_seconds", "histogram", "单个请求的耗时（秒），按路由模板划分")
 	each(m.latency, same, func(route string, h *histogram) {
 		p.histogram("job_center_http_request_duration_seconds", "route", route, h)
 	})
 
-	p.header("job_center_scheduler_leader", "gauge", "当前实例是否为调度主实例（1 表示是）。")
+	p.header("job_center_scheduler_leader", "gauge", "当前实例是否为调度主实例（1 表示是）")
 	leader := m.leader != nil && m.leader()
 	p.value("job_center_scheduler_leader", "", boolNum(leader))
-	p.header("job_center_scheduler_last_tick_seconds", "gauge", "调度主实例最近一拍距当前的时间（秒）。非主实例输出 0；该值持续增长说明调度已阻塞。")
+	p.header("job_center_scheduler_last_tick_seconds", "gauge", "调度主实例最近一拍距当前的时间（秒），非主实例输出 0；该值持续增长说明调度已阻塞。")
 	var age float64
 	if leader && !m.lastTick.IsZero() {
 		age = now.Sub(m.lastTick).Seconds()
 	}
 	p.value("job_center_scheduler_last_tick_seconds", "", age)
-	p.header("job_center_scheduler_ticks_total", "counter", "进程启动以来调度执行的拍数，按结果划分。")
+	p.header("job_center_scheduler_ticks_total", "counter", "进程启动以来调度执行的拍数，按结果划分")
 	each(m.ticks, same, func(result string, v uint64) {
 		p.value("job_center_scheduler_ticks_total", labels("result", result), float64(v))
 	})
@@ -213,7 +213,7 @@ func (m *Metrics) writeDB(p *printer, ctx context.Context, now time.Time) {
 	}
 	if sqlDB, err := m.db.DB(); err == nil {
 		st := sqlDB.Stats()
-		p.header("job_center_db_connections", "gauge", "数据库连接数。")
+		p.header("job_center_db_connections", "gauge", "数据库连接数")
 		p.value("job_center_db_connections", labels("state", "in_use"), float64(st.InUse))
 		p.value("job_center_db_connections", labels("state", "idle"), float64(st.Idle))
 	}
@@ -256,19 +256,19 @@ func (m *Metrics) writeDB(p *printer, ctx context.Context, now time.Time) {
 		FROM instances GROUP BY app`, model.FromTime(now.Add(-m.liveAfter))).Scan(&instRows).Error)
 	fail(db.Raw(`SELECT status, COUNT(*) AS total FROM alert_events WHERE created >= ? GROUP BY status`, model.FromTime(now.Add(-24*time.Hour))).Scan(&alertRows).Error)
 
-	p.header("job_center_db_up", "gauge", "抓取指标时数据库是否可访问（1 表示可访问）。")
+	p.header("job_center_db_up", "gauge", "抓取指标时数据库是否可访问（1 表示可访问）")
 	p.value("job_center_db_up", "", boolNum(ok))
 	if !ok {
 		return
 	}
 
-	p.header("job_center_jobs", "gauge", "任务数，按应用和状态划分。enabled：已启用；disabled：已停用；missing：代码中已不存在。")
+	p.header("job_center_jobs", "gauge", "任务数，按应用和状态划分：enabled：已启用；disabled：已停用；missing：代码中已不存在。")
 	for _, r := range jobRows {
 		p.value("job_center_jobs", labels("app", r.App, "state", "enabled"), float64(r.Enabled))
 		p.value("job_center_jobs", labels("app", r.App, "state", "disabled"), float64(r.Total-r.Enabled-r.Missing))
 		p.value("job_center_jobs", labels("app", r.App, "state", "missing"), float64(r.Missing))
 	}
-	p.header("job_center_runs_active", "gauge", "尚未结束的执行数，按应用和状态划分。")
+	p.header("job_center_runs_active", "gauge", "尚未结束的执行数，按应用和状态划分")
 	var pending, failed int64
 	overdue := map[string]int64{}
 	for _, r := range runRows {
@@ -277,9 +277,9 @@ func (m *Metrics) writeDB(p *printer, ctx context.Context, now time.Time) {
 			overdue[r.App] = r.Overdue
 		}
 	}
-	p.header("job_center_runs_overdue", "gauge", "创建超过一分钟仍未下发的执行数，按应用划分。该值持续不为 0 说明执行器处理能力不足。")
+	p.header("job_center_runs_overdue", "gauge", "创建超过一分钟仍未下发的执行数，按应用划分；该值持续不为 0 说明执行器处理能力不足。")
 	each(overdue, same, func(app string, n int64) { p.value("job_center_runs_overdue", labels("app", app), float64(n)) })
-	p.header("job_center_executors", "gauge", "执行器实例数，按应用划分。live：最近有心跳；offline：长时间未上报心跳。")
+	p.header("job_center_executors", "gauge", "执行器实例数，按应用划分：live：最近有心跳；offline：长时间未上报心跳。")
 	for _, r := range instRows {
 		p.value("job_center_executors", labels("app", r.App, "state", "live"), float64(r.Live))
 		p.value("job_center_executors", labels("app", r.App, "state", "offline"), float64(r.Total-r.Live))
@@ -292,9 +292,9 @@ func (m *Metrics) writeDB(p *printer, ctx context.Context, now time.Time) {
 			failed = r.Total
 		}
 	}
-	p.header("job_center_alerts_pending", "gauge", "尚未发送的告警数。")
+	p.header("job_center_alerts_pending", "gauge", "尚未发送的告警数")
 	p.value("job_center_alerts_pending", "", float64(pending))
-	p.header("job_center_alerts_failed_last_day", "gauge", "最近 24 小时发送失败的告警数。")
+	p.header("job_center_alerts_failed_last_day", "gauge", "最近 24 小时发送失败的告警数")
 	p.value("job_center_alerts_failed_last_day", "", float64(failed))
 }
 

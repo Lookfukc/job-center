@@ -57,7 +57,7 @@ var permRoutes = map[string]string{
 
 	"GET /operation-logs": model.PermAuditView,
 
-	// 概览和报表都调用该接口：持有概览或报表任一「查看」权限即可，下方单独判断
+	// 概览和报表都调用该接口：持有概览或报表任一「查看」权限即可，下方单独判断。
 	"GET /stats/runs": model.PermReportView,
 }
 
@@ -65,7 +65,7 @@ var permRoutes = map[string]string{
 // 本中间件用于拦截直接调用接口的请求。
 func (a *API) requirePerm() gin.HandlerFunc {
 	return func(c *gin.Context) {
-		// FullPath 包含路由组前缀（/api/v1/jobs），表中记录的是组内路径
+		// FullPath 包含路由组前缀（/api/v1/jobs），表中记录的是组内路径。
 		route := c.Request.Method + " " + strings.TrimPrefix(c.FullPath(), "/api/v1")
 		perm := permRoutes[route]
 		if perm == "" {
@@ -103,9 +103,10 @@ func denyApp(c *gin.Context, admin *model.Admin, app string) {
 	respond.Fail(c, nil, apperr.New(http.StatusForbidden, "没有权限：应用 %s", app))
 }
 
-// ownsApp 判断当前用户是否有权访问该应用；无权时已返回错误响应。
+// ownsApp 判断当前用户是否有权访问该应用；无权时已返回错误响应。有权时把应用记在请求里，操作日志按它归属到应用。
 func ownsApp(c *gin.Context, admin *model.Admin, app string) bool {
 	if admin.SeesApp(app) {
+		c.Set(appKey, app)
 		return true
 	}
 	denyApp(c, admin, app)

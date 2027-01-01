@@ -44,8 +44,28 @@
   }
 }
 
+// 连线的样例
+.deps-line {
+  display: inline-block;
+  width: 18px;
+  flex: none;
+
+  // 未生效的声明：虚线
+  &.is-pending {
+    height: 0;
+    border-top: 2px dashed var(--tl-warn);
+  }
+}
+
 .deps-chart {
   width: 100%;
+
+  // 窗口较窄时图表比绘图区宽（见 MIN_SCALE），横向滚动查看
+  overflow-x: auto;
+}
+
+.deps-chart-inner {
+  position: relative;
 }
 
 // 详情中的上游、下游列表

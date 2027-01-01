@@ -6,7 +6,7 @@ import (
 	"strings"
 )
 
-// 上一次执行尚未结束、下一次触发时间已到时的处理策略。
+// 上一次执行尚未结束、下一次触发时间已到时的处理策略
 const (
 	BlockSerial  = "serial"  // 排队：等待上一次执行结束后再执行
 	BlockDiscard = "discard" // 丢弃：本次不执行
@@ -42,15 +42,17 @@ func ValidRouteStrategy(s string) bool {
 //
 // 各项含义见 Job 的同名列。字符串和数字为 0 的项表示「未指定」，按默认值处理。
 type JobDecl struct {
-	Title            string `json:"title,omitempty"`
-	Description      string `json:"description,omitempty"`
-	Cron             string `json:"cron,omitempty"`
-	Param            string `json:"param,omitempty"`
-	TimeoutSec       int    `json:"timeoutSec,omitempty"`
-	BlockStrategy    string `json:"blockStrategy,omitempty"`
-	RouteStrategy    string `json:"routeStrategy,omitempty"`
-	RetryCount       int    `json:"retryCount,omitempty"`
-	RetryIntervalSec int    `json:"retryIntervalSec,omitempty"`
+	Title            string   `json:"title,omitempty"`
+	Description      string   `json:"description,omitempty"`
+	Cron             string   `json:"cron,omitempty"`
+	Param            string   `json:"param,omitempty"`
+	TimeoutSec       int      `json:"timeoutSec,omitempty"`
+	BlockStrategy    string   `json:"blockStrategy,omitempty"`
+	RouteStrategy    string   `json:"routeStrategy,omitempty"`
+	RetryCount       int      `json:"retryCount,omitempty"`
+	RetryIntervalSec int      `json:"retryIntervalSec,omitempty"`
+	Upstream         []string `json:"upstream,omitempty"` // 上游任务名（须与本任务属于同一个应用）：上游执行成功后触发本任务
+	DepMode          string   `json:"depMode,omitempty"`  // 依赖触发方式：all（全部上游成功后才触发，默认）或 any（任一上游成功即触发）
 }
 
 // JobSpec 是执行器上报任务清单中的一项：任务名及其设置。
@@ -72,6 +74,8 @@ type JobOverrides struct {
 	RouteStrategy    *string `json:"routeStrategy,omitempty"`
 	RetryCount       *int    `json:"retryCount,omitempty"`
 	RetryIntervalSec *int    `json:"retryIntervalSec,omitempty"`
+	Upstream         bool    `json:"upstream,omitempty"` // 上游任务在控制台修改过：此后上游不随代码中的声明变化
+	DepMode          bool    `json:"depMode,omitempty"`  // 触发方式在控制台修改过：此后触发方式不随代码中的声明变化
 }
 
 // Fields 是全部可设置的项的名称，顺序固定，供控制台和日志使用。
@@ -215,6 +219,12 @@ func (o JobOverrides) Changed() []string {
 			out = append(out, f)
 		}
 	}
+	if o.Upstream {
+		out = append(out, "upstream") // 依赖不是设置项，排在最后
+	}
+	if o.DepMode {
+		out = append(out, "depMode")
+	}
 	return out
 }
 
@@ -243,6 +253,22 @@ func (d JobDecl) Validate() error {
 	}
 	if d.RetryIntervalSec < 0 || d.RetryIntervalSec > 3600 {
 		return fmt.Errorf("重试间隔取值范围是 0–3600 秒")
+	}
+	if len(d.Upstream) > MaxUpstream {
+		return fmt.Errorf("上游任务最多 %d 个", MaxUpstream)
+	}
+	seen := make(map[string]bool, len(d.Upstream))
+	for _, u := range d.Upstream {
+		if !ValidJobName(u) {
+			return fmt.Errorf("上游任务名不合法：%s（%s）", u, NameRule)
+		}
+		if seen[u] {
+			return fmt.Errorf("上游任务重复：%s", u)
+		}
+		seen[u] = true
+	}
+	if d.DepMode != "" && !ValidDepMode(d.DepMode) {
+		return fmt.Errorf("依赖触发方式取值非法：%q（可选 %s、%s）", d.DepMode, DepAll, DepAny)
 	}
 	return nil
 }

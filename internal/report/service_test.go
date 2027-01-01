@@ -477,12 +477,17 @@ func TestSendFailureRecorded(t *testing.T) {
 	if _, err := h.svc.alerts.Save(ctx, alert.Settings{Email: email}); err != nil {
 		t.Fatal(err)
 	}
-	if res := h.svc.SendNow(ctx); res.Err == nil || !strings.HasPrefix(res.Err.Error(), "无法连接 127.0.0.1:1：") {
+	res := h.svc.SendNow(ctx)
+	if res.Err == nil || !strings.HasPrefix(res.Err.Error(), "连接 SMTP 服务器失败：") {
 		t.Fatalf("应返回连接失败的原因，实际 %v", res.Err)
 	}
 	view, _ := h.svc.View(ctx)
-	if !strings.HasPrefix(view.LastError, "无法连接 127.0.0.1:1：") || !view.LastSentAt.IsZero() {
+	if !strings.HasPrefix(view.LastError, "连接 SMTP 服务器失败：") || !view.LastSentAt.IsZero() {
 		t.Errorf("失败记录不正确: lastError=%q lastSentAt=%s", view.LastError, view.LastSentAt)
+	}
+	// 记下的原因是给人看的，不带原始报错里的服务器地址
+	if want := alert.Reason(res.Err); view.LastError != want || strings.Contains(want, "127.0.0.1") {
+		t.Errorf("最近错误应是给人看的原因 %q，实际 %q", want, view.LastError)
 	}
 }
 

@@ -27,7 +27,7 @@ import java.util.function.Supplier;
 final class FakeCenter {
     static final String HEARTBEAT = "/api/v1/executor/heartbeat";
 
-    /** 执行器发来的一个请求。 */
+    /** 执行器发来的一个请求 */
     static final class Request {
         final String method;
         final String path;
@@ -68,7 +68,7 @@ final class FakeCenter {
         }
     }
 
-    /** 一个接口的应答方式。 */
+    /** 一个接口的应答方式 */
     interface Responder {
         Response reply(Request request);
     }
@@ -97,8 +97,10 @@ final class FakeCenter {
     private final HttpServer server;
     private final List<Request> requests = new CopyOnWriteArrayList<>();
     private final Map<String, Responder> responders = new ConcurrentHashMap<>();
-    /** 心跳应答中要求的间隔秒数。 */
+    /** 心跳应答中要求的间隔秒数 */
     volatile int heartbeatSec = 30;
+    /** 心跳应答中的中心版本号；null 表示应答不带 version（0.7.1 之前的中心）。 */
+    volatile String version;
 
     FakeCenter() throws IOException {
         server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
@@ -154,7 +156,7 @@ final class FakeCenter {
         return out;
     }
 
-    /** 某次执行被中心接收的 report。 */
+    /** 某次执行被中心接收的 report */
     List<Map<String, Object>> successfulReports(String runId) {
         List<Map<String, Object>> out = new ArrayList<>();
         for (Request r : requestsTo("/executor/runs/" + runId + "/report")) {
@@ -165,7 +167,7 @@ final class FakeCenter {
         return out;
     }
 
-    /** 某次执行单独推送的日志行（不含随结果上报的）。 */
+    /** 某次执行单独推送的日志行（不含随结果上报的） */
     List<Map<String, Object>> pushedLines(String runId) {
         List<Map<String, Object>> out = new ArrayList<>();
         for (Request r : requestsTo("/executor/runs/" + runId + "/logs")) {
@@ -183,7 +185,7 @@ final class FakeCenter {
         return out;
     }
 
-    /** 上报结果时随正文携带的日志（键为 logs）。 */
+    /** 上报结果时随正文携带的日志（键为 logs） */
     static List<Map<String, Object>> linesOf(Map<String, Object> body) {
         return linesOf(body, "logs");
     }
@@ -283,7 +285,12 @@ final class FakeCenter {
             }
         }
         if (req.path.endsWith(HEARTBEAT)) {
-            return Response.ok(Collections.singletonMap("heartbeatSec", (long) heartbeatSec));
+            Map<String, Object> data = new LinkedHashMap<>();
+            data.put("heartbeatSec", (long) heartbeatSec);
+            if (version != null) {
+                data.put("version", version);
+            }
+            return Response.ok(data);
         }
         return Response.OK;
     }

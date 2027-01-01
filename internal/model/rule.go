@@ -3,11 +3,12 @@ package model
 import (
 	"errors"
 	"fmt"
+	"strings"
 	"unicode"
 )
 
 // NameRule 是应用名、任务名的规则说明，用于错误信息。
-const NameRule = "字母、数字、点、下划线、连字符，1–63 位"
+const NameRule = "字母、数字、点、下划线、连字符，1–63 位，点不能连续出现或放在首尾"
 
 // AccountRule 是管理员用户名和密码的规则说明，用于错误信息。
 const AccountRule = "不可为空，不可包含空白字符"
@@ -16,8 +17,9 @@ const AccountRule = "不可为空，不可包含空白字符"
 const MaxAdminUserBytes = 63
 
 // ValidName 判断应用名、任务名是否合法：字母、数字、点、下划线、连字符，1–63 位。
+// 点不能连续出现，也不能放在开头和结尾：a..b、.a、a. 这类名字容易看错，也不像 Java 包名和类名的写法。
 func ValidName(name string) bool {
-	if len(name) == 0 || len(name) > 63 {
+	if len(name) == 0 || len(name) > 63 || name[0] == '.' || name[len(name)-1] == '.' || strings.Contains(name, "..") {
 		return false
 	}
 	for i := 0; i < len(name); i++ {

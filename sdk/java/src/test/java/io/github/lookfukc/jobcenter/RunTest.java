@@ -273,6 +273,49 @@ class RunTest {
     }
 
     @Test
+    void logsTooBigForOneRequestAreChunkedFromTheStartAndTheReportKeepsHeadAndTail() {
+        List<Run.LogLine> lines = new ArrayList<>();
+        for (int i = 0; i < 100; i++) {
+            lines.add(new Run.LogLine(LogFormat.now(), "info", "line-" + i));
+        }
+        int base = 300;
+        int total = base + Run.logSize(lines);
+        assertTrue(Run.fitForReport(lines, base, total) == lines, "放得下时原样返回");
+        assertTrue(Run.fitForReport(Collections.<Run.LogLine>emptyList(), base, 1).isEmpty());
+        // 分批：取出的行加上 base 不超过上限，再多一行就超过
+        int budget = 600;
+        int n = Run.chunkSize(lines, base, budget);
+        assertTrue(n > 1, "600 字节至少放下几行，实际 " + n);
+        assertTrue(base + Run.logSize(lines.subList(0, n)) <= budget);
+        assertTrue(base + Run.logSize(lines.subList(0, n + 1)) > budget);
+        assertEquals(100, Run.chunkSize(lines, base, total), "上限恰好容纳全部时全部取出");
+        assertEquals(1, Run.chunkSize(lines, base, base + 1), "第一行就放不下时也取出一行，避免原地打转");
+        // 放不下：保留开头和结尾各一部分，中间用一行说明代替，体积不超过上限
+        List<Run.LogLine> kept = Run.fitForReport(lines, base, budget);
+        assertTrue(base + Run.logSize(kept) <= budget,
+                "终报体积 " + (base + Run.logSize(kept)) + " 应不超过 " + budget);
+        int marker = -1;
+        for (int i = 0; i < kept.size(); i++) {
+            if ("warn".equals(kept.get(i).level)) {
+                marker = i;
+            }
+        }
+        assertTrue(marker > 0 && marker < kept.size() - 1, "说明行应在开头和结尾之间: " + messages(kept));
+        List<String> texts = messages(kept);
+        int head = marker;
+        int tail = kept.size() - marker - 1;
+        assertEquals("中间省略 " + (100 - head - tail) + " 行日志（保留开头 " + head + " 行、结尾 " + tail + " 行）",
+                texts.get(marker));
+        List<String> expect = new ArrayList<>(messages(lines.subList(0, head)));
+        expect.add(texts.get(marker));
+        expect.addAll(messages(lines.subList(100 - tail, 100)));
+        assertEquals(expect, texts, "保留的是开头和结尾的原始行，顺序不变");
+        // 请求体中每行按带逗号估算，与实际写出的 JSON 相差不过方括号和一个逗号
+        int written = utf8(Json.write(Run.toMaps(lines)));
+        assertEquals(Run.logSize(lines) + 1, written, "估算 " + Run.logSize(lines) + "，实际 " + written);
+    }
+
+    @Test
     void cancellingSetsTheFlagAndInterruptsTheJobsThread() throws Exception {
         final Run r = new Run("r-c", "demo", job("j"), "j", "", 0, 0);
         final CountDownLatch interrupted = new CountDownLatch(1);

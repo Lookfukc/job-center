@@ -4,7 +4,7 @@ export interface LoginPayload {
   password: string;
 }
 
-// 用户在接口中的表示。管理员拥有全部权限、可查看全部应用；普通用户仅可执行勾选的功能、仅可查看被授权的应用
+// 用户在接口中的表示。管理员拥有全部权限、可查看全部应用；普通用户仅可执行勾选的功能、仅可查看被授权的应用。
 export interface AdminProfile {
   id: string;
   userName: string;
@@ -16,7 +16,7 @@ export interface AdminProfile {
   updatedAt: string | null;
 }
 
-// 新建、修改用户时提交的内容。修改时未指定的项保持不变
+// 新建、修改用户时提交的内容。修改时未指定的项保持不变。
 export interface UserInput {
   userName?: string;
   /** 新建时必填 */

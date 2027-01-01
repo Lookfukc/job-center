@@ -1,4 +1,4 @@
-// 接入 job-center 的最小示例：两个任务，一个每 10 秒执行一次，一个仅支持手动执行。
+// 接入 job-center 的最小示例：两个独立任务（一个每 10 秒执行一次，一个仅支持手动执行），加一个由上游触发、不定时的任务。
 //
 // 先启动调度中心，再设置环境变量后运行：
 //
@@ -71,6 +71,18 @@ func init() {
 				return "", err
 			}
 			return "你好，" + name, nil
+		},
+	})
+	// 由上游触发，不定时：tick 每次执行成功后跟着执行一次；tick 失败时本任务记「已跳过」，不执行。
+	// 上游按任务名声明，须是同一应用内的任务。声明随心跳上报给中心，在中心的「依赖关系」页上可以看到这条连线。
+	jobcenter.MustRegister(jobcenter.Job{
+		Name:     "summary",
+		Title:    "汇总",
+		Upstream: []string{"tick"},
+		DepMode:  jobcenter.DepAll, // 全部上游都成功才触发；这是默认值，可省略
+		Run: func(ctx context.Context) (string, error) {
+			jobcenter.Logger(ctx).Info("上游执行成功，开始汇总")
+			return "已汇总", nil
 		},
 	})
 }

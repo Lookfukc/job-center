@@ -265,6 +265,7 @@ export default function Audit() {
                 { key: "module", label: "模块", children: moduleName(current.module) },
                 { key: "operation", label: "操作类型", children: operationName(current.operation) },
                 { key: "description", label: "说明", children: current.description },
+                ...(current.app ? [{ key: "app", label: "应用", children: current.app }] : []),
                 { key: "request", label: "请求", children: `${current.method} ${current.path}` },
                 { key: "status", label: "响应码", children: <Chip tone={toneOf(current.status)}>{current.status}</Chip> },
                 ...(current.errorMsg ? [{ key: "error", label: "失败原因", children: current.errorMsg }] : []),
@@ -272,21 +273,8 @@ export default function Audit() {
                 { key: "cost", label: "耗时", children: `${current.costMs} ms` },
               ]}
             />
-            <div style={{ margin: "16px 0 8px", fontWeight: 600 }}>请求参数</div>
-            <pre
-              style={{
-                margin: 0,
-                padding: 12,
-                borderRadius: 8,
-                background: "var(--tl-elevated-bg)",
-                fontSize: 12,
-                lineHeight: 1.6,
-                whiteSpace: "pre-wrap",
-                wordBreak: "break-all",
-              }}
-            >
-              {paramText(current)}
-            </pre>
+            <div className="detail-title">请求参数</div>
+            <pre className="detail-pre">{paramText(current)}</pre>
           </>
         )}
       </Drawer>

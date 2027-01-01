@@ -31,6 +31,22 @@ func nopJob(name string) Job {
 	return Job{Name: name, Run: func(context.Context) (string, error) { return "", nil }}
 }
 
+// 默认执行器尚未创建时暂存的任务同样复制上游列表，理由见 Executor.Register。
+func TestDefaultRegisterCopiesUpstream(t *testing.T) {
+	resetDefault()
+	up := []string{"export"}
+	if err := Register(Job{Name: "report", Upstream: up, Run: nopJob("report").Run}); err != nil {
+		t.Fatalf("注册: %v", err)
+	}
+	up[0] = "report"
+	defaultMu.Lock()
+	got := append([]Job(nil), pending...)
+	defaultMu.Unlock()
+	if len(got) != 1 || !reflect.DeepEqual(got[0].Upstream, []string{"export"}) {
+		t.Errorf("暂存的任务不应与调用方的切片共用底层数组: %+v", got)
+	}
+}
+
 func TestDefaultRegisterBeforeTheExecutorExists(t *testing.T) {
 	resetDefault()
 	setDefaultEnv(t)

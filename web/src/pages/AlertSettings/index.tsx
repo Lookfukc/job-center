@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { App as AntdApp, Button, Form, Input, InputNumber, Select, Switch } from "antd";
 import { DownOutlined, ReloadOutlined, SendOutlined, UpOutlined } from "@ant-design/icons";
@@ -12,7 +12,7 @@ import "./alerts.scss";
 type BotChannel = "wecom" | "feishu" | "dingtalk";
 type Email = AlertSettings["email"];
 
-// 三个群机器人渠道。hook 为各自 Webhook 地址的前缀：输入错误时可直接判断
+// 三个群机器人渠道；hook 为各自 Webhook 地址的前缀：输入错误时可直接判断
 const BOTS: { key: BotChannel; name: string; hook: string; signed?: boolean; where: string }[] = [
   { key: "wecom", name: "企业微信", hook: "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=", where: "群聊设置 → 群机器人 → 添加" },
   { key: "feishu", name: "飞书", hook: "https://open.feishu.cn/open-apis/bot/v2/hook/", signed: true, where: "群设置 → 群机器人 → 添加机器人" },
@@ -30,8 +30,8 @@ const CHANNEL_NAME: Record<AlertChannel, string> = {
   email: "邮件",
 };
 
-// 常见邮箱的 SMTP 服务器。发信邮箱的后缀匹配时，自动填写服务器、端口和加密方式。
-// 自建邮箱的服务器不在此表中，在「高级设置」中填写
+// 常见邮箱的 SMTP 服务器：发信邮箱的后缀匹配时，自动填写服务器、端口和加密方式。
+// 自建邮箱的服务器不在此表中，在「高级设置」中填写。
 const EMAIL_SERVERS: Record<string, { host: string; port: number; encryption: string }> = {
   "qq.com": { host: "smtp.qq.com", port: 465, encryption: "ssl" },
   "foxmail.com": { host: "smtp.qq.com", port: 465, encryption: "ssl" },
@@ -62,9 +62,11 @@ export default function AlertSettings() {
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState<Partial<Record<AlertChannel, boolean>>>({});
   const [advanced, setAdvanced] = useState(false);
+  // 挂载着的邮件字段：「高级设置」收起时，服务器、端口等不在里面（整份设置见 currentEmail）
   const email = Form.useWatch("email", form) as Email | undefined;
+  const user = Form.useWatch(["email", "user"], form) as string | undefined;
 
-  // 将接口返回的设置填入表单。数据库中 0 次表示不通知：开关关闭，数字框保留页面上原有的数值
+  // 将接口返回的设置填入表单；数据库中 0 次表示不通知：开关关闭，数字框保留页面上原有的数值
   const fillForm = useCallback(
     (s: AlertSettings) =>
       form.setFieldsValue({
@@ -96,9 +98,11 @@ export default function AlertSettings() {
   }, [load]);
 
   const save = async (values: FormValues) => {
+    // 邮箱框可能还没失焦：按发信邮箱补上 SMTP 服务器，再保存
+    const filled = { ...values, email: withServer(currentEmail(values.email)) };
     setSaving(true);
     try {
-      const s = await alertsApi.saveSettings(toSettings(values));
+      const s = await alertsApi.saveSettings(toSettings(filled));
       setSettings(s);
       fillForm(s);
       message.success("告警设置已保存");
@@ -112,9 +116,10 @@ export default function AlertSettings() {
   // 测试消息使用表单当前的值，无需先保存
   const sendTest = async (channel: AlertChannel) => {
     const values = await form.validateFields();
+    const filled = { ...values, email: withServer(currentEmail(values.email)) };
     setTesting((t) => ({ ...t, [channel]: true }));
     try {
-      await alertsApi.test(toSettings(values), channel);
+      await alertsApi.test(toSettings(filled), channel);
       message.success(`测试消息已通过${CHANNEL_NAME[channel]}发送`);
     } catch (err) {
       message.error(errorMessage(err, "发送失败"));
@@ -131,23 +136,50 @@ export default function AlertSettings() {
       </Button>
     ) : null;
 
-  // 发信邮箱填写完成（失焦）时，按后缀自动填写服务器、端口和加密方式。
+  // 按发信邮箱的后缀补上 SMTP 服务器、端口和加密方式，
   // 仅当服务器为空或为其他常见邮箱自动填写的主机时才替换；手动填写的不变
-  const fillServer = () => {
-    const cur = (form.getFieldValue("email") ?? {}) as Email;
-    const server = EMAIL_SERVERS[domainOf(cur.user)];
-    if (!server) return;
-    if (!cur.host || isKnownHost(cur.host)) {
-      form.setFieldsValue({ email: { ...cur, host: server.host, port: server.port, encryption: server.encryption } });
-    }
+  const withServer = (e: Email): Email => {
+    const server = EMAIL_SERVERS[domainOf(e.user)];
+    if (!server) return e;
+    if (!e.host || isKnownHost(e.host)) return { ...e, host: server.host, port: server.port, encryption: server.encryption };
+    return e;
   };
 
-  // 发信邮箱下方的提示：可识别的邮箱显示将使用的发信服务器
-  const domain = domainOf(email?.user);
-  const host = email?.host?.trim() ?? "";
+  // 表单此刻的整份邮件设置；onFinish、validateFields 只给挂载着的字段：
+  // 「高级设置」收起时服务器、端口等不在里面，从表单里取（表单设了 preserve，收起的字段仍保留其值）
+  const currentEmail = (mounted: Partial<Email> | undefined): Email =>
+    ({ ...(form.getFieldValue("email") as Partial<Email> | undefined), ...mounted }) as Email;
+
+  // 记录自动填入表单的服务器：发信邮箱的域名变化时重新推导并替换；手动填写的服务器保持不变
+  const autoHost = useRef<string | undefined>(undefined);
+
+  // 发信邮箱变化时立即填写服务器：无需等待输入框失焦，「高级设置」中即时可见。
+  // 上一次自动填写的服务器随发信邮箱变化：域名无法识别时清空；手动填写或手动清空的不变。
+  useEffect(() => {
+    const cur = form.getFieldValue("email") as Email | undefined;
+    if (!cur || !user) return;
+    const host = cur.host?.trim() ?? "";
+    if (host && host !== autoHost.current) return;
+    const next = withServer({ ...cur, host: "", port: 0, encryption: "" });
+    autoHost.current = next.host || undefined;
+    if (next.host) {
+      if (next.host !== host || next.port !== cur.port || next.encryption !== cur.encryption) {
+        form.setFieldsValue({ email: { host: next.host, port: next.port, encryption: next.encryption } });
+      }
+    } else if (host) {
+      form.setFieldsValue({ email: { host: "", port: undefined, encryption: "" } }); // 端口留空，不显示 0
+    }
+  }, [user, form]);
+
+  // 发信邮箱下方的提示：显示实际用来发信的服务器。
+  // currentEmail 是整份设置（「高级设置」收起时服务器字段没挂载）；effective 是保存时会用的服务器：表单里手填的照用，否则按发信邮箱推导。
+  const current = currentEmail(email);
+  const domain = domainOf(user);
+  const typed = current.host?.trim() ?? "";
+  const effective = withServer(current).host?.trim() ?? "";
   let serverHint: string;
-  if (host) serverHint = `通过 ${host} 发送`;
-  else if (EMAIL_SERVERS[domain]) serverHint = `将通过 ${EMAIL_SERVERS[domain].host} 发送`;
+  if (typed && typed === effective) serverHint = `通过 ${typed} 发送`;
+  else if (effective) serverHint = `将通过 ${effective} 发送`;
   else if (domain) serverHint = "无法识别该邮箱的服务器：请在下方「高级设置」中填写";
   else serverHint = "QQ 邮箱、163 邮箱、阿里云邮箱、Gmail 等常见邮箱会自动填写服务器和端口";
 
@@ -173,11 +205,19 @@ export default function AlertSettings() {
 
       {!canEdit && (
         <p className="form-hint gap-top">
-          当前用户仅有告警设置的查看权限。如需修改，请管理员在「用户管理」的菜单权限中勾选「告警设置 · 修改」。
+          当前用户仅有告警设置的查看权限，如需修改，请管理员在「用户管理」的菜单权限中勾选「告警设置 · 修改」。
         </p>
       )}
 
-      <Form form={form} layout="vertical" requiredMark={false} onFinish={save} disabled={loading || !canEdit}>
+      {/* preserve：「高级设置」收起时里面的字段不挂载，值留在表单里，保存时不丢 */}
+      <Form
+        form={form}
+        layout="vertical"
+        requiredMark={false}
+        preserve
+        onFinish={save}
+        disabled={loading || !canEdit}
+      >
         <section className="panel">
           <div className="panel-head">
             <h3 className="panel-title">
@@ -248,7 +288,7 @@ export default function AlertSettings() {
               </div>
               <div className="channel-fields">
                 <Form.Item name={["email", "user"]} label="发信邮箱" extra={serverHint}>
-                  <Input placeholder="name@qq.com" autoComplete="off" onBlur={fillServer} />
+                  <Input placeholder="name@qq.com" autoComplete="off" />
                 </Form.Item>
                 <Form.Item
                   name={["email", "password"]}

@@ -1,11 +1,13 @@
 package jobs
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -18,7 +20,7 @@ import (
 )
 
 // MaxUpstream 是一个任务最多可配置的上游任务数。
-const MaxUpstream = 20
+const MaxUpstream = model.MaxUpstream
 
 // DepBatch 是调度主实例每拍最多处理的执行数。
 const DepBatch = 500
@@ -108,62 +110,61 @@ func uniqueIDs(ids []uint64) []uint64 {
 	return out
 }
 
-// attachDeps 为每个任务视图补充它的上游和下游任务。
-func (s *Service) attachDeps(ctx context.Context, jobs []model.Job, views []View) error {
+// attachDeps 为每个任务视图补充它的上游和下游任务，以及代码中声明的上游（declared 为真时）和尚未生效的声明。
+func (s *Service) attachDeps(ctx context.Context, jobs []model.Job, views []View, declared bool) error {
 	ids := make([]uint64, 0, len(jobs))
 	for _, j := range jobs {
 		ids = append(ids, j.ID)
+	}
+	for i := range views {
+		views[i].Upstream, views[i].Downstream = []DepView{}, []DepDown{}
 	}
 	var edges []model.JobDependency
 	if err := s.db.WithContext(ctx).Where("downstream_id IN ? OR upstream_id IN ?", ids, ids).Order("id").Find(&edges).Error; err != nil {
 		return err
 	}
-	for i := range views {
-		views[i].Upstream, views[i].Downstream = []DepView{}, []DepDown{}
-	}
-	if len(edges) == 0 {
-		return nil
-	}
-	related := map[uint64]bool{}
-	for _, e := range edges {
-		related[e.UpstreamID], related[e.DownstreamID] = true, true
-	}
-	keys := make([]uint64, 0, len(related))
-	for id := range related {
-		keys = append(keys, id)
-	}
-	var refs []model.Job
-	if err := s.db.WithContext(ctx).Select("id", "name", "title", "enabled", "missing").Where("id IN ?", keys).Find(&refs).Error; err != nil {
-		return err
-	}
-	byID := make(map[uint64]*model.Job, len(refs))
-	for i := range refs {
-		byID[refs[i].ID] = &refs[i]
-	}
-	ups, downs := map[uint64][]DepView{}, map[uint64][]DepDown{}
-	for _, e := range edges {
-		if u, ok := byID[e.UpstreamID]; ok {
-			ups[e.DownstreamID] = append(ups[e.DownstreamID], DepView{JobID: JobID(u.ID), Name: u.Name, Title: u.Title, Enabled: u.Enabled, Missing: u.Missing})
+	if len(edges) > 0 {
+		related := map[uint64]bool{}
+		for _, e := range edges {
+			related[e.UpstreamID], related[e.DownstreamID] = true, true
 		}
-		if d, ok := byID[e.DownstreamID]; ok {
-			downs[e.UpstreamID] = append(downs[e.UpstreamID], DepDown{JobID: JobID(d.ID), Name: d.Name})
+		keys := make([]uint64, 0, len(related))
+		for id := range related {
+			keys = append(keys, id)
 		}
-	}
-	for i := range views {
-		if v, ok := ups[jobs[i].ID]; ok {
-			views[i].Upstream = v
+		var refs []model.Job
+		if err := s.db.WithContext(ctx).Select("id", "name", "title", "enabled", "missing").Where("id IN ?", keys).Find(&refs).Error; err != nil {
+			return err
 		}
-		if v, ok := downs[jobs[i].ID]; ok {
-			views[i].Downstream = v
+		byID := make(map[uint64]*model.Job, len(refs))
+		for i := range refs {
+			byID[refs[i].ID] = &refs[i]
+		}
+		ups, downs := map[uint64][]DepView{}, map[uint64][]DepDown{}
+		for _, e := range edges {
+			if u, ok := byID[e.UpstreamID]; ok {
+				ups[e.DownstreamID] = append(ups[e.DownstreamID], DepView{JobID: JobID(u.ID), Name: u.Name, Title: u.Title, Enabled: u.Enabled, Missing: u.Missing})
+			}
+			if d, ok := byID[e.DownstreamID]; ok {
+				downs[e.UpstreamID] = append(downs[e.UpstreamID], DepDown{JobID: JobID(d.ID), Name: d.Name})
+			}
+		}
+		for i := range views {
+			if v, ok := ups[jobs[i].ID]; ok {
+				views[i].Upstream = v
+			}
+			if v, ok := downs[jobs[i].ID]; ok {
+				views[i].Downstream = v
+			}
 		}
 	}
-	return nil
+	return s.attachDeclared(ctx, jobs, views, declared)
 }
 
-// saveDeps 按控制台提交的配置修改任务的上游依赖：触发方式与上游列表。须在事务内调用。
+// saveDeps 按控制台提交的配置修改任务的上游依赖（触发方式与上游列表）。须在事务内调用。
 //
 // 上游必须存在、与本任务属于同一个应用，且不是本任务自身；加上这些边以后依赖关系不能成环。
-// 这些配置只在控制台中维护，不属于代码中的设置。
+// 代码中声明的任务修改后视为「在控制台修改过依赖」，此后不再随代码中的声明变化。
 func (s *Service) saveDeps(tx *gorm.DB, job *model.Job, deps DependencySettings, now model.Time) error {
 	if deps.Mode == nil && deps.Upstream == nil {
 		return nil
@@ -190,9 +191,38 @@ func (s *Service) saveDeps(tx *gorm.DB, job *model.Job, deps DependencySettings,
 	return nil
 }
 
+// lockAppJobs 按编号顺序锁定应用 app 的全部任务行，返回它们的编号和名称。
+//
+// 修改依赖配置的请求和依赖处理（processDependency 锁下游任务行）都按编号从小到大拿任务行，顺序一致，不会互相等待：
+// 顺序不一致时，本任务的行先被锁住、再去等编号更小的任务行，就可能和同一时刻的依赖处理形成死锁。
+func lockAppJobs(tx *gorm.DB, app string) ([]model.Job, error) {
+	var appJobs []model.Job
+	err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Select("id", "name").
+		Where("app = ?", app).Order("id").Find(&appJobs).Error
+	return appJobs, err
+}
+
+// lockDepJobs 按编号顺序锁定上游任务 upstream 和它此刻的下游任务行，返回锁到的任务编号。
+//
+// 处理依赖先锁这些任务行、再改执行记录。修改依赖配置的请求是「先锁应用内的全部任务行，再把上游已结束的执行标记为已处理」
+// （见 replaceUpstream）；两边顺序一致，才不会一个拿着任务行等执行记录、另一个拿着执行记录等任务行，撞成死锁。
+// 锁定之后才加上的边，它的下游任务行没有锁到，本次不处理（见 processDependency）。
+func lockDepJobs(tx *gorm.DB, upstream uint64) ([]uint64, error) {
+	var ids []uint64
+	if err := tx.Model(&model.JobDependency{}).Where("upstream_id = ?", upstream).Pluck("downstream_id", &ids).Error; err != nil {
+		return nil, err
+	}
+	ids = append(ids, upstream)
+	slices.Sort(ids)
+	var locked []uint64
+	err := tx.Model(&model.Job{}).Clauses(clause.Locking{Strength: "UPDATE"}).
+		Where("id IN ?", ids).Order("id").Pluck("id", &locked).Error
+	return locked, err
+}
+
 // replaceUpstream 把任务 job 的上游改为 upstream。
 //
-// 同一应用的依赖配置在此串行修改：先按编号顺序锁定该应用的全部任务行，再检查成环。
+// 同一应用的依赖配置在此串行修改：先按编号顺序锁定该应用的全部任务行，再检查成环，
 // 否则两个请求同时为 A 配置上游 B、为 B 配置上游 A 时，各自检查时都看不到对方尚未提交的边。
 //
 // 新增的边以上游最近一次成功执行为起点，上游此前已结束的执行也不再参与依赖：
@@ -203,9 +233,8 @@ func (s *Service) replaceUpstream(tx *gorm.DB, job *model.Job, upstream JobIDs, 
 	if len(up) > MaxUpstream {
 		return apperr.BadRequest("上游任务最多 %d 个", MaxUpstream)
 	}
-	var appJobs []model.Job
-	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Select("id", "name").
-		Where("app = ?", job.App).Order("id").Find(&appJobs).Error; err != nil {
+	appJobs, err := lockAppJobs(tx, job.App)
+	if err != nil {
 		return err
 	}
 	names := make(map[uint64]string, len(appJobs))
@@ -271,8 +300,9 @@ func (s *Service) replaceUpstream(tx *gorm.DB, job *model.Job, upstream JobIDs, 
 		if err := tx.Create(edge).Error; err != nil {
 			return err
 		}
+		// 新加的边不拿历史执行触发下游。分片广播的各片不在这里标记：它们要等各片都结束后一起处理。
 		if err := tx.Model(&model.JobRun{}).
-			Where("job_id = ? AND propagate = ? AND dep_done = ? AND status IN ?", uid, true, false, model.FinalStatuses()).
+			Where("job_id = ? AND propagate = ? AND dep_done = ? AND shard_group = ? AND status IN ?", uid, true, false, "", model.FinalStatuses()).
 			Update("dep_done", true).Error; err != nil {
 			return err
 		}
@@ -349,11 +379,14 @@ func cyclePath(end, cur, origin uint64, parent map[uint64]uint64, names map[uint
 
 // latestSuccess 返回任务 jobID 最近一次成功、且需要处理下游依赖的执行；没有时返回 nil。
 // 手动执行默认不处理下游依赖，这类执行不计入。
+// 分片广播的各片只在那一次执行全部结束并处理过之后才计入：它们全片成功时才算一次成功，且以其中一片代表这一次执行。
 // lock 为真时加锁读取：处理下游依赖期间，并发的事务不能同时依据同一条记录判断是否触发。
 func latestSuccess(tx *gorm.DB, jobID uint64, lock bool) (*model.JobRun, error) {
+	// 同一时刻的成功执行里，原执行在重试之前、片号小的在前：分片广播的一次执行固定由第 0 片的原执行代表
 	q := tx.Select("id", "job_id", "job_name", "triggered").
 		Where("job_id = ? AND status = ? AND propagate = ?", jobID, model.RunSuccess, true).
-		Order("triggered DESC, id DESC").Limit(1)
+		Where("shard_total <= 1 OR dep_done = ?", true).
+		Order("triggered DESC, retry_of <> '', shard_index, id").Limit(1)
 	if lock {
 		q = q.Clauses(clause.Locking{Strength: "UPDATE"})
 	}
@@ -372,6 +405,9 @@ func latestSuccess(tx *gorm.DB, jobID uint64, lock bool) (*model.JobRun, error) 
 //
 // 任何应用都没有依赖关系时只做一次计数，不查询执行记录。
 // 每条执行在一个事务内处理完毕并标记为已处理：处理中途退出时事务回滚，重启后重新处理，不会丢失，也不会重复。
+//
+// 分片广播的一次执行要等各片都结束才处理：已结束的那几片留在待处理里，但不占名额，这一页没凑够一批时就接着往后翻，
+// 每拍最多看 DepScanLimit 条。
 func (s *Service) ProcessDependencies(ctx context.Context, now time.Time, limit int) (int, error) {
 	var edges int64
 	if err := s.db.WithContext(ctx).Model(&model.JobDependency{}).Count(&edges).Error; err != nil {
@@ -383,31 +419,61 @@ func (s *Service) ProcessDependencies(ctx context.Context, now time.Time, limit 
 	if limit <= 0 {
 		limit = DepBatch
 	}
-	var pending []model.JobRun
-	err := s.db.WithContext(ctx).
-		Where("propagate = ? AND dep_done = ? AND status IN ?", true, false, model.FinalStatuses()).
-		Where("job_id IN (SELECT upstream_id FROM job_dependencies)").
-		Order("finished, id").Limit(limit).Find(&pending).Error
-	if err != nil {
-		return 0, err
-	}
-	processed := 0
-	for i := range pending {
-		done, killed, err := s.processDependency(ctx, &pending[i], now)
-		if err != nil {
+	processed, scanned := 0, 0
+	waiting := map[string]bool{} // 本拍已确认还没结束的分片广播执行：它的其它片不再逐条看
+	var after model.JobRun       // 上一页的最后一条，从它往后翻
+	for processed < limit && scanned < DepScanLimit {
+		q := s.db.WithContext(ctx).
+			Where("propagate = ? AND dep_done = ? AND status IN ?", true, false, model.FinalStatuses()).
+			Where("job_id IN (SELECT upstream_id FROM job_dependencies)")
+		if after.ID != "" {
+			q = q.Where("(finished > ? OR (finished = ? AND id > ?))", after.Finished, after.Finished, after.ID)
+		}
+		var page []model.JobRun
+		if err := q.Order("finished, id").Limit(limit).Find(&page).Error; err != nil {
 			return processed, err
 		}
-		if done {
-			processed++
+		if len(page) == 0 {
+			break
 		}
-		s.notifyKills(killed)
+		scanned += len(page)
+		after = page[len(page)-1]
+		for i := range page {
+			run := &page[i]
+			if run.ShardGroup != "" && waiting[run.ShardGroup] {
+				continue
+			}
+			done, killed, err := s.processDependency(ctx, run, now)
+			if err != nil {
+				return processed, err
+			}
+			if done {
+				processed++
+			} else if run.ShardGroup != "" {
+				waiting[run.ShardGroup] = true
+			}
+			s.notifyKills(killed)
+		}
+		if len(page) < limit {
+			break
+		}
 	}
 	return processed, nil
 }
 
+// isFinal 说明状态是否为已结束。
+func isFinal(status string) bool {
+	for _, s := range model.FinalStatuses() {
+		if s == status {
+			return true
+		}
+	}
+	return false
+}
+
 // processDependency 处理一次已结束的执行对下游的影响，返回是否由本次调用完成处理，以及被「覆盖」需要通知终止的执行。
 //
-// 先把这次执行标记为已处理并锁定它的下游任务行，再判断是否触发：同一应用的下游任务在同一时刻只有一个事务在处理，
+// 先锁定上游任务和它的下游任务行，再把这次执行标记为已处理并判断是否触发：同一应用的下游任务在同一时刻只有一个事务在处理，
 // 判断所依据的消费进度不会被并发的事务改动。上游执行成功时，对每个启用且未在代码中删除的下游任务：
 //
 //   - all：它的每一条上游边都有未消费的成功执行才触发一次，并把各边的消费进度推进到各自上游最近一次成功执行；
@@ -415,48 +481,53 @@ func (s *Service) ProcessDependencies(ctx context.Context, now time.Time, limit 
 //   - any：这条边有未消费的成功执行就触发一次，并推进这条边的消费进度。
 //
 // 上游执行以失败、失联、已终止、已跳过结束且不再重试时，为 all 模式的下游任务记一条「已跳过」的执行，不触发它的真正执行。
+//
+// 上游是分片广播时，一次执行的各片算一个整体：各片及其重试都结束了才处理，全片成功才算成功（见 settleGroup）；
+// 没处理完时返回 false，等剩下的分片结束后重新处理。
 func (s *Service) processDependency(ctx context.Context, run *model.JobRun, now time.Time) (bool, []*model.JobRun, error) {
 	var killed []*model.JobRun
 	done := false
 	at := model.FromTime(now)
 	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		done = false
-		// 认领这次执行：标记为已处理。已被其它实例或上一拍处理过时更新不到记录，本次不再处理。
-		res := tx.Model(&model.JobRun{}).Where("id = ? AND dep_done = ?", run.ID, false).Update("dep_done", true)
-		if res.Error != nil {
+		var cur model.JobRun
+		if err := tx.Select("id", "job_id", "status", "job_name", "dep_done", "shard_group").Where("id = ?", run.ID).First(&cur).Error; err != nil {
+			return err
+		}
+		if cur.DepDone {
+			return nil
+		}
+		// 先锁任务行、再改这次执行的记录，原因见 lockDepJobs
+		locked, lockErr := lockDepJobs(tx, cur.JobID)
+		if lockErr != nil {
+			return lockErr
+		}
+		if cur.ShardGroup != "" {
+			settled, err := s.settleGroup(tx, &cur)
+			if err != nil || !settled {
+				return err
+			}
+		} else if res := tx.Model(&model.JobRun{}).Where("id = ? AND dep_done = ?", run.ID, false).Update("dep_done", true); res.Error != nil || res.RowsAffected == 0 {
+			// 认领这次执行：标记为已处理。已被其它实例或上一拍处理过时更新不到记录，本次不再处理。
 			return res.Error
 		}
-		if res.RowsAffected == 0 {
-			return nil
-		}
 		done = true
-		var cur model.JobRun
-		if err := tx.Select("id", "job_id", "status", "job_name").Where("id = ?", run.ID).First(&cur).Error; err != nil {
+		// 锁定任务后读取边，只处理仍然存在的
+		var edges []model.JobDependency
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("upstream_id = ?", cur.JobID).Order("id").Find(&edges).Error; err != nil {
 			return err
 		}
-		var edgeIDs []model.JobDependency
-		if err := tx.Select("downstream_id").Where("upstream_id = ?", cur.JobID).Find(&edgeIDs).Error; err != nil {
-			return err
-		}
-		if len(edgeIDs) == 0 {
+		if len(edges) == 0 {
 			return nil
 		}
-		ids := make([]uint64, 0, len(edgeIDs))
-		for _, e := range edgeIDs {
-			ids = append(ids, e.DownstreamID)
-		}
+		// 只取前面锁定过的任务行：锁定之后才加上的边，它的下游任务行没有锁到，本次不处理
 		var downs []model.Job
-		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id IN ?", ids).Order("id").Find(&downs).Error; err != nil {
+		if err := tx.Where("id IN ?", locked).Find(&downs).Error; err != nil {
 			return err
 		}
 		byID := make(map[uint64]*model.Job, len(downs))
 		for i := range downs {
 			byID[downs[i].ID] = &downs[i]
-		}
-		// 锁定下游任务后重新读取边，只处理仍然存在的
-		var edges []model.JobDependency
-		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("upstream_id = ?", cur.JobID).Order("id").Find(&edges).Error; err != nil {
-			return err
 		}
 		if cur.Status != model.RunSuccess {
 			return s.skipDownstream(tx, &cur, edges, byID, at)
@@ -482,6 +553,80 @@ func (s *Service) processDependency(ctx context.Context, run *model.JobRun, now 
 		return false, nil, err
 	}
 	return done, killed, nil
+}
+
+// DepScanLimit 是每拍查看待处理执行的上限，见 ProcessDependencies。
+const DepScanLimit = 5000
+
+// settleGroup 处理分片广播的一次执行，cur 是它的一片或一片的重试（加锁读取它的各片）。
+//
+// 每片最近的一次执行（原执行或它的重试）都结束了，这一次执行才算结束：结束时把各片全部标记为已处理，返回 true。
+// 有一片还没结束返回 false，等它结束后重新处理；cur 已被处理过（另一个中心实例或上一拍处理了）也返回 false。
+//
+// 全片成功才算成功：cur 换成其中触发时刻最早的一次成功执行，下游的依赖来源指向它。
+// 有一片没成功时清掉各片的 propagate：它们不算一次成功的上游执行，由调用方按「上游未成功」处理。
+func (s *Service) settleGroup(tx *gorm.DB, cur *model.JobRun) (bool, error) {
+	var members []model.JobRun
+	if err := tx.Select("id", "app", "job_id", "status", "job_name", "trigger", "triggered", "retry_of", "shard_index", "dep_done").
+		Clauses(clause.Locking{Strength: "UPDATE"}).
+		Where("shard_group = ?", cur.ShardGroup).Order("id").Find(&members).Error; err != nil {
+		return false, err
+	}
+	for i := range members {
+		if members[i].ID == cur.ID && members[i].DepDone {
+			return false, nil
+		}
+	}
+	// 被重试接替的那一次不算：每片只看它最近的一次执行
+	superseded := map[string]bool{}
+	for i := range members {
+		if members[i].RetryOf != "" {
+			superseded[members[i].RetryOf] = true
+		}
+	}
+	var first, bad *model.JobRun // first：触发时刻最早的成功执行；bad：片号最小的没成功的分片
+	for i := range members {
+		m := &members[i]
+		if superseded[m.ID] {
+			continue
+		}
+		if !isFinal(m.Status) {
+			return false, nil // 等其余分片
+		}
+		if m.Status != model.RunSuccess {
+			if bad == nil || m.ShardIndex < bad.ShardIndex {
+				bad = m
+			}
+		} else if first == nil || earlierRun(m, first) {
+			first = m
+		}
+	}
+	if err := tx.Model(&model.JobRun{}).Where("shard_group = ?", cur.ShardGroup).Update("dep_done", true).Error; err != nil {
+		return false, err
+	}
+	group := cur.ShardGroup
+	if bad != nil {
+		if err := tx.Model(&model.JobRun{}).Where("shard_group = ?", group).Update("propagate", false).Error; err != nil {
+			return false, err
+		}
+		*cur = *bad
+		s.log.Info("分片广播没有全部成功，不触发下游任务", "app", bad.App, "name", bad.JobName, "group", group, "failedRunId", bad.ID)
+		return true, nil
+	}
+	*cur = *first
+	return true, nil
+}
+
+// earlierRun 说明执行 a 是否比 b 更适合代表分片广播的这一次执行：触发时刻早的在前；
+// 同一时刻时原执行在重试之前（重试的时刻可能和原执行相同），再相同则片号小的在前。
+func earlierRun(a, b *model.JobRun) bool {
+	if !a.Triggered.Time.Equal(b.Triggered.Time) {
+		return a.Triggered.Before(b.Triggered)
+	}
+	if (a.Trigger == model.TriggerRetry) != (b.Trigger == model.TriggerRetry) {
+		return a.Trigger != model.TriggerRetry
+	}
+	return a.ShardIndex < b.ShardIndex
 }
 
 // unconsumed 判断边 e 是否有未消费的成功执行：它的上游最近一次成功执行的触发时刻晚于已消费的那一次。
@@ -601,45 +746,51 @@ func (s *Service) skipDownstream(tx *gorm.DB, cur *model.JobRun, edges []model.J
 	return nil
 }
 
-// GraphNode 是依赖图中的一个任务。
+// GraphNode 是依赖图中的一个任务。Unregistered 为真的节点是代码中声明、尚未注册的上游：没有对应的任务，
+// JobID 是占位编号，上游注册之后连上（自动注册的要等它注册后的下一次心跳）。
 type GraphNode struct {
-	JobID      string `json:"jobId"`
-	Name       string `json:"name"`
-	Title      string `json:"title"`
-	Enabled    bool   `json:"enabled"`
-	Missing    bool   `json:"missing"` // 代码中已删除
-	Cron       string `json:"cron"`
-	LastStatus string `json:"lastStatus"`          // 最近一次执行的状态；未执行过时为空
-	LastRunID  string `json:"lastRunId,omitempty"` // 最近一次执行的编号；未执行过时省略
+	JobID        string `json:"jobId"`
+	Name         string `json:"name"`
+	Title        string `json:"title"`
+	Enabled      bool   `json:"enabled"`
+	Missing      bool   `json:"missing"` // 代码中已删除
+	Unregistered bool   `json:"unregistered,omitempty"`
+	Cron         string `json:"cron"`
+	LastStatus   string `json:"lastStatus"`          // 最近一次执行的状态；未执行过时为空
+	LastRunID    string `json:"lastRunId,omitempty"` // 最近一次执行的编号；未执行过时省略
 }
 
 // GraphEdge 是依赖图中的一条边：From 是上游任务编号，To 是下游任务编号，Mode 是下游任务的依赖触发方式。
+// Pending 非空的边是代码中声明、尚未生效的上游（原因见 DepIssue.Reason），没有连上，画出来供用户查看。
 type GraphEdge struct {
-	From string `json:"from"`
-	To   string `json:"to"`
-	Mode string `json:"mode"`
+	From    string `json:"from"`
+	To      string `json:"to"`
+	Mode    string `json:"mode"`
+	Pending string `json:"pending,omitempty"`
 }
 
-// DependencyGraph 是一个应用的依赖图，只含有依赖关系的任务。
+// DependencyGraph 是一个应用的依赖图：含有依赖关系的任务，以及代码中声明、尚未生效的上游。
 type DependencyGraph struct {
 	Nodes []GraphNode `json:"nodes"`
 	Edges []GraphEdge `json:"edges"`
 }
 
-// DependencyGraph 返回应用 app 的依赖图。
+// DependencyGraph 返回应用 app 的依赖图，连同代码中声明、尚未生效的上游（未注册的、会成环的）。
 func (s *Service) DependencyGraph(ctx context.Context, app string) (DependencyGraph, error) {
 	graph := DependencyGraph{Nodes: []GraphNode{}, Edges: []GraphEdge{}}
-	var edges []model.JobDependency
-	if err := s.db.WithContext(ctx).Where("app = ?", app).Order("upstream_id, downstream_id").Find(&edges).Error; err != nil {
+	st, err := loadDepState(s.db.WithContext(ctx), app)
+	if err != nil {
 		return graph, err
 	}
-	if len(edges) == 0 {
+	placeholders, pending, declared := pendingDeclarations(app, st)
+	if len(st.edges) == 0 && len(pending) == 0 {
 		return graph, nil
 	}
-	ids := make([]uint64, 0, 2*len(edges))
-	for _, e := range edges {
+	ids := make([]uint64, 0, 2*len(st.edges)+len(declared))
+	for _, e := range st.edges {
 		ids = append(ids, e.UpstreamID, e.DownstreamID)
 	}
+	ids = append(ids, declared...)
 	ids = uniqueIDs(ids)
 	var jobs []model.Job
 	if err := s.db.WithContext(ctx).Where("id IN ?", ids).Order("name").Find(&jobs).Error; err != nil {
@@ -675,11 +826,17 @@ func (s *Service) DependencyGraph(ctx context.Context, app string) (DependencyGr
 		graph.Nodes = append(graph.Nodes, n)
 	}
 	// 任务已不存在时（删除任务会一并删除它的边，此处仅为防御），图上不出现它的边
+	edges := slices.Clone(st.edges)
+	slices.SortFunc(edges, func(a, b model.JobDependency) int {
+		return cmp.Or(cmp.Compare(a.UpstreamID, b.UpstreamID), cmp.Compare(a.DownstreamID, b.DownstreamID))
+	})
 	for _, e := range edges {
 		if !inGraph[e.UpstreamID] || !inGraph[e.DownstreamID] {
 			continue
 		}
 		graph.Edges = append(graph.Edges, GraphEdge{From: JobID(e.UpstreamID), To: JobID(e.DownstreamID), Mode: modes[e.DownstreamID]})
 	}
+	graph.Nodes = append(graph.Nodes, placeholders...)
+	graph.Edges = append(graph.Edges, pending...)
 	return graph, nil
 }

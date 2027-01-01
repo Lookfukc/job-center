@@ -66,7 +66,7 @@ func (s *Service) Count(ctx context.Context, from, to time.Time, apps []string) 
 // offset 是报表查看者所在时区相对 UTC 的偏移，按该偏移划分小时：偏移为东八区时，当地时间 9 点到 10 点计为一个小时。
 // 记录逐条读出后在内存中累加：三种数据库的时间函数各不相同，该方式无需区分方言。
 func (s *Service) Stats(ctx context.Context, from, to time.Time, offset time.Duration, apps []string) (*Stats, error) {
-	// 只读取需要的列。须包含 id：分批读取依靠它记录读取位置
+	// 只读取需要的列。须包含 id：分批读取依靠它记录读取位置。
 	type row struct {
 		ID        string
 		Triggered model.Time

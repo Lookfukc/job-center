@@ -38,8 +38,8 @@ type clearRunsResult struct {
 	Skipped int64 `json:"skipped"`
 }
 
-// POST /api/v1/runs/delete：删除所选的执行及其日志，ids 为 1 到 500 个执行编号。
-// 其中任一执行尚未结束时整批不删除。普通用户只能删除被授权应用的执行。
+// POST /api/v1/runs/delete：删除所选的执行及其日志，ids 为 1 到 500 个执行编号，其中任一执行尚未结束时整批不删除。
+// 普通用户只能删除被授权应用的执行。
 func (a *API) deleteRuns(c *gin.Context) {
 	var req runIDsRequest
 	if !respond.Bind(c, &req) {
@@ -90,6 +90,7 @@ func (a *API) clearRuns(c *gin.Context) {
 }
 
 // POST /api/v1/alerts/events/delete：删除所选的告警记录，ids 为 1 到 500 个编号。待发送的记录删除后不再发送。
+// 普通用户只能删除被授权应用的告警，其它编号忽略。
 func (a *API) deleteAlertEvents(c *gin.Context) {
 	var req alertIDsRequest
 	if !respond.Bind(c, &req) {
@@ -101,7 +102,7 @@ func (a *API) deleteAlertEvents(c *gin.Context) {
 	}
 	ids := map[string]any{"ids": req.IDs}
 	a.operate(c, Entry{Module: model.ModuleAlert, Operation: model.OpDelete, Description: "删除告警记录", Params: ids})
-	deleted, err := a.alerts.DeleteEvents(c.Request.Context(), req.IDs)
+	deleted, err := a.alerts.DeleteEvents(c.Request.Context(), req.IDs, auth.Admin(c).Scope())
 	if err != nil {
 		respond.Fail(c, a.log, err)
 		return
@@ -112,7 +113,7 @@ func (a *API) deleteAlertEvents(c *gin.Context) {
 }
 
 // POST /api/v1/alerts/events/clear：删除符合筛选条件的全部告警记录。筛选条件与查询告警记录相同，均可省略。
-// 待发送的记录删除后不再发送。
+// 待发送的记录删除后不再发送。普通用户只删除被授权应用的告警。
 func (a *API) clearAlertEvents(c *gin.Context) {
 	var in alert.EventFilterParams
 	if !bindOptional(c, &in) {
@@ -123,6 +124,7 @@ func (a *API) clearAlertEvents(c *gin.Context) {
 		respond.Fail(c, nil, err)
 		return
 	}
+	f.Apps = auth.Admin(c).Scope()
 	params := specifiedParams(map[string]string{"status": in.Status, "kind": in.Kind, "from": in.From, "to": in.To})
 	a.operate(c, Entry{Module: model.ModuleAlert, Operation: model.OpCleanup, Description: "清空告警记录", Params: params})
 	deleted, err := a.alerts.ClearEvents(c.Request.Context(), f)

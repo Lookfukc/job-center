@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"mime"
@@ -665,7 +666,7 @@ func TestFailAlertAndRecover(t *testing.T) {
 		t.Fatalf("静默期结束后应再次通知: %s", titles(rows))
 	}
 
-	// 第一条已发送，第二条尚未发送。任务恢复：删除未发送的一条，记录一条恢复通知
+	// 第一条已发送，第二条尚未发送。任务恢复：删除未发送的一条，记录一条恢复通知。
 	if err := db.Model(&model.AlertEvent{}).Where("id = ?", rows[0].ID).Updates(map[string]any{"status": StatusSent, "sent": model.FromTime(*now)}).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -675,7 +676,7 @@ func TestFailAlertAndRecover(t *testing.T) {
 		rows[1].Title != "任务恢复：calc" || rows[1].Status != StatusPending || !strings.Contains(rows[1].Text, "应用：demo\n任务：calc\n失败时间：") {
 		t.Fatalf("恢复后的告警记录不正确: %s\n%s", titles(rows), rows[len(rows)-1].Text)
 	}
-	// 再次失败：上一轮已结束，次数从零开始累计。第一次未达到，第二次才通知
+	// 再次失败：上一轮已结束，次数从零开始累计。第一次未达到，第二次才通知。
 	svc.end(t, db, finishedRun(job, model.RunFailed, "r6", now.Add(time.Minute)))
 	svc.end(t, db, finishedRun(job, model.RunFailed, "r7", now.Add(time.Minute)))
 	rows = allEvents(t, db)
@@ -740,7 +741,7 @@ func TestExecutorOffline(t *testing.T) {
 	if rows := allEvents(t, db); len(rows) != 2 {
 		t.Fatalf("持续离线时应按间隔再次通知: %s", titles(rows))
 	}
-	// 第一条已发送。恢复在线：删除未发送的一条，记录一条恢复通知
+	// 第一条已发送。恢复在线：删除未发送的一条，记录一条恢复通知。
 	db.Model(&model.AlertEvent{}).Where("id = ?", rows[0].ID).Updates(map[string]any{"status": StatusSent, "sent": model.FromTime(*now)})
 	db.Model(inst).Update("last_beat", model.FromTime(*now))
 	svc.checkOffline(ctx)
@@ -884,5 +885,106 @@ func TestEvents(t *testing.T) {
 	}
 	if _, total, _ = svc.Events(ctx, EventFilter{Kind: KindRecover}, 1, 10); total != 1 {
 		t.Errorf("按类型筛选结果不正确: %d", total)
+	}
+}
+
+// 发信失败的报错：控制台只看到原因，原始报错（带服务器地址、协议细节）只写进日志
+func TestSMTPFailureHidesRawError(t *testing.T) {
+	svc, _, _ := newService(t)
+	// 先监听再关掉，得到一个确定没有服务在听的端口
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	host, portText, err := net.SplitHostPort(l.Addr().String())
+	_ = l.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	port, _ := strconv.Atoi(portText)
+	in := Settings{Email: Email{
+		Enabled: true, Host: host, Port: port, Encryption: EncryptNone,
+		User: "jc@example.com", Password: "mail-pass", From: "jc@example.com", Recipients: []string{"a@example.com"},
+	}}
+	err = svc.Test(context.Background(), in, ChannelEmail)
+	if err == nil {
+		t.Fatal("没有服务器在监听，测试发送应失败")
+	}
+	msg := err.Error()
+	if !strings.Contains(msg, "连接 SMTP 服务器失败") {
+		t.Errorf("应返回能看懂的原因，实际 %q", msg)
+	}
+	for _, raw := range []string{host, portText, "dial", "connect"} {
+		if strings.Contains(msg, raw) {
+			t.Errorf("原始报错不应返回给控制台：%q 含 %q", msg, raw)
+		}
+	}
+}
+
+// 连接机器人失败时的报错不带 Webhook 地址：地址里有 key，会进告警记录和测试接口的返回
+func TestWebhookErrorHidesKey(t *testing.T) {
+	svc, _, _ := newService(t)
+	old := svc.client
+	svc.SetHTTPClient(&http.Client{Transport: roundTripperFunc(func(*http.Request) (*http.Response, error) {
+		return nil, errors.New("dial tcp 10.0.0.1:443: i/o timeout")
+	})})
+	defer svc.SetHTTPClient(old)
+	err := svc.Test(context.Background(), Settings{WeCom: Bot{Enabled: true, Webhook: wecomHook}}, ChannelWeCom)
+	if err == nil || !strings.Contains(err.Error(), "无法连接") || !strings.Contains(err.Error(), "超时") {
+		t.Fatalf("连接失败的原因应以看得懂的说法保留: %v", err)
+	}
+	for _, raw := range []string{"key=abc", "qyapi.weixin.qq.com", "i/o timeout", "10.0.0.1"} {
+		if strings.Contains(err.Error(), raw) {
+			t.Errorf("报错不应带 Webhook 地址：%q 含 %q", err.Error(), raw)
+		}
+	}
+}
+
+// Webhook 地址打码：只保留能认出渠道的平台地址；控制台把打码后的地址原样提交时视为未修改
+func TestMaskedWebhook(t *testing.T) {
+	for _, tc := range []struct{ channel, hook, want string }{
+		{ChannelWeCom, wecomHook, "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=****"},
+		{ChannelFeishu, "https://open.larksuite.com/open-apis/bot/v2/hook/fs-key", "https://open.larksuite.com/open-apis/bot/v2/hook/****"},
+		{ChannelDingTalk, "https://oapi.dingtalk.com/robot/send?access_token=xyz", "https://oapi.dingtalk.com/robot/send?access_token=****"},
+	} {
+		if got := maskWebhook(tc.channel, tc.hook); got != tc.want {
+			t.Errorf("%s 打码不正确: %q", tc.channel, got)
+		}
+	}
+	if maskWebhook(ChannelWeCom, "") != "" || maskWebhook(ChannelWeCom, "https://example.com/x") != "****" {
+		t.Error("空地址应仍为空，不是平台地址的应整体打码")
+	}
+
+	svc, _, _ := newService(t)
+	ctx := context.Background()
+	full := Settings{
+		WeCom:  Bot{Enabled: true, Webhook: wecomHook, Secret: "w-key"},
+		Feishu: Bot{Enabled: false, Webhook: "https://open.feishu.cn/open-apis/bot/v2/hook/fs-key", Secret: "f-key"},
+	}
+	saved, err := svc.Save(ctx, full)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 普通用户把看到的设置原样提交，只改了静默时长：库中的地址和密钥都不变
+	view := saved.MaskedWebhooks().View()
+	if strings.Contains(view.WeCom.Webhook, "key=abc") || strings.Contains(view.Feishu.Webhook, "fs-key") {
+		t.Fatalf("打码后的地址不应含 key: %+v", view)
+	}
+	view.SilenceMinutes = 45
+	again, err := svc.Save(ctx, view)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again.WeCom.Webhook != wecomHook || again.WeCom.Secret != "w-key" || again.Feishu.Webhook != full.Feishu.Webhook || again.Feishu.Secret != "f-key" || again.SilenceMinutes != 45 {
+		t.Errorf("提交打码的地址应视为未修改: %+v", again)
+	}
+	// 换成别的地址后，原密钥不再沿用
+	view.WeCom.Webhook = wecomHook + "2"
+	again, err = svc.Save(ctx, view)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again.WeCom.Webhook != wecomHook+"2" || again.WeCom.Secret != "" {
+		t.Errorf("更换地址后不应沿用原密钥: %+v", again.WeCom)
 	}
 }

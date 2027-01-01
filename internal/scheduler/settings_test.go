@@ -34,7 +34,7 @@ func TestTimezoneFromHeartbeat(t *testing.T) {
 	e := newEnv(t, true)
 	spec := jobSpec("report", "0 9 * * *") // 每天 9 点
 
-	// 未设置时区时按 UTC 计算。时钟为 2026-12-01 08:00 UTC，下一次为当天 9 点
+	// 未设置时区时按 UTC 计算。时钟为 2026-12-01 08:00 UTC，下一次为当天 9 点。
 	e.heartbeat(spec)
 	if got := e.nextTrigger("report"); !got.Equal(utc(t, 2026, 12, 1, 9)) {
 		t.Fatalf("未设置时区时应按 UTC 计算: %v", got)

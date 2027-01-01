@@ -56,7 +56,7 @@ export const jobsApi = {
   remove: (id: string) => del<null>(`/jobs/${id}`),
   setEnabled: (id: string, enabled: boolean) => put<JobView>(`/jobs/${id}/enabled`, { enabled }),
   revert: (id: string) => post<JobView>(`/jobs/${id}/revert`, {}),
-  // 手动执行一次。param 仅对本次执行生效，未指定时使用任务自身的参数；withDeps 为 true 时执行成功后触发下游任务
+  // 手动执行一次。param 仅对本次执行生效，未指定时使用任务自身的参数；withDeps 为 true 时执行成功后触发下游任务。
   run: (id: string, param?: string, withDeps = false) =>
     post<RunView>(`/jobs/${id}/run`, { ...(param !== undefined ? { param } : {}), ...(withDeps ? { withDeps: true } : {}) }),
   // 某个应用的任务依赖图
@@ -73,11 +73,11 @@ export const runsApi = {
   logText: (runId: string) => download(`/runs/${runId}/log.txt`),
   // 按筛选条件和触发时刻范围，将执行日志打包为 zip 下载
   exportLogs: (params: RunListParams) => download("/logs/export", params, 180000),
-  // 一段时间内的执行统计（包含 from、不包含 to）。小时按浏览器时区归类：东八区为 480
+  // 一段时间内的执行统计（包含 from、不包含 to）。小时按浏览器时区归类：东八区为 480。
   stats: (params: { from: string; to?: string }) =>
     get<RunStats>("/stats/runs", { ...params, tzOffset: -new Date().getTimezoneOffset() }),
   kill: (runId: string, reason?: string) => post<RunView>(`/runs/${runId}/kill`, { reason }),
-  // 删除指定的执行记录。包含未结束的执行时整批拒绝
+  // 删除指定的执行记录。包含未结束的执行时整批拒绝。
   delete: (ids: string[]) => post<{ deleted: number }>("/runs/delete", { ids }),
   // 删除符合筛选条件的已结束的执行记录；未结束的执行保留，计入 skipped
   clear: (params: RunListParams) => post<{ deleted: number; skipped: number }>("/runs/clear", params),

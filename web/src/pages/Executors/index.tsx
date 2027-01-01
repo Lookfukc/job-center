@@ -130,7 +130,7 @@ export default function Executors() {
       width: 96,
       render: (_, r) =>
         !can(P.executorsCleanup) ? null : r.live ? (
-          <Tooltip title="无法移除在线实例：下次心跳后会重新出现。移除前请先停止该执行器">
+          <Tooltip title="无法移除在线实例：下次心跳后会重新出现，移除前请先停止该执行器">
             <span className="faint">—</span>
           </Tooltip>
         ) : (

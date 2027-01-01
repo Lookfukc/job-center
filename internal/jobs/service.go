@@ -20,6 +20,7 @@ import (
 	"github.com/Lookfukc/job-center/internal/apps"
 	"github.com/Lookfukc/job-center/internal/model"
 	"github.com/Lookfukc/job-center/internal/schedule"
+	"github.com/Lookfukc/job-center/internal/store"
 )
 
 // ErrNotFound 表示任务不存在。
@@ -53,25 +54,29 @@ func (s *Service) SetClock(now func() time.Time) { s.now = now }
 
 // View 是控制台中的一行任务：任务信息及最近一次执行的结果。
 type View struct {
-	ID               string     `json:"id"`
-	App              string     `json:"app"`
-	Name             string     `json:"name"`
-	Title            string     `json:"title"`
-	Description      string     `json:"description"`
-	Cron             string     `json:"cron"`
-	Param            string     `json:"param"`
-	TimeoutSec       int        `json:"timeoutSec"`
-	BlockStrategy    string     `json:"blockStrategy"`
-	RouteStrategy    string     `json:"routeStrategy"`
-	RetryCount       int        `json:"retryCount"`
-	RetryIntervalSec int        `json:"retryIntervalSec"`
-	DepMode          string     `json:"depMode"`    // 上游依赖的触发方式：all（全部上游成功）或 any（任一上游成功）
-	Upstream         []DepView  `json:"upstream"`   // 上游任务
-	Downstream       []DepDown  `json:"downstream"` // 下游任务
-	Enabled          bool       `json:"enabled"`
-	Missing          bool       `json:"missing"`
-	FromCode         bool       `json:"fromCode"`
-	Changed          []string   `json:"changed,omitempty"` // 在控制台修改过的项；仅在单个任务的详情中返回
+	ID               string    `json:"id"`
+	App              string    `json:"app"`
+	Name             string    `json:"name"`
+	Title            string    `json:"title"`
+	Description      string    `json:"description"`
+	Cron             string    `json:"cron"`
+	Param            string    `json:"param"`
+	TimeoutSec       int       `json:"timeoutSec"`
+	BlockStrategy    string    `json:"blockStrategy"`
+	RouteStrategy    string    `json:"routeStrategy"`
+	RetryCount       int       `json:"retryCount"`
+	RetryIntervalSec int       `json:"retryIntervalSec"`
+	DepMode          string    `json:"depMode"`    // 上游依赖的触发方式：all（全部上游成功）或 any（任一上游成功）
+	Upstream         []DepView `json:"upstream"`   // 上游任务
+	Downstream       []DepDown `json:"downstream"` // 下游任务
+	Enabled          bool      `json:"enabled"`
+	Missing          bool      `json:"missing"`
+	FromCode         bool      `json:"fromCode"`
+	Changed          []string  `json:"changed,omitempty"` // 在控制台修改过的项；仅在单个任务的详情中返回
+	// 代码中声明、尚未生效的上游（missing：应用里还没有这个名字的任务；cycle：连上会成环）。
+	// 只对跟随代码的任务返回：在控制台修改过依赖（Changed 含 upstream）的任务不返回。
+	Unresolved       []DepIssue `json:"unresolved,omitempty"`
+	DeclaredUpstream []string   `json:"declaredUpstream,omitempty"` // 代码中声明的上游；仅在单个任务的详情中返回，非空时才有
 	NextTrigger      model.Time `json:"nextTrigger"`
 	LastTrigger      model.Time `json:"lastTrigger"`
 	LastStatus       string     `json:"lastStatus"` // 最近一次执行的状态；未执行过时为空
@@ -101,12 +106,14 @@ type CreateRequest struct {
 
 // UpdateRequest 是修改任务的请求：给出的设置项改为指定值，未给出的项保持不变。
 //
-// DepMode 与 Upstream 是上游依赖的配置，只在控制台中维护，不属于代码中的设置：
-// 给出时按给出的值修改，未给出时保持不变；Upstream 给出空数组表示删除全部上游。
+// DepMode 与 Upstream 是上游依赖的配置：给出时按给出的值修改，未给出时保持不变；Upstream 给出空数组表示删除全部上游。
+// 代码中声明的任务提交的依赖与代码中的声明不同时，记为「在控制台修改过依赖」，此后不再随代码中的声明变化；
+// RevertUpstream 为真时撤销控制台的修改、恢复代码中的声明（此时忽略 DepMode 与 Upstream）。
 type UpdateRequest struct {
 	model.JobOverrides
-	DepMode  *string `json:"depMode,omitempty"`
-	Upstream JobIDs  `json:"upstream,omitempty"`
+	DepMode        *string `json:"depMode,omitempty"`
+	Upstream       JobIDs  `json:"upstream,omitempty"`
+	RevertUpstream bool    `json:"revertUpstream,omitempty"`
 }
 
 func (f *Filter) normalize() {
@@ -185,7 +192,7 @@ func (s *Service) views(ctx context.Context, jobs []model.Job, detail bool) ([]V
 	for _, j := range jobs {
 		ids = append(ids, j.ID)
 	}
-	// 每个任务最近创建的一条执行记录。
+	// 每个任务最近创建的一条执行记录
 	var latest []model.JobRun
 	err := s.db.WithContext(ctx).
 		Table("job_runs AS r").
@@ -221,7 +228,7 @@ func (s *Service) views(ctx context.Context, jobs []model.Job, detail bool) ([]V
 		v.DepMode = depModeOf(&j)
 		views = append(views, v)
 	}
-	if err := s.attachDeps(ctx, jobs, views); err != nil {
+	if err := s.attachDeps(ctx, jobs, views, detail); err != nil {
 		return nil, err
 	}
 	return views, nil
@@ -238,42 +245,81 @@ func depModeOf(j *model.Job) string {
 // Update 修改任务设置和上游依赖。req 中给出的项改为指定值，未给出的项保持不变。
 //
 // 提交的值即任务实际生效的值：与代码中声明相同的项不视为「在控制台修改过」，之后代码中的值变化时随之变化。
-// 上游依赖的配置独立于代码中的设置，「恢复代码中的设置」不影响它们。
+// 上游任务和触发方式各自独立：只改了一项，另一项仍随代码中的声明变化。req.RevertUpstream 为真时，两项都恢复为代码中的声明。
 func (s *Service) Update(ctx context.Context, id uint64, req UpdateRequest) (View, error) {
 	job, err := s.get(ctx, id)
 	if err != nil {
 		return View{}, err
 	}
-	decl, overrides, err := job.ParseSettings()
-	if err != nil {
-		return View{}, err
-	}
-	wanted := model.Effective(decl, overrides)         // 当前生效的设置
-	wanted = model.Effective(wanted, req.JobOverrides) // 叠加本次修改
-	changed, stored, err := settle(decl, wanted)
-	if err != nil {
-		return View{}, err
+	if req.RevertUpstream && !job.FromCode {
+		return View{}, apperr.BadRequest("控制台创建的任务没有代码中的依赖，无法恢复；请直接修改")
 	}
 	now := model.FromTime(s.now())
-	cols := columnMap(stored)
-	cols["overrides"] = changed.JSON()
-	cols["updated"] = now
-	if stored.Cron != job.Cron {
-		cols["next_trigger"] = s.nextTrigger(ctx, job.App, stored, job.Enabled && !job.Missing, now)
-	}
-	err = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := tx.Model(&model.Job{}).Where("id = ?", id).Updates(cols).Error; err != nil {
-			return err
-		}
-		return s.saveDeps(tx, job, DependencySettings{Mode: req.DepMode, Upstream: req.Upstream}, now)
+	depsChanged := req.DepMode != nil || req.Upstream != nil || req.RevertUpstream
+	err = store.RetryContention(ctx, func() error {
+		return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+			// 修改依赖配置：先按编号顺序锁定该应用的全部任务行，再更新本任务（原因见 lockAppJobs）；只改设置时只锁定本任务行
+			if depsChanged {
+				if _, err := lockAppJobs(tx, job.App); err != nil {
+					return err
+				}
+			}
+			// 锁定后重新读取：在控制台修改过哪些项、依赖配置是什么，以此刻库中的记录为准，并发修改时后提交的不会抹掉先提交的
+			var fresh model.Job
+			if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ?", id).Find(&fresh).Error; err != nil {
+				return err
+			}
+			if fresh.ID == 0 {
+				return ErrNotFound
+			}
+			cur := &fresh
+			decl, overrides, err := cur.ParseSettings()
+			if err != nil {
+				return err
+			}
+			wanted := model.Effective(decl, overrides)         // 当前生效的设置
+			wanted = model.Effective(wanted, req.JobOverrides) // 叠加本次修改
+			changed, stored, err := settle(decl, wanted)
+			if err != nil {
+				return err
+			}
+			// 依赖是否在控制台修改过不随设置的修改而变：沿用此刻库中的标记，下面提交了依赖时再更新
+			changed.Upstream, changed.DepMode = overrides.Upstream, overrides.DepMode
+			cols := columnMap(stored)
+			cols["overrides"], cols["updated"] = changed.JSON(), now
+			if stored.Cron != cur.Cron {
+				cols["next_trigger"] = s.nextTrigger(ctx, cur.App, stored, cur.Enabled && !cur.Missing, now)
+			}
+			if req.RevertUpstream {
+				changed.Upstream, changed.DepMode = false, false
+				cols["overrides"] = changed.JSON()
+				if err := tx.Model(&model.Job{}).Where("id = ?", id).Updates(cols).Error; err != nil {
+					return err
+				}
+				return s.revertDeps(tx, cur, decl, model.JobOverrides{}, now)
+			}
+			if err := s.saveDeps(tx, cur, DependencySettings{Mode: req.DepMode, Upstream: req.Upstream}, now); err != nil {
+				return err
+			}
+			if cur.FromCode && (req.DepMode != nil || req.Upstream != nil) {
+				if err := markDeps(tx, cur, decl, &changed, req.Upstream != nil, req.DepMode != nil); err != nil {
+					return err
+				}
+				cols["overrides"] = changed.JSON()
+			}
+			return tx.Model(&model.Job{}).Where("id = ?", id).Updates(cols).Error
+		})
 	})
 	if err != nil {
 		return View{}, err
 	}
+	if depsChanged {
+		s.refreshDeclarations(ctx, job.App)
+	}
 	return s.Get(ctx, id)
 }
 
-// Revert 撤销在控制台修改过的全部设置，任务恢复为代码中声明的设置（代码中未声明的项使用默认值）。
+// Revert 撤销在控制台修改过的全部设置和上游依赖，任务恢复为代码中声明的值（代码中未声明的项使用默认值）。
 // 只对代码中声明的任务有效：控制台创建的任务没有代码中的设置可恢复。
 func (s *Service) Revert(ctx context.Context, id uint64) (View, error) {
 	job, err := s.get(ctx, id)
@@ -283,21 +329,45 @@ func (s *Service) Revert(ctx context.Context, id uint64) (View, error) {
 	if !job.FromCode {
 		return View{}, apperr.BadRequest("控制台创建的任务没有代码中的设置，无法恢复；请直接修改设置")
 	}
-	decl, err := model.ParseDecl(job.Decl)
+	now := model.FromTime(s.now())
+	err = store.RetryContention(ctx, func() error {
+		return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+			if _, err := lockAppJobs(tx, job.App); err != nil {
+				return err
+			}
+			// 锁定后重新读取：以此刻库中的代码声明为准，并发修改时后提交的不会抹掉先提交的
+			var fresh model.Job
+			if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ?", id).Find(&fresh).Error; err != nil {
+				return err
+			}
+			if fresh.ID == 0 {
+				return ErrNotFound
+			}
+			if !fresh.FromCode {
+				return apperr.BadRequest("控制台创建的任务没有代码中的设置，无法恢复；请直接修改设置")
+			}
+			decl, err := model.ParseDecl(fresh.Decl)
+			if err != nil {
+				return err
+			}
+			stored := decl.WithDefaults()
+			cols := columnMap(stored)
+			cols["overrides"], cols["updated"] = model.JobOverrides{}.JSON(), now
+			if stored.Cron != fresh.Cron {
+				cols["next_trigger"] = s.nextTrigger(ctx, job.App, stored, fresh.Enabled && !fresh.Missing, now)
+			}
+			if err := tx.Model(&model.Job{}).Where("id = ?", id).Updates(cols).Error; err != nil {
+				return err
+			}
+			fresh.Overrides = model.JobOverrides{}.JSON()
+			return s.revertDeps(tx, &fresh, decl, model.JobOverrides{}, now)
+		})
+	})
 	if err != nil {
 		return View{}, err
 	}
-	stored := decl.WithDefaults()
-	now := model.FromTime(s.now())
-	cols := columnMap(stored)
-	cols["overrides"], cols["updated"] = model.JobOverrides{}.JSON(), now
-	if stored.Cron != job.Cron {
-		cols["next_trigger"] = s.nextTrigger(ctx, job.App, stored, job.Enabled && !job.Missing, now)
-	}
-	if err := s.db.WithContext(ctx).Model(&model.Job{}).Where("id = ?", id).Updates(cols).Error; err != nil {
-		return View{}, err
-	}
 	s.log.Info("任务已恢复代码中的设置", "app", job.App, "name", job.Name)
+	s.refreshDeclarations(ctx, job.App)
 	return s.Get(ctx, id)
 }
 
@@ -422,7 +492,9 @@ func (s *Service) Create(ctx context.Context, req CreateRequest) (View, error) {
 	}
 	var decl model.JobDecl
 	fromCode := false
-	if reported, err := s.Reported(ctx, app); err == nil {
+	if reported, err := s.Reported(ctx, app); err != nil {
+		return View{}, err
+	} else {
 		for _, r := range reported {
 			if r.Name == name {
 				decl, fromCode = r.JobDecl, true
@@ -439,23 +511,63 @@ func (s *Service) Create(ctx context.Context, req CreateRequest) (View, error) {
 		return View{}, err
 	}
 	now := model.FromTime(s.now())
-	job := model.Job{
-		App: app, Name: name, FromCode: fromCode, Decl: decl.JSON(), Overrides: changed.JSON(),
-		Enabled: true, NextTrigger: s.nextTrigger(ctx, app, stored, true, now), Created: now, Updated: now,
-		DepMode: mode,
-	}
-	apply(&job, stored)
-	err = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := tx.Create(&job).Error; err != nil {
-			return err
+	var id uint64
+	err = store.RetryContention(ctx, func() error {
+		job := model.Job{
+			App: app, Name: name, FromCode: fromCode, Decl: decl.JSON(), Overrides: changed.JSON(),
+			Enabled: true, NextTrigger: s.nextTrigger(ctx, app, stored, true, now), Created: now, Updated: now,
+			DepMode: mode,
 		}
-		return s.saveDeps(tx, &job, DependencySettings{Upstream: req.Upstream}, now)
+		apply(&job, stored)
+		err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+			// 与修改依赖配置、处理依赖的顺序一致：先按编号顺序锁定该应用的全部任务行，再写任务和依赖关系（原因见 lockAppJobs）
+			if _, err := lockAppJobs(tx, app); err != nil {
+				return err
+			}
+			// 同一应用里此时可能已有同名任务（并发创建，或刚才的心跳自动注册了它）
+			var n int64
+			if err := tx.Model(&model.Job{}).Where("app = ? AND name = ?", app, name).Count(&n).Error; err != nil {
+				return err
+			}
+			if n > 0 {
+				return apperr.New(409, "应用下已存在同名任务")
+			}
+			if err := tx.Create(&job).Error; err != nil {
+				if errors.Is(err, gorm.ErrDuplicatedKey) {
+					return apperr.New(409, "应用下已存在同名任务")
+				}
+				return err
+			}
+			if err := s.saveDeps(tx, &job, DependencySettings{Upstream: req.Upstream}, now); err != nil {
+				return err
+			}
+			if !fromCode {
+				return nil
+			}
+			// 没有提交上游任务（upstream 未给出或为 null）时按代码中的声明连上：由事务后的同步完成。
+			// 提交了依赖（upstream 给出了数组，或提交了触发方式）且与代码中的声明不同时，记为在控制台修改过；
+			// 给出空数组算提交了依赖，与声明不同。
+			if req.Upstream == nil && req.DepMode == "" {
+				return nil
+			}
+			if err := markDeps(tx, &job, decl, &changed, req.Upstream != nil, req.DepMode != ""); err != nil {
+				return err
+			}
+			if job.Overrides != changed.JSON() {
+				return tx.Model(&model.Job{}).Where("id = ?", job.ID).Update("overrides", changed.JSON()).Error
+			}
+			return nil
+		})
+		id = job.ID
+		return err
 	})
 	if err != nil {
 		return View{}, err
 	}
 	s.log.Info("已创建任务", "app", app, "name", name, "fromCode", fromCode)
-	return s.Get(ctx, job.ID)
+	// 新注册的任务可能是其他任务在代码中声明的上游：把等待它的依赖连上。任务已经创建成功，这一步出错不影响结果。
+	s.refreshDeclarations(ctx, app)
+	return s.Get(ctx, id)
 }
 
 // apply 将填充默认值后的设置写入任务的各列。
@@ -476,21 +588,29 @@ func (s *Service) Delete(ctx context.Context, id uint64) error {
 		return err
 	}
 	now := model.FromTime(s.now())
-	err = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := tx.Model(&model.JobRun{}).
-			Where("job_id = ? AND status = ?", id, model.RunQueued).
-			Updates(map[string]any{"status": model.RunSkipped, "error": "任务已删除", "finished": now, "lease": 0}).Error; err != nil {
-			return err
-		}
-		if err := tx.Where("upstream_id = ? OR downstream_id = ?", id, id).Delete(&model.JobDependency{}).Error; err != nil {
-			return err
-		}
-		return tx.Delete(&model.Job{}, id).Error
+	err = store.RetryContention(ctx, func() error {
+		return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+			// 先按编号顺序锁定该应用的全部任务行，再改执行记录和依赖关系：和修改依赖配置、处理依赖的顺序一致，不会互相等待（原因见 lockAppJobs）
+			if _, err := lockAppJobs(tx, job.App); err != nil {
+				return err
+			}
+			if err := tx.Model(&model.JobRun{}).
+				Where("job_id = ? AND status = ?", id, model.RunQueued).
+				Updates(map[string]any{"status": model.RunSkipped, "error": "任务已删除", "finished": now, "lease": 0}).Error; err != nil {
+				return err
+			}
+			if err := tx.Where("upstream_id = ? OR downstream_id = ?", id, id).Delete(&model.JobDependency{}).Error; err != nil {
+				return err
+			}
+			return tx.Delete(&model.Job{}, id).Error
+		})
 	})
 	if err != nil {
 		return err
 	}
 	s.log.Info("已删除任务", "app", job.App, "name", job.Name)
+	// 删掉的依赖关系可能挡着代码中声明的依赖：重新按声明同步。任务已经删除成功，这一步出错不影响结果。
+	s.refreshDeclarations(ctx, job.App)
 	return nil
 }
 
@@ -527,11 +647,19 @@ func (s *Service) TriggerNow(ctx context.Context, id uint64, operator string, pa
 	return run, nil
 }
 
+// misfireGrace 是到点触发允许迟到的时长。调度中心或它所在的机器停了一阵（重启、升级、电脑睡眠），
+// 停机期间到点的任务在恢复后补跑一次；停得比这更久的不再补跑，直接等下一次。
+const misfireGrace = 10 * time.Minute
+
 // TriggerCron 为到点的任务创建一次定时执行，并将下一次触发时刻推进到 triggerAt 之后。
-// 中心停机期间未执行的触发不补发。返回创建的执行记录；任务已停用、已删除或不再定时执行时返回 nil。
+// 返回创建的执行记录；任务已停用、已删除或不再定时执行时返回 nil。
+//
+// 迟到不超过 misfireGrace 的照常执行，所以中心短暂重启后会补跑一次，停机期间错过的多次触发也只补这一次；
+// 迟到更久的只推进下一次触发时刻，不创建执行记录。
 //
 // 同一次到点只创建一次执行记录：先推进任务上的 next_trigger，推进成功后才创建。主实例的锁按各机器本地时钟判断过期，
-// 两台机器时钟偏差较大时，短时间内可能两个中心都是主实例，后到的一个无法推进 next_trigger，因此不创建执行记录。
+// 两台机器时钟偏差较大时，短时间内可能两个中心都是主实例：后到的一个读到的是先到的推进之后的任务，
+// 推进时库里的 next_trigger 已不是这次到点的时刻，推进不到，因此不创建执行记录。
 func (s *Service) TriggerCron(ctx context.Context, id uint64, triggerAt time.Time) (*model.JobRun, error) {
 	job, err := s.get(ctx, id)
 	if err != nil {
@@ -543,28 +671,43 @@ func (s *Service) TriggerCron(ctx context.Context, id uint64, triggerAt time.Tim
 // errTriggered 表示读到的任务已在别处为本次触发创建过执行记录，next_trigger 无法推进。
 var errTriggered = errors.New("本次触发已创建执行记录")
 
-// cronOnce 是 TriggerCron 的实现，job 是刚读取的任务。job 上的 next_trigger 与库中值不一致时不创建执行记录。
+// cronOnce 是 TriggerCron 的实现，job 是刚读取的任务。库里任务的 next_trigger 已不是 triggerAt（这次到点已在别处触发过）时不创建执行记录。
 func (s *Service) cronOnce(ctx context.Context, job *model.Job, triggerAt time.Time) (*model.JobRun, error) {
 	if !job.Enabled || job.Missing || job.Cron == "" {
 		return nil, nil
 	}
 	now := s.now()
-	next, err := nextAfter(job.Cron, triggerAt, now, s.location(ctx, job.App))
+	loc := s.location(ctx, job.App)
+	next, err := nextAfter(job.Cron, triggerAt, now, loc)
 	if err != nil {
 		s.log.Warn("定时表达式无法解析，已停止该任务的定时触发", "app", job.App, "name", job.Name, "cron", job.Cron, "err", err)
+	}
+	// advance 把任务上的 next_trigger 从 triggerAt 推进到 next；库里的值已经不是 triggerAt（别处已为这次到点触发过）时返回 false。
+	advance := func(tx *gorm.DB) (bool, error) {
+		res := tx.Model(&model.Job{}).Where("id = ? AND next_trigger = ?", job.ID, model.FromTime(triggerAt)).
+			Updates(map[string]any{"next_trigger": model.FromTime(next), "updated": model.FromTime(now)})
+		return res.RowsAffected == 1, res.Error
+	}
+	if late := now.Sub(triggerAt); late > misfireGrace {
+		done, err := advance(s.db.WithContext(ctx))
+		if err != nil || !done {
+			return nil, err
+		}
+		s.log.Info("到点时调度中心没有在运行，这次不补跑", "app", job.App, "name", job.Name,
+			"scheduled", triggerAt.In(loc).Format("2006-01-02 15:04:05"), "late", late.Round(time.Second),
+			"next", next.In(loc).Format("2006-01-02 15:04:05"))
+		return nil, nil
 	}
 	var run *model.JobRun
 	var killed []*model.JobRun
 	err = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		res := tx.Model(&model.Job{}).Where("id = ? AND next_trigger = ?", job.ID, job.NextTrigger).
-			Updates(map[string]any{"next_trigger": model.FromTime(next), "updated": model.FromTime(now)})
-		if res.Error != nil {
-			return res.Error
+		done, err := advance(tx)
+		if err != nil {
+			return err
 		}
-		if res.RowsAffected == 0 {
+		if !done {
 			return errTriggered
 		}
-		var err error
 		if run, killed, err = s.trigger(tx, job, model.TriggerCron, "", job.Param, now, triggerOptions{propagate: true}); err != nil {
 			return err
 		}
@@ -649,7 +792,7 @@ func (s *Service) trigger(tx *gorm.DB, job *model.Job, trigger, operator, param 
 	case block == model.BlockMerge:
 		// 合并：已有一条排队中的执行时并入该执行，触发时刻、参数、操作人改为本次的值；仅有正在执行的执行时，新建一条排队中的执行记录
 		if i := waiting(active); i >= 0 {
-			// 修改前先锁定这条排队中的执行：在判断其是否仍在排队与修改之间，它不会被下发。
+			// 修改前先锁定这条排队中的执行：在判断其是否仍在排队与修改之间，它不会被下发；
 			// 也不根据「更新了几行」判断：新值与旧值相同时，MySQL 返回 0 行
 			var current model.JobRun
 			if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ? AND status = ?", active[i].ID, model.RunQueued).

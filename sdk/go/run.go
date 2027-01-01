@@ -2,6 +2,7 @@ package jobcenter
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"slices"
@@ -36,7 +37,7 @@ const (
 	maxErrorBytes  = 4 << 10  // 失败原因最多 4 KB
 )
 
-// 可调节的参数。测试中会修改它们。
+// 可调节的参数，测试中会修改它们。
 var (
 	flushInterval = 2 * time.Second  // 执行过程中推送日志的间隔
 	flushLines    = 64               // 缓存达到该行数时立即推送
@@ -46,7 +47,7 @@ var (
 	callTimeout   = 10 * time.Second // 每次调用中心接口的超时时间
 )
 
-// 传输中的请求和应答类型。
+// 传输中的请求和应答类型
 type runRequest struct {
 	RunID       string `json:"runId"`
 	App         string `json:"app"`
@@ -55,7 +56,7 @@ type runRequest struct {
 	TimeoutSec  int    `json:"timeoutSec"`
 	Attempt     int    `json:"attempt"`
 	TriggeredAt string `json:"triggeredAt"`
-	// 分片广播：当前是第几片（从 0 起）和总片数。非分片广播的执行两项均为 0
+	// 分片广播：当前是第几片（从 0 起）和总片数；非分片广播的执行两项均为 0。
 	ShardIndex int `json:"shardIndex"`
 	ShardTotal int `json:"shardTotal"`
 }
@@ -149,18 +150,84 @@ func (r *run) snapshot() runStatus {
 	return out
 }
 
-// reportBody 组装上报结果的请求体。
-func (r *run) reportBody(lines []logLine) reportRequest {
+// reportBody 组装上报结果的请求体。lines 为随结果上报的日志：写成 JSON 后超过 max 字节（单次请求的上限）时
+// 只保留开头和结尾各一部分，中间用一行说明省略的行数，保证请求体不超限、结果能够上报。
+func (r *run) reportBody(lines []logLine, max int) reportRequest {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return reportRequest{
+	body := reportRequest{
 		Status:     r.status,
 		Result:     r.result,
 		Error:      r.errMsg,
 		StartedAt:  formatTime(r.startedAt),
 		FinishedAt: formatTime(r.finishedAt),
-		Logs:       lines,
 	}
+	base, _ := json.Marshal(body)
+	body.Logs = fitForReport(lines, len(base)+len(`,"logs":`), max)
+	return body
+}
+
+// lineSize 返回一行日志写成 JSON 后在数组中占用的字节数，含与下一项之间的逗号。
+func lineSize(l logLine) int {
+	b, _ := json.Marshal(l)
+	return len(b) + 1
+}
+
+// logSize 返回一组日志写成 JSON 数组的字节数。
+func logSize(lines []logLine) int {
+	n := 1 // 左右方括号，多算一个字节无妨
+	for _, l := range lines {
+		n += lineSize(l)
+	}
+	return n
+}
+
+// chunkLen 返回从 lines 开头起一次推送最多携带的行数：请求体不超过 max 字节，至少 1 行。
+func chunkLen(lines []logLine, max int) int {
+	const frame = len(`{"lines":[]}`)
+	size, n := frame, 0
+	for n < len(lines) {
+		if n > 0 && size+lineSize(lines[n]) > max {
+			break
+		}
+		size += lineSize(lines[n])
+		n++
+	}
+	return n
+}
+
+// fitForReport 从 lines 中取出随结果上报的日志：连同 base 字节的其他内容不超过 max 字节。
+// 全部放得下时按原值返回；否则保留开头和结尾各一部分，中间用一行说明省略的行数。
+func fitForReport(lines []logLine, base, max int) []logLine {
+	if len(lines) == 0 || base+logSize(lines) <= max {
+		return lines
+	}
+	// 说明行的长度与省略、保留的行数有关，先按位数最多的数字预留
+	marker := omittedLine(lines[0].At, len(lines), len(lines), len(lines))
+	half := max - base - lineSize(marker)
+	if half < 0 {
+		half = 0
+	}
+	half /= 2
+	head, used := 0, 0
+	for head < len(lines) && used+lineSize(lines[head]) <= half {
+		used += lineSize(lines[head])
+		head++
+	}
+	tail := 0
+	for used = 0; tail < len(lines)-head && used+lineSize(lines[len(lines)-1-tail]) <= half; {
+		used += lineSize(lines[len(lines)-1-tail])
+		tail++
+	}
+	out := make([]logLine, 0, head+tail+1)
+	out = append(out, lines[:head]...)
+	out = append(out, omittedLine(lines[head].At, len(lines)-head-tail, head, tail))
+	return append(out, lines[len(lines)-tail:]...)
+}
+
+// omittedLine 是省略中间日志时写入的说明行：写明省略多少行、保留多少行。
+func omittedLine(at string, omitted, head, tail int) logLine {
+	return logLine{At: at, Level: levelWarn, Message: fmt.Sprintf("中间省略 %d 行日志（保留开头 %d 行、结尾 %d 行）", omitted, head, tail)}
 }
 
 // log 向本次执行的日志写入内容；内容含换行时按行拆分。

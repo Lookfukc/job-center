@@ -22,7 +22,7 @@
     {
       "name": "job-center.app",
       "type": "java.lang.String",
-      "description": "应用名（字母、数字、点、下划线、连字符，1–63 位）。同一程序的多个实例使用相同的名称。未配置时使用 spring.application.name。"
+      "description": "应用名（字母、数字、点、下划线、连字符，1–63 位，点不能连续出现或放在首尾）。同一程序的多个实例使用相同的名称。未配置时使用 spring.application.name。"
     },
     {
       "name": "job-center.token",
@@ -63,6 +63,12 @@
       "type": "java.time.Duration",
       "description": "退出时等待运行中任务结束的最长时间，超过后按失败上报给中心。写法如 500ms、10s、1m30s、2h；只写数字按秒计。",
       "defaultValue": "10s"
+    },
+    {
+      "name": "job-center.max-report-bytes",
+      "type": "java.lang.Integer",
+      "description": "单次向中心推送日志、上报结果时请求体的上限（字节），日志特别多时按这个大小分批推送。纯数字按字节，也可带单位写 512KB、1.5MB；范围 65536–16777216（64KB–16MB），16 MB 是中心的上限。留空或写 0 使用默认值。",
+      "defaultValue": 4194304
     }
   ],
   "hints": [

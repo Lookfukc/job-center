@@ -32,7 +32,7 @@ export default function Runs() {
     const app = params.get("app") ?? "";
     const status = params.get("status") ?? "";
     const trigger = params.get("trigger") ?? "";
-    // 时间范围：触发时刻位于两天之间（按天选择，包含首尾）。列表筛选和日志导出均使用该范围
+    // 时间范围：触发时刻位于两天之间（按天选择，包含首尾）；列表筛选和日志导出均使用该范围
     const from = params.get("from") ?? "";
     const to = params.get("to") ?? "";
     const page = Number(params.get("page")) || 1;
@@ -173,9 +173,11 @@ export default function Runs() {
             render: (_, run) => {
                 const text = run.error || run.result || "";
                 if (!text) return run.status === "skipped" ? <span className="faint">—</span> : null;
+                // 失败、失联、超时终止都标红；跳过的原因按普通文字显示：跳过不算失败
+                const bad = run.error && run.status !== "skipped";
                 return (
                     <Tooltip title={<span className="break">{text}</span>} placement="topLeft">
-                        <div className={`cell-result ${run.error ? "is-error" : ""}`}>{text.split("\n")[0]}</div>
+                        <div className={`cell-result ${bad ? "is-error" : ""}`}>{text.split("\n")[0]}</div>
                     </Tooltip>
                 );
             },
@@ -250,8 +252,8 @@ export default function Runs() {
                 <>
                     <div>
                         {conds.length
-                            ? "将删除符合以下筛选条件的全部已结束的执行记录，待执行、执行中的记录保留。删除后无法恢复。"
-                            : "当前未设置筛选条件，将删除全部已结束的执行记录，待执行、执行中的记录保留。删除后无法恢复。"}
+                            ? "将删除符合以下筛选条件的全部已结束的执行记录，待执行、执行中的记录保留，删除后无法恢复。"
+                            : "当前未设置筛选条件，将删除全部已结束的执行记录，待执行、执行中的记录保留，删除后无法恢复。"}
                     </div>
                     {conds.length > 0 && (
                         <div className="tag-row gap-top">

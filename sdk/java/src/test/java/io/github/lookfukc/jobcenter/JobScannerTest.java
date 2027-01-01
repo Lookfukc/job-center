@@ -39,7 +39,7 @@ class JobScannerTest {
     private static final String TOKEN = "0123456789abcdef";
     private static final long WAIT = 15_000;
 
-    /** 代理上的通知被调用的次数（JDK 代理和 CGLIB 代理共用）。 */
+    /** 代理上的通知被调用的次数（JDK 代理和 CGLIB 代理共用） */
     private static final AtomicInteger PROXY_HITS = new AtomicInteger();
 
     private FakeCenter center;
@@ -357,6 +357,80 @@ class JobScannerTest {
         assertEquals(Arrays.asList("timed.tick"), namesOf(awaitJobs(1)));
         runAndExpect("timed.tick", "tick");
         assertEquals(1, PROXY_HITS.get());
+    }
+
+    // ------------------------------------------------------------------ 任务依赖
+
+    public static class DepJobs {
+        @JobCenterJob(name = "dep.extract", upstream = "dep.load")
+        public String extract() {
+            return "extracted";
+        }
+
+        @JobCenterJob(name = "dep.fetch", upstream = { "dep.extract", "dep.transform" }, depMode = DepMode.ANY)
+        public String fetch() {
+            return "fetched";
+        }
+    }
+
+    @Configuration
+    static class DepConfig {
+        @Bean
+        DepJobs depJobs() {
+            return new DepJobs();
+        }
+
+        @Bean
+        JobDefinition transformJob() {
+            return JobDefinition.builder().name("dep.transform").upstream("dep.extract").depMode(DepMode.ANY)
+                    .handler(ctx -> "transformed").build();
+        }
+    }
+
+    @Test
+    void upstreamIsReportedWhenDeclaredAndDepModeOnlyWhenAny() throws Exception {
+        start(DepConfig.class);
+
+        List<Map<String, Object>> jobs = awaitJobs(3);
+        assertEquals(Arrays.asList("dep.extract", "dep.fetch", "dep.transform"), namesOf(jobs));
+
+        Map<String, Object> extract = jobNamed(jobs, "dep.extract");
+        assertEquals(List.of("dep.load"), extract.get("upstream"), "注解写法，单个上游");
+        assertFalse(extract.containsKey("depMode"), "默认 ALL 不上报：" + extract);
+
+        Map<String, Object> fetch = jobNamed(jobs, "dep.fetch");
+        assertEquals(Arrays.asList("dep.extract", "dep.transform"), fetch.get("upstream"), "注解写法，多个上游");
+        assertEquals("any", fetch.get("depMode"));
+
+        Map<String, Object> transform = jobNamed(jobs, "dep.transform");
+        assertEquals(List.of("dep.extract"), transform.get("upstream"), "JobDefinition 写法");
+        assertEquals("any", transform.get("depMode"));
+
+        // 声明了上游的任务照常可以执行
+        runAndExpect("dep.fetch", "fetched");
+        runAndExpect("dep.transform", "transformed");
+    }
+
+    public static class SelfDepJobs {
+        @JobCenterJob(name = "bad.self", upstream = "bad.self")
+        public String self() {
+            return "x";
+        }
+    }
+
+    @Configuration
+    static class SelfDepConfig {
+        @Bean
+        SelfDepJobs selfDepJobs() {
+            return new SelfDepJobs();
+        }
+    }
+
+    @Test
+    void aJobDependingOnItselfFailsStartupSayingWhichJobAndWhy() throws Exception {
+        String message = startupFailure(SelfDepConfig.class);
+        assertTrue(message.contains("bad.self") && message.contains("SelfDepJobs.self") && message.contains("上游任务不得是任务自己"),
+                message);
     }
 
     // ------------------------------------------------------------------ 懒加载

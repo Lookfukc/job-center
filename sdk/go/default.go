@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"slices"
 	"sort"
 	"sync"
 	"syscall"
@@ -116,6 +117,7 @@ func Register(job Job) error {
 			pendingSet = map[string]struct{}{}
 		}
 		pendingSet[job.Name] = struct{}{}
+		job.Upstream = slices.Clone(job.Upstream) // 不保留调用方切片的引用，理由见 Executor.Register
 		pending = append(pending, job)
 		return nil
 	}

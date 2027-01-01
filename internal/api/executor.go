@@ -10,13 +10,15 @@ import (
 )
 
 type heartbeatResponse struct {
-	// 建议的心跳间隔（秒）；超过三倍间隔未上报时，中心将实例判定为离线
+	// 建议的心跳间隔（秒）；超过三倍间隔未上报时，中心将实例判定为离线。
 	HeartbeatSec int        `json:"heartbeatSec"`
 	ServerTime   model.Time `json:"serverTime"`
+	// 中心的版本号（如 0.7.1；开发构建为 dev），执行器据此判断中心是否支持自己在用的功能，如代码中声明任务依赖（须 0.7.1 及以上）。
+	Version string `json:"version"`
 }
 
 // POST /api/v1/executor/heartbeat：执行器上报心跳，并附带其承载的任务清单。
-// 应用在线执行器上报的任务清单发生变化时（代码中新增、删除任务或修改设置），中心在此同步。
+// 应用在线执行器上报的任务清单发生变化时（代码中新增、删除任务，修改设置或声明的上游依赖），中心在此同步。
 func (a *API) executorHeartbeat(c *gin.Context) {
 	var req jobs.HeartbeatRequest
 	if !respond.Bind(c, &req) {
@@ -26,7 +28,7 @@ func (a *API) executorHeartbeat(c *gin.Context) {
 		respond.Fail(c, a.log, err)
 		return
 	}
-	respond.OK(c, heartbeatResponse{HeartbeatSec: int(jobs.LiveAfter / 3 / 1e9), ServerTime: model.Now()})
+	respond.OK(c, heartbeatResponse{HeartbeatSec: int(jobs.LiveAfter / 3 / 1e9), ServerTime: model.Now(), Version: a.version})
 }
 
 type reportResponse struct {

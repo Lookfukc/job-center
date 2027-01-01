@@ -76,7 +76,7 @@ func (a *API) runStats(c *gin.Context) {
 		return
 	}
 	if n > runs.MaxStatsRuns {
-		respond.Fail(c, nil, apperr.BadRequest("时间范围内有 %d 次执行，单次最多统计 %d 次。请缩小时间范围", n, runs.MaxStatsRuns))
+		respond.Fail(c, nil, apperr.BadRequest("时间范围内有 %d 次执行，单次最多统计 %d 次，请缩小时间范围", n, runs.MaxStatsRuns))
 		return
 	}
 	st, err := a.runs.Stats(ctx, from.Time, to.Time, time.Duration(offset)*time.Minute, apps)

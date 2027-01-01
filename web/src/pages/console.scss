@@ -112,6 +112,23 @@ $mono: ui-monospace, "SF Mono", "Cascadia Code", Consolas, "Liberation Mono", mo
   line-height: 1.5;
 }
 
+// 详情抽屉里的一块原文（请求参数、告警正文、失败原因）：小标题加一段保留换行的文本
+.detail-title {
+  margin: 16px 0 8px;
+  font-weight: 600;
+}
+
+.detail-pre {
+  margin: 0;
+  padding: 12px;
+  border-radius: 8px;
+  background: var(--tl-elevated-bg);
+  font-size: 12px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+
 // ===== 面板 =====
 .panel {
   min-width: 0;

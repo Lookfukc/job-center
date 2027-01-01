@@ -20,7 +20,7 @@ export interface ExcelSheet {
   widths?: number[];
 }
 
-/** 表头行：加粗、浅色底。行列不规则的表（如汇总）在 rows 中直接放置该行 */
+/** 表头行：加粗、浅色底。行列不规则的表（如汇总）在 rows 中直接放置该行。 */
 export const headRow = (cells: string[]): Cell[] =>
   cells.map((value) => ({ value, type: String, fontWeight: "bold", backgroundColor: HEAD_FILL }));
 

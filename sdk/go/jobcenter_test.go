@@ -1,6 +1,7 @@
 package jobcenter
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -10,7 +11,9 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -26,14 +29,20 @@ type fakeCenter struct {
 	token string
 
 	mu        sync.Mutex
-	beatSec   int // 中心建议的心跳间隔
-	beatFailN int // 接下来该次数的心跳返回 503
+	beatSec   int    // 中心建议的心跳间隔
+	version   string // 心跳应答中的中心版本号；为空时应答中不带该字段（0.7.1 之前的中心）
+	beatFailN int    // 接下来该次数的心跳返回 503
 	beats     []heartbeatRequest
 	beatAt    []time.Time // 与 beats 一一对应：每次成功心跳的到达时刻
 	tryTimes  []time.Time // 每次心跳尝试的到达时刻，包括失败和成功的
 	reports   map[string]reportRequest
 	logs      map[string][]logLine
-	failN     int // 接下来该次数的日志推送、结果上报均返回 503
+	failN     int  // 接下来该次数的日志推送、结果上报均返回 503
+	rejectLog bool //           推送日志一律返回 503（结果上报不受影响）
+
+	sizes   []int          // 每次日志推送、结果上报请求的体积（字节），按到达顺序
+	pushes  map[string]int // 每次执行单独推送日志的次数
+	beatRaw []byte         // 最近一次心跳的请求体原文
 }
 
 func newFakeCenter(t *testing.T) *fakeCenter {
@@ -43,6 +52,7 @@ func newFakeCenter(t *testing.T) *fakeCenter {
 		beatSec: 30,
 		reports: map[string]reportRequest{},
 		logs:    map[string][]logLine{},
+		pushes:  map[string]int{},
 	}
 	f.srv = httptest.NewServer(f)
 	t.Cleanup(f.srv.Close)
@@ -63,10 +73,12 @@ func (f *fakeCenter) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	const prefix = "/api/v1/executor/runs/"
 	switch {
 	case req.Method == http.MethodPost && p == "/api/v1/executor/heartbeat":
+		raw, _ := io.ReadAll(req.Body)
 		var in heartbeatRequest
-		_ = json.NewDecoder(req.Body).Decode(&in)
+		_ = json.Unmarshal(raw, &in)
 		f.mu.Lock()
 		f.tryTimes = append(f.tryTimes, time.Now())
+		f.beatRaw = raw
 		if f.beatFailN > 0 {
 			f.beatFailN--
 			f.mu.Unlock()
@@ -77,12 +89,24 @@ func (f *fakeCenter) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		f.beats = append(f.beats, in)
 		f.beatAt = append(f.beatAt, time.Now())
 		sec := f.beatSec
+		ver := f.version
 		f.mu.Unlock()
-		ok(w, heartbeatResponse{HeartbeatSec: sec})
+		resp := map[string]any{"heartbeatSec": sec}
+		if ver != "" {
+			resp["version"] = ver
+		}
+		ok(w, resp)
 	case req.Method == http.MethodPost && strings.HasPrefix(p, prefix):
 		id := strings.TrimSuffix(strings.TrimPrefix(p, prefix), "/logs")
 		id = strings.TrimSuffix(id, "/report")
 		f.mu.Lock()
+		f.sizes = append(f.sizes, int(req.ContentLength))
+		if strings.HasSuffix(p, "/logs") && f.rejectLog {
+			f.mu.Unlock()
+			w.Header().Set("Retry-After", "5")
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
 		if f.failN > 0 {
 			f.failN--
 			f.mu.Unlock()
@@ -93,6 +117,7 @@ func (f *fakeCenter) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		if strings.HasSuffix(p, "/logs") {
 			var in logsRequest
 			_ = json.NewDecoder(req.Body).Decode(&in)
+			f.pushes[id]++
 			f.logs[id] = append(f.logs[id], in.Lines...)
 			f.mu.Unlock()
 			ok(w, map[string]any{"accepted": len(in.Lines)})
@@ -169,6 +194,38 @@ func (f *fakeCenter) setFail(n int) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.failN = n
+}
+
+// rejectLogs 使推送日志一律返回 503，结果上报不受影响。
+func (f *fakeCenter) rejectLogs() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.rejectLog = true
+}
+
+// pushCount 返回某次执行单独推送日志的次数。
+func (f *fakeCenter) pushCount(id string) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.pushes[id]
+}
+
+// maxBody 返回日志推送、结果上报的请求体中最大的体积（字节）。
+func (f *fakeCenter) maxBody() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	largest := 0
+	for _, n := range f.sizes {
+		largest = max(largest, n)
+	}
+	return largest
+}
+
+// beatBody 返回最近一次心跳的请求体原文。
+func (f *fakeCenter) beatBody() []byte {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.beatRaw
 }
 
 // ---------- 启动执行器 ----------
@@ -407,6 +464,9 @@ func TestNewFillsDefaultsAndInfersAddress(t *testing.T) {
 	if e.cfg.ShutdownTimeout != defaultShutdownWait {
 		t.Errorf("ShutdownTimeout %s，默认应为 %s", e.cfg.ShutdownTimeout, defaultShutdownWait)
 	}
+	if e.cfg.MaxReportBytes != 4194304 || e.reportBytes != 4194304 {
+		t.Errorf("MaxReportBytes 未设置时默认应为 4194304，实际 cfg=%d executor=%d", e.cfg.MaxReportBytes, e.reportBytes)
+	}
 	if e.cfg.Name == "" {
 		t.Error("实例名默认应为主机名")
 	}
@@ -457,6 +517,9 @@ func TestNewRejectsBadConfig(t *testing.T) {
 		"没有应用名":    func(c *Config) { c.App = "" },
 		"应用名含空格":   func(c *Config) { c.App = "order sys" },
 		"应用名太长":    func(c *Config) { c.App = strings.Repeat("a", 64) },
+		"应用名带连续的点": func(c *Config) { c.App = "order..sync" },
+		"应用名以点开头":  func(c *Config) { c.App = ".orders" },
+		"应用名以点结尾":  func(c *Config) { c.App = "orders." },
 		"没有令牌":     func(c *Config) { c.Token = "" },
 		"令牌中含空格":   func(c *Config) { c.Token = "abc def" },
 		"监听地址没有端口": func(c *Config) { c.Address = "9700" },
@@ -465,6 +528,8 @@ func TestNewRejectsBadConfig(t *testing.T) {
 		"时区不合法":    func(c *Config) { c.Timezone = "Mars/Olympus" },
 		"保留天数超限":   func(c *Config) { c.RetentionDays = 3651 },
 		"保留天数为 -2": func(c *Config) { c.RetentionDays = -2 },
+		"请求体上限太小":  func(c *Config) { c.MaxReportBytes = 1000 },
+		"请求体上限太大":  func(c *Config) { c.MaxReportBytes = 20000000 },
 		"日志级别不合法":  func(c *Config) { c.LogLevel = "loud" },
 	}
 	for name, tune := range cases {
@@ -580,18 +645,83 @@ func TestConfigFromEnvAppSettings(t *testing.T) {
 	}
 }
 
+// 单次请求的体积上限：环境变量可写纯数字（字节）或带单位的大小（不区分大小写），留空或写 0 使用默认的 4 MB；
+// 超出范围、单位不认识、不是数字时 New 报错，并指出变量名、当前值和合法范围。
+func TestConfigFromEnvMaxReportBytes(t *testing.T) {
+	for value, want := range map[string]int{
+		"": defaultReportBytes, "0": defaultReportBytes, "0MB": defaultReportBytes,
+		"65536": 65536, "4194304": 4194304, "16777216": 16777216,
+		" 512KB ": 512 << 10, "2mb": 2 << 20, "16MB": 16 << 20, "1.5MB": 3 << 19, "4 MB": 4 << 20,
+	} {
+		quietEnv(t)
+		t.Setenv(EnvServer, "http://c:8080")
+		t.Setenv(EnvApp, "orders")
+		t.Setenv(EnvToken, "secret-token")
+		t.Setenv(EnvMaxReportBytes, value)
+		e, err := New(ConfigFromEnv())
+		if err != nil {
+			t.Errorf("%s=%q: 不应报错: %v", EnvMaxReportBytes, value, err)
+			continue
+		}
+		if e.reportBytes != want || e.cfg.MaxReportBytes != want {
+			t.Errorf("%s=%q: 上限为 %d，应为 %d", EnvMaxReportBytes, value, e.reportBytes, want)
+		}
+	}
+	// 单位不认识、不是数字、换算结果不是整数字节
+	for _, value := range []string{"4XB", "abc", "-5", "1.5", "0.1KB", "1 MB 2"} {
+		quietEnv(t)
+		t.Setenv(EnvServer, "http://c:8080")
+		t.Setenv(EnvApp, "orders")
+		t.Setenv(EnvToken, "secret-token")
+		t.Setenv(EnvMaxReportBytes, value)
+		_, err := New(ConfigFromEnv())
+		assertBadReportBytes(t, err, EnvMaxReportBytes, strconv.Quote(value))
+	}
+	// 格式合法但超出范围：太小、太大
+	for _, value := range []string{"1000", "20000000", "1.5KB", "32MB"} {
+		quietEnv(t)
+		t.Setenv(EnvServer, "http://c:8080")
+		t.Setenv(EnvApp, "orders")
+		t.Setenv(EnvToken, "secret-token")
+		t.Setenv(EnvMaxReportBytes, value)
+		_, err := New(ConfigFromEnv())
+		assertBadReportBytes(t, err, EnvMaxReportBytes, strconv.Quote(value))
+	}
+	// 直接填充 Config 时同样检查范围，报错指出字段名和当前值
+	_, err := New(Config{Center: "http://c:8080", App: "orders", Token: "secret-token", MaxReportBytes: 20000000})
+	assertBadReportBytes(t, err, "Config.MaxReportBytes", "20000000")
+}
+
+// assertBadReportBytes 检查报错指出了配置项 item、当前值 shown（原文在报错中的写法）和合法范围。
+func assertBadReportBytes(t *testing.T, err error, item, shown string) {
+	t.Helper()
+	if err == nil {
+		t.Errorf("%s=%s: 应报错", item, shown)
+		return
+	}
+	for _, want := range []string{item, shown, "65536–16777216"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("%s=%s: 报错 %q 应包含 %q", item, shown, err, want)
+		}
+	}
+}
+
 // 心跳携带应用在中心侧的设置；配置中已设置的项均上报，未设置的项上报默认值。
+// 日志级别只在本程序内过滤日志，中心不读取：心跳不携带。
 func TestHeartbeatCarriesAppSettings(t *testing.T) {
 	h := startWith(t, func(cfg *Config, _ *fakeCenter) {
 		cfg.AutoCreate, cfg.Timezone, cfg.RetentionDays, cfg.LogLevel = true, "Asia/Shanghai", 7, "warn"
 	})
-	want := appSettings{AutoCreate: true, Timezone: "Asia/Shanghai", RetentionDays: 7, LogLevel: "warn"}
+	want := appSettings{AutoCreate: true, Timezone: "Asia/Shanghai", RetentionDays: 7}
 	if got := h.f.beat(0).Settings; got != want {
 		t.Errorf("心跳中的应用设置 %+v，应为 %+v", got, want)
 	}
+	if raw := h.f.beatBody(); bytes.Contains(raw, []byte("logLevel")) {
+		t.Errorf("心跳不应携带日志级别，实际为 %s", raw)
+	}
 
 	d := start(t)
-	if want := (appSettings{RetentionDays: defaultRetention, LogLevel: "info"}); d.f.beat(0).Settings != want {
+	if want := (appSettings{RetentionDays: defaultRetention}); d.f.beat(0).Settings != want {
 		t.Errorf("未设置应用设置时心跳应上报默认值 %+v，实际为 %+v", want, d.f.beat(0).Settings)
 	}
 }
@@ -645,6 +775,9 @@ func TestRegisterValidatesJobs(t *testing.T) {
 	run := func(context.Context) (string, error) { return "", nil }
 	cases := map[string]Job{
 		"任务名不合法":    {Name: "清 理", Run: run},
+		"任务名带连续的点":  {Name: "sync..orders", Run: run},
+		"任务名以点开头":   {Name: ".orders", Run: run},
+		"任务名以点结尾":   {Name: "orders.", Run: run},
 		"缺少任务方法":    {Name: "a"},
 		"名称太长":      {Name: "a", Run: run, Title: strings.Repeat("字", 128)},
 		"说明太长":      {Name: "a", Run: run, Description: strings.Repeat("字", 2001)},
@@ -671,6 +804,138 @@ func TestRegisterValidatesJobs(t *testing.T) {
 	specs := e.specs()
 	if len(specs) != 2 || specs[0].Name != "b" || specs[1].Name != "c" {
 		t.Errorf("心跳中的清单应按名称排序: %+v", specs)
+	}
+	e.MustRegister(Job{Name: "sync.orders", Run: run})
+}
+
+// 上游与触发条件的校验：报错中指出任务、项与规则；不合法的任务不被注册。
+func TestRegisterValidatesUpstream(t *testing.T) {
+	e, err := New(Config{Center: "http://c:8080", App: "orders", Token: "secret-token"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := func(context.Context) (string, error) { return "", nil }
+	tooMany := make([]string, maxUpstream+1)
+	for i := range tooMany {
+		tooMany[i] = "up-" + strconv.Itoa(i)
+	}
+	cases := []struct {
+		name string
+		job  Job
+		want []string // 报错中应包含的文字
+	}{
+		{"上游名不合法", Job{Name: "a", Run: run, Upstream: []string{"清 理"}}, []string{"任务 a", "清 理", "不合法"}},
+		{"上游是任务自己", Job{Name: "a", Run: run, Upstream: []string{"a"}}, []string{"任务 a", "Upstream", "不能是任务自己"}},
+		{"上游重复", Job{Name: "a", Run: run, Upstream: []string{"b", "c", "b"}}, []string{"任务 a", `"b"`, "重复"}},
+		{"上游太多", Job{Name: "a", Run: run, Upstream: tooMany}, []string{"任务 a", "Upstream", "超过 20 个"}},
+		{"触发条件不合法", Job{Name: "a", Run: run, Upstream: []string{"b"}, DepMode: "both"}, []string{"任务 a", "DepMode", `"both"`, "all、any"}},
+	}
+	for _, c := range cases {
+		err := e.Register(c.job)
+		if err == nil {
+			t.Errorf("%s：应报错", c.name)
+			continue
+		}
+		for _, s := range c.want {
+			if !strings.Contains(err.Error(), s) {
+				t.Errorf("%s：报错 %q 中应包含 %q", c.name, err, s)
+			}
+		}
+	}
+	if _, ok := e.jobs["a"]; ok {
+		t.Error("校验失败的任务不应被注册")
+	}
+	for name, mode := range map[string]DepMode{"d-empty": "", "d-all": DepAll, "d-any": DepAny} {
+		if err := e.Register(Job{Name: name, Run: run, Upstream: []string{"b"}, DepMode: mode}); err != nil {
+			t.Errorf("DepMode=%q 应合法：%v", mode, err)
+		}
+	}
+	if err := e.Register(Job{Name: "max", Run: run, Upstream: tooMany[:maxUpstream]}); err != nil {
+		t.Errorf("%d 个上游应合法：%v", maxUpstream, err)
+	}
+}
+
+// 心跳清单中：声明了上游才带 upstream；触发条件为 any 才带 depMode（all 为默认值，不带）。
+func TestHeartbeatCarriesUpstream(t *testing.T) {
+	nop := func(context.Context) (string, error) { return "", nil }
+	h := start(t,
+		Job{Name: "export", Run: nop},
+		Job{Name: "report", Run: nop, Upstream: []string{"export"}, DepMode: DepAny},
+		Job{Name: "summary", Run: nop, Upstream: []string{"export", "report"}, DepMode: DepAll},
+	)
+	var body struct {
+		Jobs []map[string]json.RawMessage `json:"jobs"`
+	}
+	if err := json.Unmarshal(h.f.beatBody(), &body); err != nil {
+		t.Fatal(err)
+	}
+	raw := map[string]map[string]json.RawMessage{}
+	for _, j := range body.Jobs {
+		raw[strings.Trim(string(j["name"]), `"`)] = j
+	}
+	if len(raw) != 3 {
+		t.Fatalf("心跳清单：%s", h.f.beatBody())
+	}
+	for name, want := range map[string][2]string{
+		"export":  {"", ""},
+		"report":  {`["export"]`, `"any"`},
+		"summary": {`["export","report"]`, ""},
+	} {
+		for i, field := range []string{"upstream", "depMode"} {
+			got, has := raw[name][field]
+			if want[i] == "" && has {
+				t.Errorf("%s 不应带 %s，实际为 %s", name, field, got)
+			} else if want[i] != "" && string(got) != want[i] {
+				t.Errorf("%s 的 %s 应为 %s，实际为 %s", name, field, want[i], got)
+			}
+		}
+	}
+	specs := h.f.beat(0).Jobs
+	if len(specs) != 3 || specs[1].Name != "report" || !reflect.DeepEqual(specs[1].Upstream, []string{"export"}) || specs[1].DepMode != DepAny {
+		t.Errorf("解析后的清单中 report 应带上游 export、触发条件 any：%+v", specs)
+	}
+	if specs[2].Name != "summary" || !reflect.DeepEqual(specs[2].Upstream, []string{"export", "report"}) || specs[2].DepMode != "" {
+		t.Errorf("解析后的清单中 summary 应带两个上游、不带 depMode：%+v", specs)
+	}
+}
+
+// 注册时复制上游列表：注册之后调用方改动自己的切片，不应改变上报的清单
+// （否则会上报出非法的清单，例如上游是任务自己，整个心跳被中心拒绝）。
+func TestRegisterCopiesUpstream(t *testing.T) {
+	nop := func(context.Context) (string, error) { return "", nil }
+	up := []string{"export"}
+	h := start(t, Job{Name: "export", Run: nop}, Job{Name: "report", Run: nop, Upstream: up})
+	up[0] = "report"
+	if got := h.f.beat(0).Jobs; len(got) != 2 || !reflect.DeepEqual(got[1].Upstream, []string{"export"}) {
+		t.Errorf("注册后改动调用方的切片，上报的清单不应跟着变: %+v", got)
+	}
+}
+
+// parseVersion 取 major.minor.patch：可带前导 v，忽略 - 之后的内容，缺少的部分按 0 计；解析不出来返回 false。
+func TestParseVersion(t *testing.T) {
+	for in, want := range map[string]version{
+		"0.7.1":      {0, 7, 1},
+		"v0.7.1":     {0, 7, 1},
+		"0.7.1-rc1":  {0, 7, 1},
+		"v1.2.3+abc": {1, 2, 3},
+		"0.7":        {0, 7, 0},
+		"1":          {1, 0, 0},
+	} {
+		got, ok := parseVersion(in)
+		if !ok || got != want {
+			t.Errorf("parseVersion(%q) = %v, %v，应为 %v, true", in, got, ok, want)
+		}
+	}
+	for _, in := range []string{"", "dev", "v", "0.7.x", "0..1", "0.7.1.1", "-1.0"} {
+		if got, ok := parseVersion(in); ok {
+			t.Errorf("parseVersion(%q) 应解析失败，实际为 %v", in, got)
+		}
+	}
+	if !(version{0, 7, 0}).less(minDepVersion) || (version{0, 7, 1}).less(minDepVersion) || (version{1, 0, 0}).less(minDepVersion) {
+		t.Error("只有低于 0.7.1 的版本 less 为 true")
+	}
+	if s := minDepVersion.String(); s != "0.7.1" {
+		t.Errorf("minDepVersion.String() = %q", s)
 	}
 }
 
@@ -710,7 +975,7 @@ func TestRunSuccessPushesLogsAndReports(t *testing.T) {
 
 	beat := h.f.beat(0)
 	want := jobSpec{Name: "hello", Title: "打招呼", Cron: "@every 1m", TimeoutSec: 300, RetryCount: 2, RetryIntervalSec: 2}
-	if len(beat.Jobs) != 1 || beat.Jobs[0] != want {
+	if len(beat.Jobs) != 1 || !reflect.DeepEqual(beat.Jobs[0], want) {
 		t.Errorf("心跳中的任务清单 %+v，应为 %+v", beat.Jobs, want)
 	}
 	if beat.App != "demo" || beat.Address != h.addr || beat.Name != "inst-1" || beat.Version != "v1" {
@@ -925,6 +1190,140 @@ func TestLogsAreCapped(t *testing.T) {
 	}
 }
 
+// floodJob 记录 300 行、每行约 6 KB 的日志，合计约 1.8 MB，超过缩小后的单次请求体积上限。
+func floodJob() Job {
+	return Job{Name: "flood", Run: func(ctx context.Context) (string, error) {
+		log := Logger(ctx)
+		for i := 0; i < 300; i++ {
+			log.Info(fmt.Sprintf("行 %d %s", i, strings.Repeat("长", 2000)))
+		}
+		return "ok", nil
+	}}
+}
+
+// shrinkRequests 把单次请求的体积上限调小到 64 KB，供 startWith 的配置修改函数调用。
+func shrinkRequests(cfg *Config) {
+	cfg.MaxReportBytes = 64 << 10
+}
+
+// noFlushWhileRunning 让任务运行期间不触发推送：全部日志留到上报结果时处理。
+func noFlushWhileRunning(t *testing.T) {
+	t.Helper()
+	oldLines := flushLines
+	flushLines = 1 << 20
+	t.Cleanup(func() { flushLines = oldLines })
+}
+
+// 任务结束时缓存的日志超过单次请求的体积上限：超出部分先分批推送，每批不超限，中心按写入顺序收齐全部日志。
+func TestReportPushesOverflowingLogsInChunks(t *testing.T) {
+	noFlushWhileRunning(t)
+	h := startWith(t, func(cfg *Config, _ *fakeCenter) { shrinkRequests(cfg) }, floodJob())
+	h.deliver("c1", "flood", 0, "")
+	rep := h.waitReport("c1")
+	if rep.Status != runSuccess {
+		t.Fatalf("上报的结果 %+v", rep)
+	}
+	lines := h.f.lines("c1")
+	if len(lines) != 300 {
+		t.Fatalf("中心收到 %d 行，应为 300 行", len(lines))
+	}
+	for i, l := range lines {
+		if want := fmt.Sprintf("行 %d ", i); !strings.HasPrefix(l.Message, want) {
+			t.Fatalf("第 %d 行为 %q，应以 %q 开头", i, l.Message, want)
+		}
+	}
+	if n := h.f.pushCount("c1"); n < 10 {
+		t.Errorf("超出部分应分批推送，实际推送 %d 次", n)
+	}
+	if max := h.f.maxBody(); max > 64<<10 {
+		t.Errorf("最大的请求体为 %d 字节，不应超过 %d 字节", max, 64<<10)
+	}
+}
+
+// 日志超过单次请求的体积上限且分批推送不了（中心对推送日志返回 503）：上报结果只携带开头和结尾各一部分，
+// 中间用一行说明省略的行数；请求体不超限，结果仍能上报。
+func TestReportKeepsHeadAndTailWhenLogsDoNotFit(t *testing.T) {
+	noFlushWhileRunning(t)
+	h := startWith(t, func(cfg *Config, f *fakeCenter) { shrinkRequests(cfg); f.rejectLogs() }, floodJob())
+	h.deliver("k1", "flood", 0, "")
+	rep := h.waitReport("k1")
+	if rep.Status != runSuccess || rep.Result != "ok" {
+		t.Fatalf("日志超量时结果仍应上报，实际为 %+v", rep)
+	}
+	if max := h.f.maxBody(); max > 64<<10 {
+		t.Errorf("最大的请求体为 %d 字节，不应超过 %d 字节", max, 64<<10)
+	}
+	if n := h.f.pushCount("k1"); n != 0 {
+		t.Errorf("中心拒绝推送，不应有推送成功，实际 %d 次", n)
+	}
+	lines := rep.Logs
+	if len(lines) < 3 || len(lines) >= 300 {
+		t.Fatalf("上报携带 %d 行，应少于 300 行并包含说明行", len(lines))
+	}
+	marker := -1
+	for i, l := range lines {
+		if strings.HasPrefix(l.Message, "中间省略 ") {
+			marker = i
+		}
+	}
+	if marker < 1 || marker >= len(lines)-1 {
+		t.Fatalf("说明行应位于保留的开头与结尾之间：\n%s", strings.Join(messages(lines), "\n"))
+	}
+	kept := len(lines) - 1
+	want := fmt.Sprintf("中间省略 %d 行日志（保留开头 %d 行、结尾 %d 行）", 300-kept, marker, kept-marker)
+	if lines[marker].Message != want || lines[marker].Level != levelWarn {
+		t.Errorf("说明行 %+v，应为 %q（warn 级）", lines[marker], want)
+	}
+	for i, l := range lines {
+		if i == marker {
+			continue
+		}
+		origin := i
+		if i > marker {
+			origin = 300 - kept + i - 1 // 说明行之后为结尾部分：原第 300-kept+marker 行起
+		}
+		if !strings.HasPrefix(l.Message, fmt.Sprintf("行 %d ", origin)) {
+			t.Errorf("第 %d 行为 %q…，应为原第 %d 行", i, l.Message[:9], origin)
+		}
+	}
+	if got := h.f.lines("k1"); len(got) != len(lines) {
+		t.Errorf("中心共收到 %d 行，应与上报携带的 %d 行相同", len(got), len(lines))
+	}
+}
+
+// 分批推送和随后的上报结果都失败（如网络中断）：尚未推送的日志全部放回队列，中心恢复后重试时重新分批推送，
+// 中心最终按写入顺序收齐全部日志，第一次上报时省略的中间那段不会丢。
+func TestReportRetryKeepsTheLogsLeftOutByTheFailedAttempt(t *testing.T) {
+	noFlushWhileRunning(t)
+	// 第一次分批推送和随后的上报结果返回 503
+	h := startWith(t, func(cfg *Config, f *fakeCenter) { shrinkRequests(cfg); f.setFail(2) }, floodJob())
+	h.deliver("r1", "flood", 0, "")
+	rep := h.waitReport("r1")
+	if rep.Status != runSuccess {
+		t.Fatalf("中心恢复后重试应上报成功，实际为 %+v", rep)
+	}
+	for _, l := range rep.Logs {
+		if strings.HasPrefix(l.Message, "中间省略 ") {
+			t.Fatalf("重试成功后的上报不应再省略日志：\n%s", strings.Join(messages(rep.Logs), "\n"))
+		}
+	}
+	lines := h.f.lines("r1")
+	if len(lines) != 300 {
+		t.Fatalf("中心共收到 %d 行，应为 300 行", len(lines))
+	}
+	for i, l := range lines {
+		if want := fmt.Sprintf("行 %d ", i); !strings.HasPrefix(l.Message, want) {
+			t.Fatalf("第 %d 行为 %q，应以 %q 开头：推送失败的那一批和没推的都应留在队列里重推", i, l.Message, want)
+		}
+	}
+	if n := h.f.pushCount("r1"); n < 10 {
+		t.Errorf("超出部分应分批推送，实际推送 %d 次", n)
+	}
+	if max := h.f.maxBody(); max > 64<<10 {
+		t.Errorf("最大的请求体为 %d 字节，不应超过 %d 字节", max, 64<<10)
+	}
+}
+
 // ---------- 执行器的接口 ----------
 
 func TestExecutorEndpointsCheckToken(t *testing.T) {
@@ -1013,6 +1412,111 @@ func TestHeartbeatRetriesUntilCenterAnswers(t *testing.T) {
 	time.Sleep(10 * retryHeartbeat)
 	if more := len(h.f.tryGaps()) + 1 - tries; more != 0 {
 		t.Errorf("上报成功后又增加 %d 次心跳，应按中心的间隔上报", more)
+	}
+}
+
+// logCapture 收集 SDK 自身的日志供断言；心跳在另一协程中写日志，因此加锁。
+type logCapture struct {
+	mu    sync.Mutex
+	lines []string
+}
+
+func (c *logCapture) Write(p []byte) (int, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.lines = append(c.lines, string(p))
+	return len(p), nil
+}
+
+// count 返回包含 s 的日志行数。
+func (c *logCapture) count(s string) int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	n := 0
+	for _, line := range c.lines {
+		if strings.Contains(line, s) {
+			n++
+		}
+	}
+	return n
+}
+
+func (c *logCapture) String() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return strings.Join(c.lines, "")
+}
+
+const depWarnText = "不支持在代码里声明任务依赖"
+
+// 有任务声明了上游时，中心版本缺失或低于 0.7.1 打一条警告，整个进程只打一次；版本正常或无法识别时不警告。
+func TestWarnsWhenCenterLacksDependencySupport(t *testing.T) {
+	nop := func(context.Context) (string, error) { return "", nil }
+	depJob := Job{Name: "report", Run: nop, Upstream: []string{"export"}}
+	for _, c := range []struct {
+		version string
+		job     Job
+		want    int // 警告的条数
+	}{
+		{"", depJob, 1},           // 版本缺失：0.7.1 之前的中心不返回版本号
+		{"0.7.0", depJob, 1},      // 低于 0.7.1
+		{"v0.6.9-rc2", depJob, 1}, // 带前导 v，忽略 - 之后的内容
+		{"0.7.1", depJob, 0},
+		{"v0.8.0-rc1", depJob, 0},
+		{"1", depJob, 0},
+		{"dev", depJob, 0},                          // 无法识别的版本号视为未知，不警告
+		{"0.7.0", Job{Name: "export", Run: nop}, 0}, // 没有任务声明上游时不警告
+	} {
+		name := "版本 " + c.version
+		if c.version == "" {
+			name = "版本缺失"
+		}
+		t.Run(name, func(t *testing.T) {
+			depMu.Lock()
+			depWarned = false
+			depMu.Unlock()
+			logs := &logCapture{}
+			h := startWith(t, func(cfg *Config, f *fakeCenter) {
+				cfg.Logger = slog.New(slog.NewTextHandler(logs, nil))
+				f.version = c.version
+			}, c.job)
+			// 心跳循环在另一协程中上报，这里同步再上报几次，之后结果确定
+			for i := 0; i < 3; i++ {
+				if _, err := h.e.heartbeat(context.Background()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if got := logs.count(depWarnText); got != c.want {
+				t.Fatalf("警告 %d 条，应为 %d 条：\n%s", got, c.want, logs)
+			}
+			if c.want == 1 && logs.count("请升级调度中心到 0.7.1 及以上") != 1 {
+				t.Errorf("警告应说明升级到 0.7.1 及以上：\n%s", logs)
+			}
+		})
+	}
+}
+
+// 警告整个进程只打一次：换一个执行器连到同样过低的中心，不再警告。
+func TestDependencyWarningOncePerProcess(t *testing.T) {
+	depMu.Lock()
+	depWarned = false
+	depMu.Unlock()
+	nop := func(context.Context) (string, error) { return "", nil }
+	depJob := Job{Name: "report", Run: nop, Upstream: []string{"export"}}
+	logs := &logCapture{}
+	tune := func(cfg *Config, f *fakeCenter) {
+		cfg.Logger = slog.New(slog.NewTextHandler(logs, nil))
+		f.version = "0.7.0"
+	}
+	startWith(t, tune, depJob)
+	second := startWith(t, tune, depJob)
+	for i := 0; i < 3; i++ {
+		if _, err := second.e.heartbeat(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := logs.count(depWarnText); got != 1 {
+		t.Fatalf("警告 %d 条，整个进程应只打 1 条：\n%s", got, logs)
 	}
 }
 
@@ -1245,6 +1749,22 @@ func TestTextHelpers(t *testing.T) {
 	}
 	if !isNotFound(&apiError{status: 404}) || isNotFound(&apiError{status: 400}) {
 		t.Error("isNotFound 结果错误")
+	}
+	// 令牌只在完全相同时匹配，长度不同或仅末位不同均不匹配
+	if !subtleEqual("abc", "abc") || subtleEqual("abc", "abd") || subtleEqual("abc", "ab") || subtleEqual("ab", "abc") || subtleEqual("", "a") {
+		t.Error("subtleEqual 只在两个令牌完全相同时为真")
+	}
+	// 放得下的日志按原值携带
+	small := []logLine{{Message: "a"}, {Message: "b"}}
+	if got := fitForReport(small, 10, 1000); len(got) != 2 || &got[0] != &small[0] {
+		t.Errorf("放得下的日志应按原值携带，实际为 %+v", got)
+	}
+	if n := chunkLen(small, 1000); n != 2 {
+		t.Errorf("chunkLen = %d，放得下时应为 2", n)
+	}
+	// 单次上限小于一行日志时仍带 1 行，避免卡死
+	if n := chunkLen([]logLine{{Message: strings.Repeat("长", 100)}}, 10); n != 1 {
+		t.Errorf("chunkLen = %d，放不下一行时应为 1", n)
 	}
 	if got := (&apiError{status: 400, msg: "任务清单不合法"}).Error(); got != "调度中心返回 400：任务清单不合法" {
 		t.Errorf("apiError.Error() = %q", got)

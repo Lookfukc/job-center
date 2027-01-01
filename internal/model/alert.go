@@ -12,8 +12,9 @@ func (AlertSetting) TableName() string { return "alert_settings" }
 // AlertEvent 是一条告警记录：发生异常时创建，发送成功或发送失败后不再修改。
 type AlertEvent struct {
 	ID        int64  `gorm:"primaryKey"`
-	Kind      string `gorm:"size:16;not null;index"`  // fail：任务失败；recover：任务恢复；offline：执行器全部离线；online：执行器恢复在线
-	Subject   string `gorm:"size:191;not null;index"` // 告警对象：job:<编号> 或 app:<应用名>
+	Kind      string `gorm:"size:16;not null;index"`            // fail：任务失败；recover：任务恢复；offline：执行器全部离线；online：执行器恢复在线
+	Subject   string `gorm:"size:191;not null;index"`           // 告警对象：job:<编号> 或 app:<应用名>
+	App       string `gorm:"size:63;not null;default:'';index"` // 告警对象所属的应用；普通用户只能看到被授权应用的告警
 	Title     string `gorm:"size:255;not null"`
 	Text      string `gorm:"type:text"`
 	Status    string `gorm:"size:16;not null;index"` // pending：待发送；sent：已发送；failed：发送失败

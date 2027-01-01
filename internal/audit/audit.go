@@ -52,6 +52,7 @@ type View struct {
 	IP          string     `json:"ip"`
 	CostMs      int64      `json:"costMs"`
 	Created     model.Time `json:"createdAt"`
+	App         string     `json:"app"` // 操作涉及的应用；不涉及具体应用时为空
 }
 
 // Filter 是操作日志的查询条件。零值表示不限。
@@ -64,6 +65,7 @@ type Filter struct {
 	IP        string
 	From      model.Time
 	To        model.Time // 不含
+	Apps      []string   // 只看这些应用上的操作；nil 表示不限（管理员），空表示看不到任何记录
 	Page      int
 	PageSize  int
 }
@@ -109,6 +111,9 @@ func (s *Service) List(ctx context.Context, f Filter) ([]View, int64, error) {
 	if !f.To.IsZero() {
 		q = q.Where("created < ?", f.To)
 	}
+	if f.Apps != nil {
+		q = q.Where("app IN ?", f.Apps) // 空列表不匹配任何记录（IN (NULL)）
+	}
 	var total int64
 	if err := q.Count(&total).Error; err != nil {
 		return nil, 0, err
@@ -122,7 +127,7 @@ func (s *Service) List(ctx context.Context, f Filter) ([]View, int64, error) {
 		r := rows[i]
 		v := View{
 			ID: r.ID, UserID: r.UserID, UserName: r.UserName, Module: r.Module, Operation: r.Operation, Description: r.Description,
-			Method: r.Method, Path: r.Path, Params: r.Params, Status: r.Status, ErrorMsg: r.Error, IP: r.IP, CostMs: r.CostMs, Created: r.Created,
+			Method: r.Method, Path: r.Path, Params: r.Params, Status: r.Status, ErrorMsg: r.Error, IP: r.IP, CostMs: r.CostMs, Created: r.Created, App: r.App,
 		}
 		var parsed any
 		if r.Params != "" && json.Unmarshal([]byte(r.Params), &parsed) == nil {

@@ -36,6 +36,8 @@ const MODES = [
   { label: "自定义", value: "custom" },
 ];
 const HOUR_LABELS = Array.from({ length: 24 }, (_, h) => String(h).padStart(2, "0"));
+// 图表高度；图表库下载期间的占位也用这个高度：转圈居中，面板高度不跳动
+const CHART_HEIGHT = 260;
 
 const pct = (n: number | null) => (n === null ? "—" : `${n}%`);
 /** 耗时：无已完成的执行时显示「—」 */
@@ -302,8 +304,8 @@ function Report() {
           </div>
           <div className="panel-body">
             {(s?.total ?? 0) > 0 ? (
-              <Suspense fallback={<Spin />}>
-                <Chart build={chart} height={260} />
+              <Suspense fallback={<div className="chart-pending" style={{ height: CHART_HEIGHT }}><Spin /></div>}>
+                <Chart build={chart} height={CHART_HEIGHT} />
               </Suspense>
             ) : stats.loading ? (
               <div className="state-box">

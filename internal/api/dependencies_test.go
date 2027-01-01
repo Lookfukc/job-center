@@ -3,6 +3,7 @@ package api
 import (
 	"net/http"
 	"testing"
+	"time"
 
 	"github.com/gin-gonic/gin"
 
@@ -89,11 +90,13 @@ func TestJobDependencyAPI(t *testing.T) {
 	}
 
 	// 手动执行默认不触发下游；withDeps 为 true 时触发
+	// 两次执行之间留出一点时间：图上取的是最近一次执行，两次的触发时刻相同时分不出先后
 	status, body := call(t, r, http.MethodPost, jobPath(u)+"/run", token, nil)
 	plain := data(t, body)
 	if status != http.StatusOK || plain["depRunId"] != nil {
 		t.Fatalf("手动执行: %d %v", status, body)
 	}
+	time.Sleep(5 * time.Millisecond)
 	status, body = call(t, r, http.MethodPost, jobPath(u)+"/run", token, map[string]any{"withDeps": true})
 	withDeps := data(t, body)
 	if status != http.StatusOK {

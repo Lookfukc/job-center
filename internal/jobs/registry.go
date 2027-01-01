@@ -3,11 +3,13 @@ package jobs
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
 	"time"
 
+	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 
 	"github.com/Lookfukc/job-center/internal/apperr"
@@ -73,7 +75,7 @@ func (s *Service) Heartbeat(ctx context.Context, req HeartbeatRequest) error {
 	// 实例记录的写入：记录存在则更新，不存在则创建，由一条语句完成。
 	// 同一份心跳的另一次请求（上一次超时后执行器重发）或另一个中心实例可能同时处理，并发冲突由该语句自行解决。
 	// 不采用「先更新、更新不到再创建」：MySQL 上更新不到记录的语句会给这段索引加间隙锁，
-	// 几十个实例同时首次上报心跳时会互相等待并形成死锁
+	// 几十个实例同时首次上报心跳时会互相等待并形成死锁。
 	err = store.RetryContention(ctx, func() error {
 		return s.db.WithContext(ctx).Clauses(clause.OnConflict{
 			Columns:   []clause.Column{{Name: "app"}, {Name: "address"}},
@@ -88,7 +90,7 @@ func (s *Service) Heartbeat(ctx context.Context, req HeartbeatRequest) error {
 	}
 
 	// 本进程内已有其他请求在对该应用执行对账时，当前请求只更新自己的实例记录。
-	// 数据库中的锁按中心实例区分，无法阻止同一进程内同时到达的多个请求
+	// 数据库中的锁按中心实例区分，无法阻止同一进程内同时到达的多个请求。
 	if !s.beginSync(app) {
 		return nil
 	}
@@ -127,6 +129,9 @@ func cleanSpecs(specs []model.JobSpec) ([]model.JobSpec, error) {
 			return nil, apperr.BadRequest("任务 %s 的定时表达式不合法：%s", name, err)
 		}
 		spec.Name = name
+		if slices.Contains(spec.Upstream, name) {
+			return nil, apperr.BadRequest("任务 %s 的上游不能是它自己", name)
+		}
 		out = append(out, spec)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
@@ -153,7 +158,8 @@ func (s *Service) endSync(app string) {
 }
 
 // syncApp 合并应用 app 在线实例上报的任务清单，并与数据库中的任务对账：
-// 代码中新增的任务自动注册（应用启用自动注册时）、代码中修改的设置同步到任务记录、代码中删除的任务标记为 Missing。
+// 代码中新增的任务自动注册（应用启用自动注册时）、代码中修改的设置同步到任务记录、代码中删除的任务标记为 Missing，
+// 跟随代码的任务的上游依赖按代码中的声明更新。
 func (s *Service) syncApp(ctx context.Context, app string, now time.Time) error {
 	union, err := s.reportedDecls(ctx, app, now)
 	if err != nil || len(union) == 0 {
@@ -167,33 +173,57 @@ func (s *Service) syncApp(ctx context.Context, app string, now time.Time) error 
 	if err := s.db.WithContext(ctx).Where("app = ?", app).Find(&existing).Error; err != nil {
 		return err
 	}
-	byName := map[string]*model.Job{}
-	for i := range existing {
-		byName[existing[i].Name] = &existing[i]
+	names := sortNames(union)
+	registered := make(map[string]bool, len(existing))
+	for _, job := range existing {
+		registered[job.Name] = true
 	}
 	since := model.FromTime(now)
-	for _, name := range sortNames(union) {
-		decl := union[name]
-		job, ok := byName[name]
-		if !ok {
-			if !st.AutoCreate {
-				continue // 等待用户在控制台注册
+	// 先把代码中新增的任务注册完，再逐个同步：同一份清单里排在后面的任务此时已存在，才能作为前面任务声明的上游
+	if st.AutoCreate {
+		for _, name := range names {
+			if registered[name] {
+				continue
 			}
+			decl := union[name]
 			stored := decl.WithDefaults()
-			created := &model.Job{
+			created := model.Job{
 				App: app, Name: name, FromCode: true, Decl: decl.JSON(), Overrides: "{}",
 				Enabled: true, NextTrigger: s.nextTrigger(ctx, app, stored, true, since), Created: since, Updated: since,
 			}
-			apply(created, stored)
-			if err := s.db.WithContext(ctx).Create(created).Error; err != nil {
+			apply(&created, stored)
+			if err := s.db.WithContext(ctx).Create(&created).Error; err != nil {
 				return err
 			}
+			existing = append(existing, created)
 			s.log.Info("自动注册", "app", app, "name", name)
-			continue
 		}
-		if err := s.syncOne(ctx, job, decl, since); err != nil {
+	} else {
+		// 未启用自动注册：等待用户在控制台注册，只同步已有的任务
+		known := names[:0]
+		for _, name := range names {
+			if registered[name] {
+				known = append(known, name)
+			}
+		}
+		names = known
+	}
+	byName := make(map[string]*model.Job, len(existing))
+	for i := range existing {
+		byName[existing[i].Name] = &existing[i]
+	}
+	for _, name := range names {
+		if err := s.syncOne(ctx, byName[name].ID, union[name], since); err != nil {
 			return err
 		}
+	}
+	// 跟随代码的任务的上游依赖按代码中的声明更新。只同步本次上报的任务：其余任务随后会标记为「代码中已删除」，不再为它们连新的依赖。
+	reported := make(map[uint64]bool, len(names))
+	for _, name := range names {
+		reported[byName[name].ID] = true
+	}
+	if err := s.syncDeclaredJobs(ctx, app, since, reported); err != nil {
+		return err
 	}
 	for _, job := range existing {
 		if _, ok := union[job.Name]; ok || !job.FromCode || job.Missing {
@@ -210,24 +240,44 @@ func (s *Service) syncApp(ctx context.Context, app string, now time.Time) error 
 }
 
 // syncOne 将代码中当前的声明同步到已有任务：控制台修改过的项保持不变，未修改的项随代码变化。
-func (s *Service) syncOne(ctx context.Context, job *model.Job, decl model.JobDecl, since model.Time) error {
-	_, overrides, err := job.ParseSettings()
-	if err != nil {
-		return err
-	}
-	stored := model.Effective(decl, overrides).WithDefaults()
-	if job.Missing || !job.FromCode || job.Decl != decl.JSON() || stored.Cron != job.Cron ||
-		stored.BlockStrategy != job.BlockStrategy || stored.RouteStrategy != job.RouteStrategy ||
-		stored.TimeoutSec != job.TimeoutSec || stored.RetryCount != job.RetryCount || stored.RetryIntervalSec != job.RetryIntervalSec ||
-		stored.Title != job.Title || stored.Description != job.Description || stored.Param != job.Param {
-		cols := columnMap(stored)
-		cols["decl"], cols["from_code"], cols["missing"], cols["updated"] = decl.JSON(), true, false, since
-		if stored.Cron != job.Cron || job.Missing {
-			cols["next_trigger"] = s.nextTrigger(ctx, job.App, stored, job.Enabled, since)
-		}
-		return s.db.WithContext(ctx).Model(&model.Job{}).Where("id = ?", job.ID).Updates(cols).Error
-	}
-	return nil
+// 上游依赖不在这里改，由 syncDeclaredJobs 统一按代码中的声明计算。
+func (s *Service) syncOne(ctx context.Context, id uint64, decl model.JobDecl, since model.Time) error {
+	return store.RetryContention(ctx, func() error {
+		return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+			// 对账用的是心跳开始时的快照：锁定任务行后重新读取，期间在控制台做过的修改不会被覆盖
+			var job model.Job
+			if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ?", id).Find(&job).Error; err != nil {
+				return err
+			}
+			if job.ID == 0 {
+				return nil // 任务已被删除
+			}
+			_, overrides, err := job.ParseSettings()
+			if err != nil {
+				return err
+			}
+			stored := model.Effective(decl, overrides).WithDefaults()
+			if job.Missing || !job.FromCode || job.Decl != decl.JSON() || stored.Cron != job.Cron ||
+				stored.BlockStrategy != job.BlockStrategy || stored.RouteStrategy != job.RouteStrategy ||
+				stored.TimeoutSec != job.TimeoutSec || stored.RetryCount != job.RetryCount || stored.RetryIntervalSec != job.RetryIntervalSec ||
+				stored.Title != job.Title || stored.Description != job.Description || stored.Param != job.Param {
+				cols := columnMap(stored)
+				cols["decl"], cols["from_code"], cols["missing"], cols["updated"] = decl.JSON(), true, false, since
+				if stored.Cron != job.Cron || job.Missing {
+					cols["next_trigger"] = s.nextTrigger(ctx, job.App, stored, job.Enabled, since)
+				}
+				if !job.FromCode {
+					// 控制台创建的任务第一次被执行器上报：已有的依赖配置视为在控制台做的修改
+					if err := adoptDeps(tx, &job, decl, &overrides); err != nil {
+						return err
+					}
+					cols["overrides"] = overrides.JSON()
+				}
+				return tx.Model(&model.Job{}).Where("id = ?", id).Updates(cols).Error
+			}
+			return nil
+		})
+	})
 }
 
 // Live 返回应用 app 当前在线的实例，按地址排序。

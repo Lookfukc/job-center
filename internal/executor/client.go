@@ -137,6 +137,11 @@ func snippet(b []byte) string {
 
 // uncertain 判断传输错误属于「未送达」还是「已送达但未收到应答」：等待超时、连接被重置、应答中途断开均视为无法确定。
 func uncertain(err error) bool {
+	// 连都没连上，执行器不可能收到这次请求：比如拨号超时。这时按「没下发」算，可以放心重试。
+	var op *net.OpError
+	if errors.As(err, &op) && op.Op == "dial" {
+		return false
+	}
 	var ne net.Error
 	if errors.As(err, &ne) && ne.Timeout() {
 		return true

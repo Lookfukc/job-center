@@ -16,7 +16,7 @@ import (
 	"github.com/Lookfukc/job-center/internal/model"
 )
 
-// 告警的种类。
+// 告警的种类
 const (
 	KindFail    = "fail"    // 任务失败
 	KindRecover = "recover" // 任务恢复
@@ -24,7 +24,7 @@ const (
 	KindOnline  = "online"  // 应用的执行器恢复在线
 )
 
-// 告警的状态。
+// 告警的状态
 const (
 	StatusPending = "pending" // 待发送
 	StatusSent    = "sent"    // 已发送
@@ -224,10 +224,10 @@ func (s *Service) failed(ctx context.Context, st Settings, run *model.JobRun) er
 		what = "任务失联"
 	}
 	text, loc := s.failureText(ctx, &job, run, streak)
-	return s.add(ctx, &model.AlertEvent{Kind: KindFail, Subject: subject, Title: what + "：" + job.Name, Text: text, TZ: loc.String()})
+	return s.add(ctx, &model.AlertEvent{Kind: KindFail, Subject: subject, App: job.App, Title: what + "：" + job.Name, Text: text, TZ: loc.String()})
 }
 
-// failureStreak 统计任务截至当前的连续失败次数：最近一次成功之后的失败，且未创建重试的执行。
+// failureStreak 统计任务截至当前的连续失败次数：最近一次成功之后的失败，且未创建重试的执行，
 // 最多统计 500 条。
 func (s *Service) failureStreak(ctx context.Context, jobID uint64) (int, error) {
 	var last int64
@@ -342,7 +342,7 @@ func (s *Service) recovered(ctx context.Context, st Settings, subject, alertKind
 	if !sent || s.quiet(ctx, subject, okKind, recoverSilence, false) {
 		return nil // 此前的告警均未发送时，不记录恢复通知
 	}
-	return s.add(ctx, &model.AlertEvent{Kind: okKind, Subject: subject, Title: title, Text: detail(&evs[0]), TZ: tz})
+	return s.add(ctx, &model.AlertEvent{Kind: okKind, Subject: subject, App: evs[0].App, Title: title, Text: detail(&evs[0]), TZ: tz})
 }
 
 // quiet 判断对象 subject 在 window 时长内是否已记录过 kind 类型的告警（已记录则不重复记录）。
@@ -495,7 +495,7 @@ func (s *Service) wentOffline(ctx context.Context, st Settings, subject, app str
 	last := model.FromTime(time.UnixMilli(lastBeat))
 	ago := now.Sub(lastBeatTime(lastBeat)).Round(time.Second)
 	return s.add(ctx, &model.AlertEvent{
-		Kind: KindOffline, Subject: subject, Title: "执行器全部离线：" + app, TZ: loc.String(),
+		Kind: KindOffline, Subject: subject, App: app, Title: "执行器全部离线：" + app, TZ: loc.String(),
 		Text: fmt.Sprintf("应用：%s\n实例：%d 个，最近一次心跳：%s（%s 前）\n该应用有 %d 个启用的任务，执行器恢复在线前不会执行",
 			app, total, stamp(last, loc), ago, jobs),
 	})
@@ -503,7 +503,7 @@ func (s *Service) wentOffline(ctx context.Context, st Settings, subject, app str
 
 func lastBeatTime(millis int64) time.Time { return time.UnixMilli(millis).In(time.Local) }
 
-// flush 发送到期的待发送告警。仅主实例执行，避免同一告警被多个中心实例重复发送。
+// flush 发送到期的待发送告警，仅主实例执行，避免同一告警被多个中心实例重复发送。
 func (s *Service) flush(ctx context.Context) {
 	st := s.Settings()
 	if !st.Enabled {
@@ -543,7 +543,7 @@ func (s *Service) deliver(ctx context.Context, st Settings, ev *model.AlertEvent
 	for _, ch := range channels {
 		if err := st.Send(ctx, s.client, ch, msg); err != nil {
 			s.log.Warn("告警发送失败", "id", ev.ID, "channel", ch, "err", err)
-			fails = append(fails, botName(ch)+"："+err.Error())
+			fails = append(fails, botName(ch)+"："+Reason(err)) // 记录里只写给人看的原因，原始报错在上面那行日志里
 		}
 	}
 	at := model.FromTime(now)
@@ -574,6 +574,7 @@ func (s *Service) deliver(ctx context.Context, st Settings, ev *model.AlertEvent
 type EventView struct {
 	ID       int64      `json:"id"`
 	Kind     string     `json:"kind"`
+	App      string     `json:"app"` // 告警对象所属的应用
 	Title    string     `json:"title"`
 	Text     string     `json:"text"`
 	Status   string     `json:"status"`
@@ -589,23 +590,12 @@ type EventFilter struct {
 	Kind   string     // fail、recover、offline、online
 	From   model.Time // 告警发生时刻不早于该值
 	To     model.Time // 告警发生时刻早于该值
+	Apps   []string   // 只看这些应用的告警；nil 表示不限（管理员），空表示看不到任何记录
 }
 
 // Events 按创建时间倒序列出告警。
 func (s *Service) Events(ctx context.Context, f EventFilter, page, size int) ([]EventView, int64, error) {
-	q := s.db.WithContext(ctx).Model(&model.AlertEvent{})
-	if f.Status != "" {
-		q = q.Where("status = ?", f.Status)
-	}
-	if f.Kind != "" {
-		q = q.Where("kind = ?", f.Kind)
-	}
-	if !f.From.IsZero() {
-		q = q.Where("created >= ?", f.From)
-	}
-	if !f.To.IsZero() {
-		q = q.Where("created < ?", f.To)
-	}
+	q := eventFiltered(s.db.WithContext(ctx).Model(&model.AlertEvent{}), f)
 	var total int64
 	if err := q.Count(&total).Error; err != nil {
 		return nil, 0, err
@@ -616,7 +606,7 @@ func (s *Service) Events(ctx context.Context, f EventFilter, page, size int) ([]
 	}
 	out := make([]EventView, 0, len(rows))
 	for _, r := range rows {
-		out = append(out, EventView{ID: r.ID, Kind: r.Kind, Title: r.Title, Text: r.Text, Status: r.Status, Error: r.Error,
+		out = append(out, EventView{ID: r.ID, Kind: r.Kind, App: r.App, Title: r.Title, Text: r.Text, Status: r.Status, Error: r.Error,
 			Attempts: r.Attempts, Created: r.Created, Sent: r.Sent})
 	}
 	return out, total, nil

@@ -46,6 +46,8 @@ export interface OperationLog {
   operation: keyof typeof OPERATIONS | string;
   /** 一句话描述，如「新建用户 ops」 */
   description: string;
+  /** 操作涉及的应用；登录、用户管理这类不涉及具体应用的操作为空 */
+  app?: string;
   /** 请求方法，如 GET、POST */
   method: string;
   path: string;

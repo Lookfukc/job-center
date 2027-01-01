@@ -58,6 +58,17 @@ func SendMail(ctx context.Context, email Email, to []string, m Mail) error {
 	return smtpSend(ctx, email, from, to, mailMIME(from, to, m))
 }
 
+// sendError 是发送失败的错误：reason 是给人看的原因，err 是原始报错（写日志用）。
+// 邮件和 Webhook 共用。控制台只显示 reason（见 Reason）：原始报错是协议细节，还带着 SMTP 服务器地址、带 key 的 Webhook 地址。
+type sendError struct {
+	reason string
+	err    error
+}
+
+func (e *sendError) Error() string { return e.reason + "：" + e.err.Error() }
+
+func (e *sendError) Unwrap() error { return e.err }
+
 // smtpSend 连接 e 指定的 SMTP 服务器并投递完整的邮件 msg：SSL 端口直接建立 TLS 连接，STARTTLS 端口在 EHLO 后升级；
 // 服务器支持 AUTH 时以 PLAIN 登录。单次连接的全部读写限时 30 秒。
 func smtpSend(ctx context.Context, e Email, from string, to []string, msg []byte) error {
@@ -72,14 +83,14 @@ func smtpSend(ctx context.Context, e Email, from string, to []string, msg []byte
 		conn, err = dialer.DialContext(ctx, "tcp", addr)
 	}
 	if err != nil {
-		return fmt.Errorf("无法连接 %s：%w", addr, err)
+		return &sendError{"连接 SMTP 服务器失败", err}
 	}
 	defer conn.Close()
 	_ = conn.SetDeadline(time.Now().Add(30 * time.Second))
 
 	c, err := smtp.NewClient(conn, host)
 	if err != nil {
-		return err
+		return &sendError{"连接 SMTP 服务器失败", err}
 	}
 	defer c.Close()
 	if e.Encryption == EncryptStartTLS {
@@ -87,33 +98,36 @@ func smtpSend(ctx context.Context, e Email, from string, to []string, msg []byte
 			return fmt.Errorf("%s 不支持 STARTTLS：请改用 SSL 端口（通常为 465），或将加密方式改为 none", addr)
 		}
 		if err := c.StartTLS(tlsClientConfig(host)); err != nil {
-			return fmt.Errorf("TLS 升级失败：%w", err)
+			return &sendError{"TLS 升级失败", err}
 		}
 	}
 	if ok, _ := c.Extension("AUTH"); ok {
 		if err := c.Auth(plainAuth{smtp.PlainAuth("", e.User, e.Password, host)}); err != nil {
-			return fmt.Errorf("登录失败（账号、密码或授权码不正确）：%w", err)
+			return &sendError{"登录失败（账号、密码或授权码不正确）", err}
 		}
 	}
 	if err := c.Mail(from); err != nil {
-		return fmt.Errorf("发件人 %s 被拒绝：%w", from, err)
+		return &sendError{"发件人 " + from + " 被拒绝", err}
 	}
 	for _, rcpt := range to {
 		if err := c.Rcpt(rcpt); err != nil {
-			return fmt.Errorf("收件人 %s 被拒绝：%w", rcpt, err)
+			return &sendError{"收件人 " + rcpt + " 被拒绝", err}
 		}
 	}
 	w, err := c.Data()
 	if err != nil {
-		return err
+		return &sendError{"发送邮件失败", err}
 	}
 	if _, err := w.Write(msg); err != nil {
-		return err
+		return &sendError{"发送邮件失败", err}
 	}
 	if err := w.Close(); err != nil {
-		return err
+		return &sendError{"发送邮件失败", err}
 	}
-	return c.Quit()
+	if err := c.Quit(); err != nil {
+		return &sendError{"发送邮件失败", err}
+	}
+	return nil
 }
 
 // plainAuth 是明文登录。标准库的 PlainAuth 在未加密的连接上拒绝发送密码；此处连接的是部署时选择的不加密的中继，

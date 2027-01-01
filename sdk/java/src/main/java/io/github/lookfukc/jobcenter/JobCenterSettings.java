@@ -4,6 +4,7 @@ import java.net.InetAddress;
 import java.net.MalformedURLException;
 import java.net.URL;
 import java.net.UnknownHostException;
+import java.math.BigDecimal;
 import java.time.DateTimeException;
 import java.time.Duration;
 import java.time.ZoneId;
@@ -14,7 +15,7 @@ import java.util.regex.Pattern;
 import org.springframework.core.env.Environment;
 
 /**
- * 执行器的配置。前缀 {@code job-center}，从 Spring 的 {@link Environment} 读取，因此
+ * 执行器的配置：前缀 {@code job-center}，从 Spring 的 {@link Environment} 读取，因此
  * {@code JOB_CENTER_SERVER}、{@code JOB_CENTER_SHUTDOWN_TIMEOUT} 等环境变量同样生效（Spring 的宽松匹配）。
  *
  * <p>配置项：
@@ -22,21 +23,24 @@ import org.springframework.core.env.Environment;
  * <caption>配置项、默认值与说明</caption>
  * <tr><th>配置</th><th>默认</th><th>说明</th></tr>
  * <tr><td>job-center.enabled</td><td>true</td><td>为 false 时不创建任何 bean</td></tr>
- * <tr><td>job-center.server</td><td>无</td><td>调度中心地址。未配置时不启动执行器，只输出一行 WARN 日志</td></tr>
+ * <tr><td>job-center.server</td><td>无</td><td>调度中心地址，未配置时不启动执行器，只输出一行 WARN 日志</td></tr>
  * <tr><td>job-center.app</td><td>spring.application.name</td><td>配置了 server 时必填</td></tr>
  * <tr><td>job-center.token</td><td>无</td><td>执行器令牌，至少 16 个字符，配置了 server 时必填</td></tr>
  * <tr><td>job-center.port</td><td>9700</td><td>执行器自身的监听端口，0 表示自动选择</td></tr>
- * <tr><td>job-center.bind</td><td>空</td><td>只监听指定网卡（IP）。空表示监听所有网卡</td></tr>
+ * <tr><td>job-center.bind</td><td>空</td><td>只监听指定网卡（IP），空表示监听所有网卡</td></tr>
  * <tr><td>job-center.advertise</td><td>自动推断</td><td>上报给中心的 host:port</td></tr>
  * <tr><td>job-center.instance-name</td><td>主机名</td><td>仅用于显示</td></tr>
  * <tr><td>job-center.version</td><td>空</td><td>仅用于显示</td></tr>
- * <tr><td>job-center.shutdown-timeout</td><td>10s</td><td>关闭时等待任务结束的时间。写法如 {@code 500ms}、{@code 10s}、
+ * <tr><td>job-center.shutdown-timeout</td><td>10s</td><td>关闭时等待任务结束的时间，写法如 {@code 500ms}、{@code 10s}、
  *     {@code 1m30s}、{@code 2h}，只写数字按秒计</td></tr>
  * <tr><td>job-center.auto-create</td><td>false</td><td>应用在中心的设置，随心跳上报：执行器已上报但中心尚未注册的任务是否自动注册</td></tr>
- * <tr><td>job-center.timezone</td><td>空</td><td>应用的任务按哪个时区计算定时表达式（如 {@code Asia/Shanghai}）。空表示 UTC</td></tr>
+ * <tr><td>job-center.timezone</td><td>空</td><td>应用的任务按哪个时区计算定时表达式（如 {@code Asia/Shanghai}），空表示 UTC</td></tr>
  * <tr><td>job-center.retention-days</td><td>30</td><td>应用的执行记录和日志在中心的保留天数，1–3650；{@code -1} 表示永久保留</td></tr>
- * <tr><td>job-center.log-level</td><td>info</td><td>任务日志上报中心的最低级别：debug、info、warn、error。
- *     低于该级别的不记录、不上报</td></tr>
+ * <tr><td>job-center.log-level</td><td>info</td><td>任务日志上报中心的最低级别：debug、info、warn、error，
+ *     低于该级别的不记录、不上报；只在本程序内过滤，不随心跳上报</td></tr>
+ * <tr><td>job-center.max-report-bytes</td><td>4194304</td><td>单次向中心推送日志、上报结果时请求体的上限（字节），日志特别多时按这个大小分批推送；
+ *     纯数字按字节，也可带单位写 {@code 512KB}、{@code 1.5MB}（不区分大小写）；范围 65536–16777216（64KB–16MB），
+ *     16 MB 是中心的上限；留空或写 0 使用默认值；只在本程序内生效，不随心跳上报</td></tr>
  * </table>
  *
  * <p>配置了 server 时，其余配置有误（令牌过短、端口越界等）立即抛出异常，应用启动失败——携带错误配置静默启动，
@@ -44,23 +48,30 @@ import org.springframework.core.env.Environment;
  * 本类不可变，可在多个线程中使用。
  */
 public final class JobCenterSettings {
-    /** 配置前缀。 */
+    /** 配置前缀 */
     public static final String PREFIX = "job-center";
-    /** 执行器默认监听端口。 */
+    /** 执行器默认监听端口 */
     public static final int DEFAULT_PORT = 9700;
-    /** 关闭时默认等待任务结束的时间。 */
+    /** 关闭时默认等待任务结束的时间 */
     public static final Duration DEFAULT_SHUTDOWN_TIMEOUT = Duration.ofSeconds(10);
-    /** 执行器令牌的最短长度。 */
+    /** 执行器令牌的最短长度 */
     public static final int MIN_TOKEN_LENGTH = 16;
-    /** 执行记录默认保留的天数。 */
+    /** 执行记录默认保留的天数 */
     public static final int DEFAULT_RETENTION_DAYS = 30;
+    /** 单次推送日志、上报结果的请求体默认上限（4 MB） */
+    public static final int DEFAULT_MAX_REPORT_BYTES = 4 << 20;
+    /** 请求体上限的最小值（64 KB） */
+    public static final int MIN_REPORT_BYTES = 64 << 10;
+    /** 请求体上限的最大值（16 MB），中心一侧的限制，超了中心会拒收。 */
+    public static final int MAX_REPORT_BYTES = 16 << 20;
     /** 日志级别顺序：debug 最低，error 最高。 */
     static final String[] LEVELS = { "debug", "info", "warn", "error" };
 
-    private static final Pattern NAME = Pattern.compile("[A-Za-z0-9._-]{1,63}");
     private static final Pattern RUN_ID = Pattern.compile("[A-Za-z0-9_-]{1,64}");
     // 每段为「数字 + 可选单位」。数字与单位之间不留空白（"1 s 2" 不视为合法写法），段与段之间允许空格。
     private static final Pattern DURATION_PART = Pattern.compile("\\s*(\\d+(?:\\.\\d+)?)(ms|s|m|h)?");
+    // 字节数：纯数字按字节，可带单位 KB、MB（不区分大小写），数字与单位之间允许空白。
+    private static final Pattern BYTE_SIZE = Pattern.compile("(?i)(\\d+(?:\\.\\d+)?)\\s*(KB|MB)?");
 
     private final boolean enabled;
     private final String server;
@@ -78,6 +89,8 @@ public final class JobCenterSettings {
     private final int retentionDays;
     /** 空串表示 info。 */
     private final String logLevel;
+    /** 0 表示未设置，使用默认值 {@link #DEFAULT_MAX_REPORT_BYTES}；取值见 {@link #maxReportBytes()}。 */
+    private final int maxReportBytes;
 
     private JobCenterSettings(Builder b) {
         this.enabled = b.enabled;
@@ -94,6 +107,7 @@ public final class JobCenterSettings {
         this.timezone = b.timezone;
         this.retentionDays = b.retentionDays;
         this.logLevel = b.logLevel;
+        this.maxReportBytes = b.maxReportBytes;
     }
 
     /** 从 Spring 的 Environment 读取配置。只读取不校验，校验见 {@link #validate()}。 */
@@ -130,6 +144,13 @@ public final class JobCenterSettings {
                     "job-center.retention-days 须为 1 到 3650 的整数（-1 表示永久保留），当前为 \"" + retention + "\"");
         }
         b.logLevel = trim(env.getProperty(PREFIX + ".log-level")).toLowerCase(Locale.ROOT);
+        String maxReport = trim(env.getProperty(PREFIX + ".max-report-bytes"));
+        try {
+            b.maxReportBytes = maxReport.isEmpty() ? 0 : parseByteSize(maxReport);
+        } catch (IllegalArgumentException e) {
+            throw new IllegalArgumentException("job-center.max-report-bytes 须为字节数，可带单位 KB、MB（写法为 65536、512KB、1.5MB），当前为 \""
+                    + maxReport + "\"", e);
+        }
         return b.build();
     }
 
@@ -169,9 +190,22 @@ public final class JobCenterSettings {
         return new Builder();
     }
 
-    /** 应用名或任务名的规则：字母、数字、点、下划线、连字符，1–63 位。 */
+    /**
+     * 应用名或任务名的规则：字母、数字、点、下划线、连字符，1–63 位；点不能连续出现，也不能放在开头或结尾。
+     * 与中心的规则一致：a..b、.a、a. 这类名字容易看错，也不像 Java 包名和类名的写法。
+     */
     public static boolean isValidName(String name) {
-        return name != null && NAME.matcher(name).matches();
+        if (name == null || name.isEmpty() || name.length() > 63
+                || name.charAt(0) == '.' || name.charAt(name.length() - 1) == '.' || name.contains("..")) {
+            return false;
+        }
+        for (int i = 0; i < name.length(); i++) {
+            char c = name.charAt(i);
+            if (!(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '.' || c == '_' || c == '-')) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /** 中心下发的 runId 的规则：字母、数字、下划线、连字符，1–64 位。 */
@@ -238,6 +272,32 @@ public final class JobCenterSettings {
         return Duration.ofNanos(nanos);
     }
 
+    /**
+     * 解析字节数（job-center.max-report-bytes 的写法）。纯数字按字节计，也可带单位 KB、MB（不区分大小写，
+     * 数字与单位之间允许空白），如 {@code 65536}、{@code 512KB}、{@code 1.5MB}；KB 按 1024 算，MB 按 1024×1024 算，
+     * 换算结果须为整数。格式错误时抛出 IllegalArgumentException，错误信息中包含原始值。
+     */
+    static int parseByteSize(String text) {
+        if (text == null || text.trim().isEmpty()) {
+            throw new IllegalArgumentException("字节数不得为空");
+        }
+        String s = text.trim();
+        Matcher m = BYTE_SIZE.matcher(s);
+        if (!m.matches()) {
+            throw new IllegalArgumentException("字节数 \"" + text + "\" 无法识别（写法为 65536、512KB、1.5MB，纯数字按字节计）");
+        }
+        String unit = m.group(2) == null ? "" : m.group(2).toUpperCase(Locale.ROOT);
+        BigDecimal mult = "KB".equals(unit) ? BigDecimal.valueOf(1024) : "MB".equals(unit) ? BigDecimal.valueOf(1L << 20) : BigDecimal.ONE;
+        BigDecimal bytes = new BigDecimal(m.group(1)).multiply(mult);
+        if (bytes.stripTrailingZeros().scale() > 0) {
+            throw new IllegalArgumentException("字节数 \"" + text + "\" 换算后不是整数字节（写法为 65536、512KB、1.5MB）");
+        }
+        if (bytes.compareTo(BigDecimal.valueOf(Integer.MAX_VALUE)) > 0) {
+            throw new IllegalArgumentException("字节数 \"" + text + "\" 超出范围");
+        }
+        return bytes.intValue();
+    }
+
     /** 拆分 host:port，支持 [::1]:9700 写法。无法拆分时返回 null。 */
     static String[] parseHostPort(String text) {
         if (text == null) {
@@ -284,7 +344,7 @@ public final class JobCenterSettings {
         return p >= 1 && p <= 65535;
     }
 
-    /** 本机主机名。只查询一次并缓存（查询可能需要等待 DNS）。 */
+    /** 本机主机名：只查询一次并缓存（查询可能需要等待 DNS）。 */
     private static volatile String hostname;
 
     private static String hostname() {
@@ -309,9 +369,9 @@ public final class JobCenterSettings {
     /**
      * 校验配置。未配置 server 时不检查其余项（执行器不启动）；配置了则逐项检查，有误时抛出 IllegalArgumentException，
      * 错误信息中注明具体配置项及原因。
-     * 例外是 job-center.port、job-center.shutdown-timeout、job-center.retention-days 和 job-center.auto-create：
-     * 这些项在 {@link #from} 中即需解析为数字、时间长度和开关，无法解析时无论是否配置 server 均直接报错——
-     * 携带未被发现的错误配置运行，后果更严重。
+     * 例外是 job-center.port、job-center.shutdown-timeout、job-center.retention-days、job-center.max-report-bytes 和
+     * job-center.auto-create：这些项在 {@link #from} 中即需解析为数字、时间长度、字节数和开关，无法解析时无论是否配置 server
+     * 均直接报错——携带未被发现的错误配置运行，后果更严重。
      */
     public void validate() {
         if (server.isEmpty()) {
@@ -336,7 +396,7 @@ public final class JobCenterSettings {
             throw new IllegalArgumentException("应用名未配置（job-center.app 或 spring.application.name 至少配置一个）");
         }
         if (!isValidName(app)) {
-            throw new IllegalArgumentException("应用名 \"" + app + "\" 不合法（字母、数字、点、下划线、连字符，1–63 位）");
+            throw new IllegalArgumentException("应用名 \"" + app + "\" 不合法（字母、数字、点、下划线、连字符，1–63 位，点不能连续出现或放在首尾）");
         }
         if (token.isEmpty()) {
             throw new IllegalArgumentException("执行器令牌未配置（job-center.token）");
@@ -371,6 +431,11 @@ public final class JobCenterSettings {
         }
         if (!logLevel.isEmpty() && levelRank(logLevel) < 0) {
             throw new IllegalArgumentException("job-center.log-level \"" + logLevel + "\" 无法识别（可选 debug、info、warn、error）");
+        }
+        // 0 表示未配置：使用默认值
+        if (maxReportBytes != 0 && (maxReportBytes < MIN_REPORT_BYTES || maxReportBytes > MAX_REPORT_BYTES)) {
+            throw new IllegalArgumentException("job-center.max-report-bytes 须为 " + MIN_REPORT_BYTES + " 到 " + MAX_REPORT_BYTES
+                    + " 字节（64KB 到 16MB），当前为 " + maxReportBytes);
         }
     }
 
@@ -452,13 +517,18 @@ public final class JobCenterSettings {
         return logLevel;
     }
 
+    /** 单次推送日志、上报结果的请求体上限（字节），未配置时为默认值 {@link #DEFAULT_MAX_REPORT_BYTES}。 */
+    public int maxReportBytes() {
+        return maxReportBytes == 0 ? DEFAULT_MAX_REPORT_BYTES : maxReportBytes;
+    }
+
     /** 不含令牌的摘要，用于日志输出。 */
     @Override
     public String toString() {
         return "server=" + server + " app=" + app + " port=" + port + " advertise=" + advertise
                 + " instanceName=" + instanceName + " version=" + version + " shutdownTimeout=" + shutdownTimeout
                 + " autoCreate=" + autoCreate + " timezone=" + timezone + " retentionDays=" + retentionDays
-                + " logLevel=" + logLevel;
+                + " logLevel=" + logLevel + " maxReportBytes=" + maxReportBytes();
     }
 
     /** 逐步构建配置，用于测试和不使用 Spring 的场景。 */
@@ -478,6 +548,8 @@ public final class JobCenterSettings {
         private String timezone = "";
         private int retentionDays;
         private String logLevel = "";
+        /** 0 表示未设置，使用默认值。 */
+        private int maxReportBytes;
 
         public Builder enabled(boolean value) {
             this.enabled = value;
@@ -551,6 +623,18 @@ public final class JobCenterSettings {
 
         public Builder logLevel(String value) {
             this.logLevel = trim(value).toLowerCase(Locale.ROOT);
+            return this;
+        }
+
+        /** 单次推送日志、上报结果的请求体上限（字节），0 表示未设置，使用默认值；范围见 {@link #MIN_REPORT_BYTES}。 */
+        public Builder maxReportBytes(int value) {
+            this.maxReportBytes = value;
+            return this;
+        }
+
+        /** 同 {@link #maxReportBytes(int)}，写法如 512KB、1.5MB，纯数字按字节计；留空表示未设置。 */
+        public Builder maxReportBytes(String value) {
+            this.maxReportBytes = trim(value).isEmpty() ? 0 : parseByteSize(value);
             return this;
         }
 

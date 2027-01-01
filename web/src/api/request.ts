@@ -82,7 +82,7 @@ http.interceptors.request.use((config) => {
   return config;
 });
 
-// 成功的响应体为 { code, msg, data }，只将 data 返回给调用方。下载的文件不含该结构，整个响应直接返回（文件名在响应头中）
+// 成功的响应体为 { code, msg, data }，只将 data 返回给调用方。下载的文件不含该结构，整个响应直接返回（文件名在响应头中）。
 const unwrap = ((res: AxiosResponse<Result>) => {
   const body = res.data;
   if (res.config.responseType === "blob") return res;
