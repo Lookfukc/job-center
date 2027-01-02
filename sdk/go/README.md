@@ -91,9 +91,10 @@ export JOB_CENTER_EXECUTOR_TOKEN=执行器令牌
 | `timezone` | `Timezone` | `JOB_CENTER_TIMEZONE` | 程序的定时表达式所用的时区，如 `Asia/Shanghai`，默认 UTC |
 | `retention-days` | `RetentionDays` | `JOB_CENTER_RETENTION_DAYS` | 中心保留该程序执行记录和日志的天数，默认 30，取值 1–3650；`-1` 表示永久保留 |
 | `log-level` | `LogLevel` | `JOB_CENTER_LOG_LEVEL` | 任务日志发送到中心的最低级别：`debug`、`info`、`warn`、`error`，低于该级别的日志不记录；默认 `info`，也可写为嵌套结构 `log: { level: debug }` |
-| `max-report-bytes` | `MaxReportBytes` | `JOB_CENTER_MAX_REPORT_BYTES` | 单次推送日志、上报结果的请求体上限，默认 4 MB；可带单位写为 `512KB`、`1.5MB`，范围 `64KB`–`16MB`（中心的上限）；留空或为 `0` 时使用默认值 |
+| `max-report-size` | `MaxReportSize` | `JOB_CENTER_MAX_REPORT_SIZE` | 单次推送日志、上报结果的请求体上限的数值，默认 `1`；与单位的乘积须在 `64KB`–`16MB`（中心的上限）之间；留空或为 `0` 时使用默认值 |
+| `max-report-unit` | `MaxReportUnit` | `JOB_CENTER_MAX_REPORT_UNIT` | `max-report-size` 的单位：`KB` 或 `MB`，不区分大小写，默认 `MB` |
 
-- `auto-create`、`timezone`、`retention-days` 随心跳上报，各实例的取值须相同；`log-level`、`max-report-bytes` 仅在本程序生效。
+- `auto-create`、`timezone`、`retention-days` 随心跳上报，各实例的取值须相同；`log-level`、`max-report-size`、`max-report-unit` 仅在本程序生效。
 
 中心按 `advertise` 下发执行，该地址必须是**中心可访问**的地址。
 未设置时按监听地址推断，规则如下：
@@ -172,7 +173,7 @@ jobcenter.MustRegister(jobcenter.Job{Name: "report", Upstream: []string{"export"
   实例超过三个间隔未上报，中心将其视为离线，不再向其下发执行。
 - 执行：中心下发执行后 SDK 立即应答，任务在新的协程中运行；同一执行重复送达不会运行两次。
 - 日志：每 2 秒或缓存满 64 行推送一次；单行最多 8 KB，单次执行最多 20000 行，超出部分不再记录；结果最多 64 KB，失败原因最多 4 KB。
-  单次请求的体积上限默认为 4 MB，超出部分分批推送；中心暂时无法连接时先保留在内存中重试，最多 1 小时。
+  单次请求的体积上限默认为 1 MB，超出部分分批推送；中心暂时无法连接时先保留在内存中重试，最多 1 小时。
 - 超时、终止与 panic：到达 `Timeout` 后取消 ctx，按失败上报至中心（原因注明超时）。
   控制台手动终止或阻塞策略「覆盖」时，中心发送 `/kill`，SDK 取消该执行的 ctx。
   任务方法 panic 时本次执行记为失败，堆栈写入执行日志，程序不会崩溃。

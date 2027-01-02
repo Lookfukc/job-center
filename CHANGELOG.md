@@ -1,11 +1,19 @@
 # 更新记录
 
 调度中心每个版本的主要变化。
-Go SDK 和 Java Starter 的版本各自独立，其变化记录于各版本的「SDK」小节，随下一个 SDK 版本发布。
+Go SDK 和 Java Starter 的版本各自独立，其变化记录于「SDK」小节。
 格式参照 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)。
 版本号参照 [语义化版本](https://semver.org/lang/zh-CN/)。
 
 ## 已发布版本
+
+### SDK：Go SDK 0.5.0 和 Java Starter 0.6.0（2027-01-02）
+
+调度中心的版本不变，仅发布两个 SDK，与 0.7.1 发布的 SDK 不兼容：
+
+- 单次推送日志、上报结果的请求体上限由 `max-report-bytes` 拆为 `max-report-size`（数值，默认 `1`）和 `max-report-unit`（单位，`KB` 或 `MB`，默认 `MB`），默认 1 MB，原先为 4 MB；两者相乘须在 64KB–16MB 之间
+- Go SDK 的环境变量为 `JOB_CENTER_MAX_REPORT_SIZE`、`JOB_CENTER_MAX_REPORT_UNIT`，Java Starter 的属性为 `job-center.max-report-size`、`job-center.max-report-unit`
+- Java Starter 的配置元数据补齐 `auto-create`、`timezone`、`retention-days`、`log-level`，并为日志级别和请求体上限的单位提供取值提示
 
 ### [0.7.1](https://github.com/Lookfukc/job-center/compare/v0.7.0...v0.7.1)（2027-01-01）
 

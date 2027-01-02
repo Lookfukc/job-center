@@ -92,7 +92,7 @@ volumes:
 
 支持 JDK 11 及以上，Spring Boot 2.1 至 4.2。
 
-引入依赖 `io.github.lookfukc:job-center-spring-boot-starter:0.5.0`，在 `application.yml` 中填写：
+引入依赖 `io.github.lookfukc:job-center-spring-boot-starter:0.6.0`，在 `application.yml` 中填写：
 
 ```yaml
 job-center:

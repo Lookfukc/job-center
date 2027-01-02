@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -17,7 +18,7 @@ func quietEnv(t *testing.T) {
 	t.Helper()
 	for _, name := range []string{
 		EnvServer, EnvApp, EnvToken, EnvAddress, EnvAdvertise, EnvName, EnvVersion,
-		EnvAutoCreate, EnvTimezone, EnvRetentionDays, EnvLogLevel, EnvMaxReportBytes,
+		EnvAutoCreate, EnvTimezone, EnvRetentionDays, EnvLogLevel, EnvMaxReportSize, EnvMaxReportUnit,
 	} {
 		t.Setenv(name, "")
 	}
@@ -175,9 +176,9 @@ func TestConfigFromMapSettings(t *testing.T) {
 	}
 }
 
-// 单次请求的体积上限 max-report-bytes：纯数字按字节，字符串可带单位 KB、MB（不区分大小写）；
-// 留空、0 视为未设置（默认值由 New 填充）；环境变量已设置时优先；取值非法时报错并指出该项、当前值和范围。
-func TestConfigFromMapMaxReportBytes(t *testing.T) {
+// 单次请求的体积上限 max-report-size、max-report-unit：数值支持三种键的写法和各配置库解析出的数字类型（字符串须为整数），
+// 单位不区分大小写；留空、0 视为未设置（默认值由 New 填充）；环境变量已设置时优先；取值非法时报错并指出该项、当前值和范围。
+func TestConfigFromMapMaxReport(t *testing.T) {
 	quietEnv(t)
 	base := map[string]any{"server": "http://job-center:8080", "app": "orders", "token": "secret"}
 	with := func(pairs ...any) map[string]any {
@@ -190,56 +191,98 @@ func TestConfigFromMapMaxReportBytes(t *testing.T) {
 		}
 		return m
 	}
+	// pair 构造同时写数值与单位的配置段；unit 为 nil 时不写单位
+	pair := func(size, unit any) map[string]any {
+		if unit == nil {
+			return with("max-report-size", size)
+		}
+		return with("max-report-size", size, "max-report-unit", unit)
+	}
 	for _, c := range []struct {
-		key   string
-		value any
-		want  int
+		sizeKey, unitKey string
+		size, unit       any
+		wantSize         int    // ConfigFromMap 的结果：未写时为 0
+		wantUnit         string // ConfigFromMap 的结果：未写时为空，写了的保留原文，大小写由 New 统一
+		wantBytes        int    // New 之后执行器的上限
 	}{
-		{"max-report-bytes", "2MB", 2 << 20},
-		{"max_report_bytes", "1048576", 1 << 20},
-		{"maxReportBytes", int64(2097152), 2 << 20},
-		{"max-report-bytes", float64(3145728), 3 << 20},
-		{"max-report-bytes", " 8mb ", 8 << 20},
-		{"max-report-bytes", "1.5MB", 3 << 19},
-		{"max-report-bytes", "4 MB", 4 << 20},
-		{"max-report-bytes", 65536, 65536},
-		{"max-report-bytes", "16MB", 16777216},
+		{"max-report-size", "max-report-unit", 2, "MB", 2, "MB", 2 << 20},
+		{"max_report_size", "max_report_unit", "512", "KB", 512, "KB", 512 << 10},
+		{"maxReportSize", "maxReportUnit", int64(3), "mb", 3, "mb", 3 << 20},
+		{"max-report-size", "max-report-unit", float64(4), "Mb", 4, "Mb", 4 << 20},
+		{"max-report-size", "max-report-unit", " 8 ", " MB ", 8, "MB", 8 << 20},
+		{"max-report-size", "max-report-unit", 64, "kb", 64, "kb", 64 << 10},
+		{"max-report-size", "max-report-unit", "16384", "KB", 16384, "KB", 16 << 20},
+		{"max-report-size", "max-report-unit", 1, "MB", 1, "MB", 1 << 20},
+		{"max-report-size", "", 16, nil, 16, "", 16 << 20},
 	} {
-		cfg, err := ConfigFromMap(with(c.key, c.value))
-		if err != nil || cfg.MaxReportBytes != c.want {
-			t.Errorf("%s=%v: MaxReportBytes=%d, err=%v，应为 %d", c.key, c.value, cfg.MaxReportBytes, err, c.want)
+		pairs := []any{c.sizeKey, c.size}
+		if c.unitKey != "" {
+			pairs = append(pairs, c.unitKey, c.unit)
+		}
+		cfg, err := ConfigFromMap(with(pairs...))
+		if err != nil || cfg.MaxReportSize != c.wantSize || cfg.MaxReportUnit != c.wantUnit {
+			t.Errorf("%s=%v %s=%v: MaxReportSize=%d MaxReportUnit=%q, err=%v，应为 %d %q",
+				c.sizeKey, c.size, c.unitKey, c.unit, cfg.MaxReportSize, cfg.MaxReportUnit, err, c.wantSize, c.wantUnit)
 			continue
 		}
 		e, err := New(cfg)
-		if err != nil || e.reportBytes != c.want {
-			t.Errorf("%s=%v: New 后 reportBytes=%d, err=%v，应为 %d", c.key, c.value, e.reportBytes, err, c.want)
+		wantUnit := c.wantUnit // New 之后单位统一为大写，未设置时为默认的 MB
+		if wantUnit == "" {
+			wantUnit = DefaultMaxReportUnit
+		}
+		if err != nil || e.reportBytes != c.wantBytes || e.cfg.MaxReportUnit != strings.ToUpper(wantUnit) {
+			t.Errorf("%s=%v %s=%v: New 后 reportBytes=%d MaxReportUnit=%q, err=%v，应为 %d %q",
+				c.sizeKey, c.size, c.unitKey, c.unit, e.reportBytes, e.cfg.MaxReportUnit, err, c.wantBytes, strings.ToUpper(wantUnit))
 		}
 	}
-	// 未写、留空、写 0：均视为未设置，默认 4194304
-	for _, value := range []any{nil, "", "  ", 0, int64(0), "0", "0MB"} {
-		cfg, err := ConfigFromMap(with("max-report-bytes", value))
-		if err != nil || cfg.MaxReportBytes != 0 {
-			t.Errorf("max-report-bytes=%v: 应视为未设置，实际 %d, %v", value, cfg.MaxReportBytes, err)
-			continue
-		}
-		e, err := New(cfg)
-		if err != nil || e.reportBytes != 4194304 {
-			t.Errorf("max-report-bytes=%v: 未设置时上限应为 4194304，实际 %d, %v", value, e.reportBytes, err)
+	// 未写、留空、写 0：均视为未设置，默认 1048576（1 MB）
+	for _, c := range []struct {
+		key    string
+		values []any
+	}{
+		{"max-report-size", []any{nil, "", "  ", 0, int64(0), "0"}},
+		{"max-report-unit", []any{nil, "", "  "}},
+	} {
+		for _, value := range c.values {
+			cfg, err := ConfigFromMap(with(c.key, value))
+			if err != nil || cfg.MaxReportSize != 0 || cfg.MaxReportUnit != "" {
+				t.Errorf("%s=%v: 应视为未设置，实际 %d %q, %v", c.key, value, cfg.MaxReportSize, cfg.MaxReportUnit, err)
+				continue
+			}
+			e, err := New(cfg)
+			if err != nil || e.reportBytes != 1<<20 {
+				t.Errorf("%s=%v: 未设置时上限应为 1048576，实际 %d, %v", c.key, value, e.reportBytes, err)
+			}
 		}
 	}
-	// 取值非法：类型错误、单位不认识、不是数字、换算结果不是整数字节、太小、太大
+	// 数值不是整数
 	for _, c := range []struct {
 		value any
 		shown string
 	}{
-		{1000, "1000"}, {20000000, "20000000"}, {"1.5KB", `"1.5KB"`}, {"32MB", `"32MB"`},
-		{"4XB", `"4XB"`}, {"soon", `"soon"`}, {-5, "-5"}, {true, "true"}, {1.5, "1.5"}, {"0.1KB", `"0.1KB"`},
+		{"soon", `"soon"`}, {true, "true"}, {1.5, "1.5"}, {"512KB", `"512KB"`},
 	} {
-		_, err := ConfigFromMap(with("max-report-bytes", c.value))
-		if err == nil || !strings.Contains(err.Error(), "max-report-bytes") || !strings.Contains(err.Error(), c.shown) ||
-			!strings.Contains(err.Error(), "65536–16777216") {
-			t.Errorf("max-report-bytes=%v: 应报错并指出该项、当前值和范围，实际为 %v", c.value, err)
-		}
+		_, err := ConfigFromMap(with("max-report-size", c.value))
+		assertBadReport(t, err, "max-report-size", c.shown)
+	}
+	// 单位无法识别、单位类型错误
+	for _, value := range []string{"GB", "bytes", "K"} {
+		_, err := ConfigFromMap(with("max-report-unit", value))
+		assertBadReport(t, err, "max-report-unit", strconv.Quote(value), "KB 或 MB")
+	}
+	_, err := ConfigFromMap(with("max-report-unit", 1024))
+	assertBadReport(t, err, "max-report-unit", "类型错误：应为字符串")
+	// 数值为负数；数值与单位的乘积不足 64 KB、超过 16 MB
+	for _, c := range []struct {
+		size, unit any
+		shown      string
+	}{
+		{"-5", nil, "-5"}, {-5, "KB", "-5"},
+		{1, "KB", "1 KB（1024 字节）"}, {"63", "kb", "63 KB（64512 字节）"}, {20000, "KB", "20000 KB（20480000 字节）"},
+		{17, "MB", "17 MB（17825792 字节）"}, {17, nil, "17 MB（17825792 字节）"},
+	} {
+		_, err := ConfigFromMap(pair(c.size, c.unit))
+		assertBadReport(t, err, "max-report-size", c.shown)
 	}
 
 	// 同一项的环境变量已设置时，环境变量优先于配置文件
@@ -247,29 +290,61 @@ func TestConfigFromMapMaxReportBytes(t *testing.T) {
 	t.Setenv(EnvServer, "http://job-center:8080")
 	t.Setenv(EnvApp, "orders")
 	t.Setenv(EnvToken, "secret")
-	t.Setenv(EnvMaxReportBytes, "512KB")
-	got, err := ConfigFromMap(with("max-report-bytes", "2MB"))
-	if err != nil || got.rawMaxReportBytes != "512KB" || got.MaxReportBytes != 0 {
-		t.Fatalf("环境变量应优先于配置文件: %+v, %v", got, err)
+	file := map[string]any{"max-report-size": 2, "max-report-unit": "MB"}
+	// load 按当前的环境变量重新读取配置文件：New 中的检查使用 ConfigFromMap 当时记录的环境变量原文，不再次读取环境变量
+	load := func() Config {
+		t.Helper()
+		got, err := ConfigFromMap(file)
+		if err != nil {
+			t.Fatalf("环境变量优先于配置文件，ConfigFromMap 不应报错: %v", err)
+		}
+		return got
 	}
-	e, err := New(got)
-	if err != nil || e.reportBytes != 512<<10 {
-		t.Errorf("JOB_CENTER_MAX_REPORT_BYTES=512KB 应生效: reportBytes=%d, err=%v", e.reportBytes, err)
+	check := func(wantBytes int, wantSize int, wantUnit string, what string) {
+		t.Helper()
+		e, err := New(load())
+		if err != nil || e.reportBytes != wantBytes || e.cfg.MaxReportSize != wantSize || e.cfg.MaxReportUnit != wantUnit {
+			t.Errorf("%s: 上限为 %d %s（%d 字节），应为 %d %s（%d 字节），err=%v",
+				what, e.cfg.MaxReportSize, e.cfg.MaxReportUnit, e.reportBytes, wantSize, wantUnit, wantBytes, err)
+		}
 	}
+	t.Setenv(EnvMaxReportSize, "512")
+	t.Setenv(EnvMaxReportUnit, "KB")
+	if got := load(); got.rawMaxReportSize != "512" || got.rawMaxReportUnit != "KB" || got.MaxReportSize != 0 || got.MaxReportUnit != "" {
+		t.Fatalf("环境变量应优先于配置文件: %+v", got)
+	}
+	check(512<<10, 512, "KB", "JOB_CENTER_MAX_REPORT_SIZE=512 JOB_CENTER_MAX_REPORT_UNIT=KB 应生效")
+	// 只设置数值的环境变量：单位取配置文件中的值；只设置单位的环境变量：数值取配置文件中的值
+	t.Setenv(EnvMaxReportUnit, "")
+	file = map[string]any{"max-report-size": 2, "max-report-unit": "KB"}
+	check(512<<10, 512, "KB", "单位未由环境变量设置时应取配置文件中的值")
+	t.Setenv(EnvMaxReportSize, "")
+	t.Setenv(EnvMaxReportUnit, "KB")
+	file = map[string]any{"max-report-size": 64, "max-report-unit": "MB"}
+	check(64<<10, 64, "KB", "数值未由环境变量设置时应取配置文件中的值")
 	// 环境变量写 0 表示未设置：仍以环境变量为准（默认值），配置文件中的值不生效
-	t.Setenv(EnvMaxReportBytes, "0")
-	got, err = ConfigFromMap(with("max-report-bytes", "2MB"))
-	if e, err = New(got); err != nil || e.reportBytes != 4194304 {
-		t.Errorf("JOB_CENTER_MAX_REPORT_BYTES=0 应使用默认值: reportBytes=%d, err=%v", e.reportBytes, err)
-	}
-	// 环境变量取值非法时照常报错，指出的是环境变量而不是配置文件中的值
-	t.Setenv(EnvMaxReportBytes, "4XB")
-	got, err = ConfigFromMap(with("max-report-bytes", "2MB"))
-	if err != nil {
-		t.Fatalf("取值非法的检查在 New 中进行，ConfigFromMap 不应报错: %v", err)
-	}
-	_, err = New(got)
-	assertBadReportBytes(t, err, EnvMaxReportBytes, `"4XB"`)
+	t.Setenv(EnvMaxReportSize, "0")
+	t.Setenv(EnvMaxReportUnit, "")
+	file = map[string]any{"max-report-size": 2, "max-report-unit": "MB"}
+	check(1<<20, 1, "MB", "JOB_CENTER_MAX_REPORT_SIZE=0 应使用默认值")
+	// 只设置单位、数值未设置时按默认的数值 1 换算：1 KB 低于下限，由 New 报错
+	t.Setenv(EnvMaxReportSize, "")
+	t.Setenv(EnvMaxReportUnit, "KB")
+	file = map[string]any{"log-level": "debug"}
+	_, err = New(load())
+	assertBadReport(t, err, "Config.MaxReportSize", "1 KB（1024 字节）", "65536–16777216")
+	// 环境变量取值非法时由 New 报错，指出的是环境变量而不是配置文件中的值，ConfigFromMap 不报错
+	t.Setenv(EnvMaxReportSize, "abc")
+	_, err = New(load())
+	assertBadReport(t, err, EnvMaxReportSize, `"abc"`)
+	t.Setenv(EnvMaxReportSize, "20000")
+	t.Setenv(EnvMaxReportUnit, "KB")
+	_, err = New(load())
+	assertBadReport(t, err, EnvMaxReportSize, "20000 KB（20480000 字节）", "65536–16777216")
+	t.Setenv(EnvMaxReportSize, "")
+	t.Setenv(EnvMaxReportUnit, "GB")
+	_, err = New(load())
+	assertBadReport(t, err, EnvMaxReportUnit, `"GB"`, "KB 或 MB")
 }
 
 func TestConfigFromMapErrors(t *testing.T) {
@@ -310,6 +385,8 @@ func TestConfigFromMapErrors(t *testing.T) {
 		{"log 中有不支持的项", "log.format 不支持：仅支持 log.level", with("log", map[string]any{"format": "json"})},
 		{"log.level 无法识别", "log.level 取值非法：应为 debug、info、warn、error 之一", with("log", map[string]any{"level": "loud"})},
 		{"时区类型错误", "timezone 类型错误：应为字符串", with("timezone", 8)},
+		{"上限数值类型错误", `max-report-size 取值非法："soon"`, with("max-report-size", "soon")},
+		{"上限单位无法识别", `max-report-unit 取值非法："GB"（应为 KB 或 MB）`, with("max-report-unit", "GB")},
 	}
 	for _, c := range cases {
 		_, err := ConfigFromMap(c.section)

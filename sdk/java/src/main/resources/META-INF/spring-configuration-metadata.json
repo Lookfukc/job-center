@@ -3,80 +3,143 @@
     {
       "name": "job-center",
       "type": "io.github.lookfukc.jobcenter.JobCenterSettings",
-      "description": "job-center 调度中心的执行器（嵌入业务程序，上报心跳、接收下发、执行任务、上报日志和结果）。"
+      "description": "调度中心执行器的配置，执行器嵌入业务程序，负责上报心跳、接收并执行下发的任务、上报日志和结果",
+      "sourceType": "io.github.lookfukc.jobcenter.JobCenterSettings"
     }
   ],
   "properties": [
     {
       "name": "job-center.enabled",
       "type": "java.lang.Boolean",
-      "description": "是否启用执行器。false 时不创建任何 bean，@JobCenterJob 和 JobDefinition 均不生效。",
+      "description": "是否启用执行器，关闭时不装配执行器的任何组件，@JobCenterJob 注解和 JobDefinition 均不生效",
+      "sourceType": "io.github.lookfukc.jobcenter.JobCenterSettings",
       "defaultValue": true
     },
     {
       "name": "job-center.server",
       "type": "java.lang.String",
-      "description": "调度中心地址，如 http://job-center:8080。未配置时执行器不启动，仅在日志中输出一次警告。",
+      "description": "调度中心地址，如 http://job-center:8080，未配置时执行器不启动，仅输出一条警告日志",
+      "sourceType": "io.github.lookfukc.jobcenter.JobCenterSettings",
       "defaultValue": ""
     },
     {
       "name": "job-center.app",
       "type": "java.lang.String",
-      "description": "应用名（字母、数字、点、下划线、连字符，1–63 位，点不能连续出现或放在首尾）。同一程序的多个实例使用相同的名称。未配置时使用 spring.application.name。"
+      "description": "应用名，由字母、数字、点、下划线或连字符组成，1–63 位，点不能连续出现或位于首尾，同一应用的多个实例须使用相同的应用名，未配置时取 spring.application.name",
+      "sourceType": "io.github.lookfukc.jobcenter.JobCenterSettings"
     },
     {
       "name": "job-center.token",
       "type": "java.lang.String",
-      "description": "执行器令牌，与中心配置文件中的 executor_token 相同，至少 16 位。"
+      "description": "执行器令牌，与调度中心的 executor_token 配置一致，至少 16 位",
+      "sourceType": "io.github.lookfukc.jobcenter.JobCenterSettings"
     },
     {
       "name": "job-center.port",
       "type": "java.lang.Integer",
-      "description": "执行器监听的端口（供中心回调使用，与业务程序的端口无关）。0 表示自动选择空闲端口。",
+      "description": "执行器的监听端口，供调度中心回调使用，与业务程序的端口无关，0 表示自动选择空闲端口",
+      "sourceType": "io.github.lookfukc.jobcenter.JobCenterSettings",
       "defaultValue": 9700
     },
     {
       "name": "job-center.bind",
       "type": "java.lang.String",
-      "description": "仅监听指定网卡的 IP（如 127.0.0.1 或 10.0.0.5）。未配置表示监听所有网卡。",
+      "description": "执行器监听的网卡地址，如 127.0.0.1，未配置时监听全部网卡",
+      "sourceType": "io.github.lookfukc.jobcenter.JobCenterSettings",
       "defaultValue": ""
     },
     {
       "name": "job-center.advertise",
       "type": "java.lang.String",
-      "description": "上报给中心的地址（host:port），须为中心可访问的地址。未配置时取本机第一块网卡的 IPv4 地址和 job-center.port。",
+      "description": "上报给调度中心的执行器地址，格式为 host:port，须为调度中心可访问的地址，未配置时取第一块网卡的 IPv4 地址和监听端口",
+      "sourceType": "io.github.lookfukc.jobcenter.JobCenterSettings",
       "defaultValue": ""
     },
     {
       "name": "job-center.instance-name",
       "type": "java.lang.String",
-      "description": "实例名，仅用于显示。未配置时使用主机名。"
+      "description": "实例名称，仅用于显示，未配置时使用主机名",
+      "sourceType": "io.github.lookfukc.jobcenter.JobCenterSettings"
     },
     {
       "name": "job-center.version",
       "type": "java.lang.String",
-      "description": "业务程序的版本，仅用于显示。",
+      "description": "业务程序的版本，仅用于显示",
+      "sourceType": "io.github.lookfukc.jobcenter.JobCenterSettings",
       "defaultValue": ""
     },
     {
       "name": "job-center.shutdown-timeout",
       "type": "java.time.Duration",
-      "description": "退出时等待运行中任务结束的最长时间，超过后按失败上报给中心。写法如 500ms、10s、1m30s、2h；只写数字按秒计。",
+      "description": "应用退出时等待运行中的任务结束的时间，超过后按失败上报，写法如 500ms、10s、1m30s，只写数字时按秒计",
+      "sourceType": "io.github.lookfukc.jobcenter.JobCenterSettings",
       "defaultValue": "10s"
     },
     {
-      "name": "job-center.max-report-bytes",
+      "name": "job-center.auto-create",
+      "type": "java.lang.Boolean",
+      "description": "执行器已上报但调度中心尚未注册的任务是否自动注册，随心跳上报到调度中心",
+      "sourceType": "io.github.lookfukc.jobcenter.JobCenterSettings",
+      "defaultValue": false
+    },
+    {
+      "name": "job-center.timezone",
+      "type": "java.lang.String",
+      "description": "调度中心计算本应用任务的定时表达式所用的时区，如 Asia/Shanghai，随心跳上报到调度中心，未配置时为 UTC",
+      "sourceType": "io.github.lookfukc.jobcenter.JobCenterSettings",
+      "defaultValue": ""
+    },
+    {
+      "name": "job-center.retention-days",
       "type": "java.lang.Integer",
-      "description": "单次向中心推送日志、上报结果时请求体的上限（字节），日志特别多时按这个大小分批推送。纯数字按字节，也可带单位写 512KB、1.5MB；范围 65536–16777216（64KB–16MB），16 MB 是中心的上限。留空或写 0 使用默认值。",
-      "defaultValue": 4194304
+      "description": "本应用的执行记录和日志在调度中心的保留天数，取值 1–3650，-1 表示永久保留，未配置时为 30",
+      "sourceType": "io.github.lookfukc.jobcenter.JobCenterSettings",
+      "defaultValue": 30
+    },
+    {
+      "name": "job-center.log-level",
+      "type": "java.lang.String",
+      "description": "任务日志上报调度中心的最低级别，低于该级别的日志不记录、不上报，仅在本程序内生效",
+      "sourceType": "io.github.lookfukc.jobcenter.JobCenterSettings",
+      "defaultValue": "info"
+    },
+    {
+      "name": "job-center.max-report-size",
+      "type": "java.lang.Integer",
+      "description": "单次向调度中心推送日志、上报结果时请求体上限的数值，与 max-report-unit 配合使用，两者相乘须在 64KB–16MB 之间",
+      "sourceType": "io.github.lookfukc.jobcenter.JobCenterSettings",
+      "defaultValue": 1
+    },
+    {
+      "name": "job-center.max-report-unit",
+      "type": "java.lang.String",
+      "description": "请求体上限的单位，与 max-report-size 配合使用",
+      "sourceType": "io.github.lookfukc.jobcenter.JobCenterSettings",
+      "defaultValue": "MB"
     }
   ],
   "hints": [
     {
       "name": "job-center.enabled",
       "values": [
-        { "value": true, "description": "启用执行器。" },
-        { "value": false, "description": "不创建执行器，不注册任务。" }
+        { "value": true, "description": "启用执行器" },
+        { "value": false, "description": "不装配执行器，任务不注册" }
+      ]
+    },
+    {
+      "name": "job-center.log-level",
+      "values": [
+        { "value": "debug", "description": "调试信息及更严重的日志" },
+        { "value": "info", "description": "一般信息及更严重的日志" },
+        { "value": "warn", "description": "警告及更严重的日志" },
+        { "value": "error", "description": "仅错误日志" }
+      ]
+    },
+    {
+      "name": "job-center.max-report-unit",
+      "values": [
+        { "value": "KB", "description": "千字节" },
+        { "value": "MB", "description": "兆字节" }
       ]
     }
   ]

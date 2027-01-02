@@ -1,7 +1,7 @@
 # Java Starter
 
 Java Starter 是 [job-center](../../README.md) 调度中心的 Java 执行器，嵌入业务程序，接收并执行中心下发的任务。
-当前版本 0.5.0。
+当前版本 0.6.0。
 支持 JDK 11 及以上、Spring Boot 2.1 至 4.2，无需修改业务程序的任何依赖。
 任务依赖需要调度中心 0.7.1 及以上。
 
@@ -13,11 +13,11 @@ Maven：
 <dependency>
     <groupId>io.github.lookfukc</groupId>
     <artifactId>job-center-spring-boot-starter</artifactId>
-    <version>0.5.0</version>
+    <version>0.6.0</version>
 </dependency>
 ```
 
-Gradle：`implementation 'io.github.lookfukc:job-center-spring-boot-starter:0.5.0'`
+Gradle：`implementation 'io.github.lookfukc:job-center-spring-boot-starter:0.6.0'`
 
 ## 配置
 
@@ -46,7 +46,8 @@ job-center:
 | `job-center.timezone` | 空 | 任务计算定时表达式使用的时区，如 `Asia/Shanghai`，空表示 UTC |
 | `job-center.retention-days` | `30` | 执行记录和日志在中心的保留天数，1–3650，`-1` 表示永久保留 |
 | `job-center.log-level` | `info` | 任务日志的最低级别：`debug`、`info`、`warn`、`error`；仅在本程序内过滤，不上报至中心 |
-| `job-center.max-report-bytes` | `4194304` | 单次推送日志、上报结果的请求体上限（字节），范围 65536–16777216，可带单位写为 `512KB`、`1.5MB`；留空或为 `0` 时为默认值 |
+| `job-center.max-report-size` | `1` | 单次推送日志、上报结果的请求体上限的数值，与 `max-report-unit` 相乘须在 64KB–16MB 之间；留空或为 `0` 时为默认值 |
+| `job-center.max-report-unit` | `MB` | 请求体上限的单位，`KB` 或 `MB`，不区分大小写 |
 
 - `auto-create`、`timezone`、`retention-days` 随心跳上报至中心，可在控制台「执行器」下查看。
   同一程序的多个实例须配置相同的值。

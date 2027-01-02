@@ -34,7 +34,7 @@ class JobCenterSettingsTest {
         assertEquals("", s.timezone());
         assertEquals(0, s.retentionDays());
         assertEquals("", s.logLevel());
-        assertEquals(JobCenterSettings.DEFAULT_MAX_REPORT_BYTES, s.maxReportBytes(), "未配置 max-report-bytes 时为 4 MB");
+        assertEquals(JobCenterSettings.DEFAULT_MAX_REPORT_BYTES, s.maxReportBytes(), "未配置 max-report-size、max-report-unit 时为 1 MB");
         assertEquals(1, s.minLevel(), "未配置 log-level 时为 info");
         assertFalse(s.instanceName().isEmpty());
         // 未配置 server：不校验，也不会因缺少应用名、令牌而报错
@@ -152,68 +152,91 @@ class JobCenterSettingsTest {
     }
 
     @Test
-    void maxReportBytesDefaultsToFourMegabytesAndAcceptsUnits() {
-        assertEquals(4194304, JobCenterSettings.DEFAULT_MAX_REPORT_BYTES);
+    void maxReportDefaultsToOneMegabyteAndTakesSizeAndUnit() {
+        assertEquals(1, JobCenterSettings.DEFAULT_MAX_REPORT_SIZE);
+        assertEquals("MB", JobCenterSettings.DEFAULT_MAX_REPORT_UNIT);
+        assertEquals(1048576, JobCenterSettings.DEFAULT_MAX_REPORT_BYTES);
         assertEquals(65536, JobCenterSettings.MIN_REPORT_BYTES);
         assertEquals(16777216, JobCenterSettings.MAX_REPORT_BYTES);
-        // 未配置、留空或写 0：视为未设置，getter 直接给出默认值
-        assertEquals(JobCenterSettings.DEFAULT_MAX_REPORT_BYTES, JobCenterSettings.from(env(Collections.emptyMap())).maxReportBytes());
-        for (String unset : new String[] { "", " ", "0", "0MB" }) {
+        // 未配置、留空或写 0：视为未设置，数值为 1、单位为 MB
+        JobCenterSettings unset = JobCenterSettings.from(env(Collections.emptyMap()));
+        assertEquals(1, unset.maxReportSize());
+        assertEquals("MB", unset.maxReportUnit());
+        assertEquals(JobCenterSettings.DEFAULT_MAX_REPORT_BYTES, unset.maxReportBytes());
+        for (String blank : new String[] { "", " ", "0" }) {
             assertEquals(JobCenterSettings.DEFAULT_MAX_REPORT_BYTES,
-                    JobCenterSettings.fromEnvironment(env(Collections.singletonMap("job-center.max-report-bytes", unset))).maxReportBytes(), unset);
+                    JobCenterSettings.fromEnvironment(env(Collections.singletonMap("job-center.max-report-size", blank))).maxReportBytes(), blank);
         }
         assertEquals(JobCenterSettings.DEFAULT_MAX_REPORT_BYTES, base().build().maxReportBytes());
-        assertEquals(JobCenterSettings.DEFAULT_MAX_REPORT_BYTES, base().maxReportBytes("").build().maxReportBytes());
-        assertEquals(JobCenterSettings.DEFAULT_MAX_REPORT_BYTES, base().maxReportBytes(0).build().maxReportBytes());
-        // 合法写法：纯数字按字节，KB、MB 不区分大小写，允许前后空白、数字与单位之间留空、带小数
-        Object[][] ok = { { "65536", 65536 }, { "512KB", 512 << 10 }, { "4MB", 4 << 20 }, { " 8mb ", 8 << 20 }, { "2097152", 2 << 20 },
-                { "16MB", 16 << 20 }, { "1.5MB", 3 << 19 }, { "4 MB", 4 << 20 } };
+        assertEquals(JobCenterSettings.DEFAULT_MAX_REPORT_BYTES, base().maxReportSize(0).maxReportUnit("").build().maxReportBytes());
+        // 合法写法：只写数值时单位为 MB；单位不区分大小写，允许前后空白；64KB 与 16MB 为两端的边界
+        Object[][] ok = { { "8", "", 8 << 20 }, { "512", "KB", 512 << 10 }, { "4", "MB", 4 << 20 }, { " 8 ", " mb ", 8 << 20 },
+                { "64", "kb", 64 << 10 }, { "16384", "KB", 16 << 20 }, { "16", "MB", 16 << 20 }, { "1", "MB", 1 << 20 } };
         for (Object[] c : ok) {
-            String text = (String) c[0];
-            int bytes = (Integer) c[1];
-            assertEquals(bytes, JobCenterSettings.from(env(Collections.singletonMap("job-center.max-report-bytes", text))).maxReportBytes(), text);
-            assertEquals(bytes, base().maxReportBytes(text).build().maxReportBytes(), text);
-            assertEquals(bytes, base().maxReportBytes(bytes).build().maxReportBytes(), text);
-            assertDoesNotThrow(() -> JobCenterSettings.fromEnvironment(env(withServer("job-center.max-report-bytes", text))), text);
+            String size = (String) c[0];
+            String unit = (String) c[1];
+            int bytes = (Integer) c[2];
+            String text = size + " " + unit;
+            Map<String, Object> props = new LinkedHashMap<>();
+            props.put("job-center.max-report-size", size);
+            props.put("job-center.max-report-unit", unit);
+            assertEquals(bytes, JobCenterSettings.from(env(props)).maxReportBytes(), text);
+            assertEquals(bytes, base().maxReportSize(Integer.parseInt(size.trim())).maxReportUnit(unit).build().maxReportBytes(), text);
+            Map<String, Object> server = withServer("job-center.max-report-size", size);
+            server.put("job-center.max-report-unit", unit);
+            assertDoesNotThrow(() -> JobCenterSettings.fromEnvironment(env(server)).validate(), text);
         }
-        // 环境变量 JOB_CENTER_MAX_REPORT_BYTES 同样生效（Spring 的宽松匹配）
+        // 只配置单位时数值为默认的 1
+        assertEquals(1 << 10, JobCenterSettings.from(env(Collections.singletonMap("job-center.max-report-unit", "KB"))).maxReportBytes());
+        // 环境变量 JOB_CENTER_MAX_REPORT_SIZE、JOB_CENTER_MAX_REPORT_UNIT 同样生效（Spring 的宽松匹配）
         StandardEnvironment e = env(Collections.emptyMap());
         Map<String, Object> vars = new LinkedHashMap<>();
-        vars.put("JOB_CENTER_MAX_REPORT_BYTES", "512KB");
+        vars.put("JOB_CENTER_MAX_REPORT_SIZE", "512");
+        vars.put("JOB_CENTER_MAX_REPORT_UNIT", "KB");
         e.getPropertySources().addLast(new SystemEnvironmentPropertySource("env", vars));
         assertEquals(512 << 10, JobCenterSettings.fromEnvironment(e).maxReportBytes());
-        // toString 带上生效的值
-        assertTrue(base().maxReportBytes("2MB").build().toString().contains("maxReportBytes=" + (2 << 20)));
-        assertTrue(base().build().toString().contains("maxReportBytes=4194304"));
+        // toString 带上生效的数值与单位
+        assertTrue(base().maxReportSize(2).build().toString().contains("maxReportSize=2 maxReportUnit=MB"));
+        assertTrue(base().build().toString().contains("maxReportSize=1 maxReportUnit=MB"));
     }
 
     @Test
-    void maxReportBytesThatCannotBeReadOrAreOutOfRangeAreRejected() {
-        // 写法不对：单位不认识、不是数字、负数、换算后不是整数字节——没有配置 server 也直接报错，报错指出配置项和原文
-        for (String bad : new String[] { "4XB", "soon", "-5", "1.5", "0.1KB", "1 MB 2" }) {
+    void maxReportThatCannotBeReadOrIsOutOfRangeIsRejected() {
+        // 数值不是整数：没有配置 server 也直接报错，报错指出配置项和原文
+        for (String bad : new String[] { "soon", "1.5", "4MB" }) {
             IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
-                    () -> JobCenterSettings.from(env(Collections.singletonMap("job-center.max-report-bytes", bad))), bad);
-            assertTrue(e.getMessage().contains("job-center.max-report-bytes") && e.getMessage().contains("\"" + bad + "\""), e.getMessage());
-            IllegalArgumentException fromBuilder = assertThrows(IllegalArgumentException.class, () -> base().maxReportBytes(bad), bad);
-            assertTrue(fromBuilder.getMessage().contains("\"" + bad + "\""), fromBuilder.getMessage());
+                    () -> JobCenterSettings.from(env(Collections.singletonMap("job-center.max-report-size", bad))), bad);
+            assertTrue(e.getMessage().contains("job-center.max-report-size") && e.getMessage().contains("\"" + bad + "\""), e.getMessage());
         }
-        // 格式对但超出范围：太小、太大；范围与保留天数一样，配置了 server 才检查
-        for (String out : new String[] { "1000", "20000000", "1.5KB", "32MB" }) {
-            assertDoesNotThrow(() -> JobCenterSettings.from(env(Collections.singletonMap("job-center.max-report-bytes", out))).validate(),
-                    "未配置 server 时不检查范围: " + out);
+        // 单位无法识别、数值为负、换算后超出范围：配置了 server 才检查
+        IllegalArgumentException unit = assertThrows(IllegalArgumentException.class,
+                () -> JobCenterSettings.fromEnvironment(env(withServer("job-center.max-report-unit", "GB"))).validate());
+        assertTrue(unit.getMessage().contains("job-center.max-report-unit") && unit.getMessage().contains("GB"), unit.getMessage());
+        IllegalArgumentException negative = assertThrows(IllegalArgumentException.class,
+                () -> JobCenterSettings.fromEnvironment(env(withServer("job-center.max-report-size", "-5"))).validate());
+        assertTrue(negative.getMessage().contains("job-center.max-report-size") && negative.getMessage().contains("-5"), negative.getMessage());
+        for (Object[] out : new Object[][] { { "63", "KB", 64512 }, { "16385", "KB", 16778240 }, { "17", "MB", 17825792 }, { "1", "KB", 1024 } }) {
+            Map<String, Object> props = withServer("job-center.max-report-size", (String) out[0]);
+            props.put("job-center.max-report-unit", out[1]);
+            Map<String, Object> alone = new LinkedHashMap<>();
+            alone.put("job-center.max-report-size", out[0]);
+            alone.put("job-center.max-report-unit", out[1]);
+            assertDoesNotThrow(() -> JobCenterSettings.from(env(alone)).validate(), "未配置 server 时不检查范围: " + out[0] + " " + out[1]);
             IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
-                    () -> JobCenterSettings.fromEnvironment(env(withServer("job-center.max-report-bytes", out))), out);
-            assertTrue(e.getMessage().contains("job-center.max-report-bytes") && e.getMessage().contains("65536")
-                    && e.getMessage().contains("16777216") && e.getMessage().contains(String.valueOf(JobCenterSettings.parseByteSize(out))),
-                    e.getMessage());
+                    () -> JobCenterSettings.fromEnvironment(env(props)).validate(), out[0] + " " + out[1]);
+            assertTrue(e.getMessage().contains("job-center.max-report-size") && e.getMessage().contains("65536")
+                    && e.getMessage().contains("16777216") && e.getMessage().contains(String.valueOf(out[2])), e.getMessage());
         }
-        for (int bad : new int[] { 1000, 20000000, -1 }) {
-            IllegalArgumentException e = assertThrows(IllegalArgumentException.class, () -> base().maxReportBytes(bad).build().validate(),
-                    String.valueOf(bad));
-            assertTrue(e.getMessage().contains("job-center.max-report-bytes") && e.getMessage().contains(String.valueOf(bad)), e.getMessage());
+        for (Object[] bad : new Object[][] { { 1000, "MB", 1048576000 }, { 20000, "KB", 20480000 } }) {
+            IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
+                    () -> base().maxReportSize((Integer) bad[0]).maxReportUnit((String) bad[1]).build().validate(), bad[0] + " " + bad[1]);
+            assertTrue(e.getMessage().contains("job-center.max-report-size") && e.getMessage().contains(bad[0] + " " + bad[1])
+                    && e.getMessage().contains(String.valueOf(bad[2])), e.getMessage());
         }
-        assertDoesNotThrow(() -> base().maxReportBytes("64KB").build().validate());
-        assertDoesNotThrow(() -> base().maxReportBytes("16MB").build().validate());
+        assertTrue(assertThrows(IllegalArgumentException.class, () -> base().maxReportSize(-1).build().validate()).getMessage().contains("不得为负数"));
+        assertThrows(IllegalArgumentException.class, () -> base().maxReportUnit("gb").build().validate());
+        assertDoesNotThrow(() -> base().maxReportSize(64).maxReportUnit("KB").build().validate());
+        assertDoesNotThrow(() -> base().maxReportSize(16).build().validate());
     }
 
     /** 配置了 server、app、token 的 Environment，再加上给定的一项。 */

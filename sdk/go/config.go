@@ -30,18 +30,19 @@ const (
 	keyTimeout    = "shutdowntimeout" // 配置中写作 shutdown-timeout
 	keyEnabled    = "enabled"
 
-	keyAutoCreate = "autocreate" // 配置中写作 auto-create
-	keyTimezone   = "timezone"
-	keyRetention  = "retentiondays"  // 配置中写作 retention-days
-	keyLogLevel   = "loglevel"       // 配置中写作 log-level
-	keyMaxReport  = "maxreportbytes" // 配置中写作 max-report-bytes
-	keyLog        = "log"            // 嵌套一层写法：log: { level: debug }
+	keyAutoCreate    = "autocreate" // 配置中写作 auto-create
+	keyTimezone      = "timezone"
+	keyRetention     = "retentiondays" // 配置中写作 retention-days
+	keyLogLevel      = "loglevel"      // 配置中写作 log-level
+	keyMaxReportSize = "maxreportsize" // 配置中写作 max-report-size
+	keyMaxReportUnit = "maxreportunit" // 配置中写作 max-report-unit
+	keyLog           = "log"           // 嵌套一层写法：log: { level: debug }
 )
 
 // configKeys 是配置段支持的全部键（文档中的写法），报错时列出。
 var configKeys = []string{
 	"server", "app", "token", "address", "port", "bind", "advertise", "instance-name", "version", "shutdown-timeout", "enabled",
-	"auto-create", "timezone", "retention-days", "log-level", "max-report-bytes",
+	"auto-create", "timezone", "retention-days", "log-level", "max-report-size", "max-report-unit",
 }
 
 // defaultPort 是配置中只写了 bind 而未写 port 时使用的端口，与完全不写监听地址时相同。
@@ -84,12 +85,13 @@ const defaultPort = 9700
 //	timezone             程序的定时表达式所用的时区，如 Asia/Shanghai；默认 UTC
 //	retention-days       中心保留该程序执行记录和日志的天数，默认 30；-1 表示永久保留
 //
-// 以下两项只在本程序内生效，不上报给中心：
+// 以下三项只在本程序内生效，不上报给中心：
 //
 //	log-level            任务日志发送到中心的最低级别：debug、info、warn、error，默认 info；
 //	                     也可嵌套一层写为 log: { level: debug }
-//	max-report-bytes     单次推送日志、上报结果的请求体上限，日志特别多时按这个大小分批推送，默认 4194304（4 MB）；
-//	                     纯数字按字节，也可带单位写 512KB、1.5MB，范围 65536–16777216（64KB–16MB），16 MB 是中心的上限
+//	max-report-size      单次推送日志、上报结果的请求体上限的数值，日志特别多时按这个大小分批推送，默认 1；
+//	                     与单位的乘积须在 65536–16777216（64KB–16MB）之间，16 MB 是中心的上限
+//	max-report-unit      max-report-size 的单位：KB 或 MB，不区分大小写，默认 MB
 //
 // 同一项的环境变量（JOB_CENTER_SERVER 等）已设置时优先于配置文件。
 // 存在不支持的键、值的类型错误或必填项缺失时返回错误并指出具体项；取值是否合法由 New 检查。
@@ -254,17 +256,28 @@ func ConfigFromMap(m map[string]any) (Config, error) {
 			if !envWins(EnvLogLevel) {
 				cfg.LogLevel = s
 			}
-		case keyMaxReport:
-			// 留空或写 0 均视为未设置：使用默认的 4 MB
+		case keyMaxReportSize:
+			// 留空或写 0 均视为未设置：使用默认的 1 MB
 			if s, isText := value.(string); value != nil && (!isText || strings.TrimSpace(s) != "") {
-				n, ok := byteSize(value)
-				if !ok || n != 0 && (n < minReportBytes || n > maxReportBytes) {
-					return Config{}, fmt.Errorf("job-center 配置项 max-report-bytes 取值非法：%s（纯数字按字节，也可带单位写 512KB、4MB、16MB；%s）",
-						quoted(value), reportBytesRange)
+				n, ok := wholeNumber(value)
+				if !ok || n < math.MinInt32 || n > math.MaxInt32 {
+					return Config{}, badReportNumber("job-center 配置项 "+key, quoted(value))
 				}
-				if !envWins(EnvMaxReportBytes) {
-					cfg.MaxReportBytes = int(n)
+				if !envWins(EnvMaxReportSize) {
+					cfg.MaxReportSize, cfg.maxReportSizeName = int(n), "job-center 配置项 "+key
 				}
+			}
+		case keyMaxReportUnit:
+			// 留空视为未设置：使用默认的 MB；是否为 KB、MB 由 New 检查
+			s := ""
+			if value != nil {
+				var err error
+				if s, err = text(); err != nil {
+					return Config{}, err
+				}
+			}
+			if !envWins(EnvMaxReportUnit) && s != "" {
+				cfg.MaxReportUnit, cfg.maxReportUnitName = s, "job-center 配置项 "+key
 			}
 		case keyLog:
 			// 嵌套一层写法：log: { level: debug }
@@ -298,6 +311,22 @@ func ConfigFromMap(m map[string]any) (Config, error) {
 		}
 		if !envWins(EnvAddress) {
 			cfg.Address = net.JoinHostPort(bind, strconv.FormatInt(port, 10))
+		}
+	}
+
+	// 请求体上限：配置文件中写入的数值与单位在此先行检查（未写的按默认值），报错时指出配置项，无需等到启动。
+	// 数值或单位已由环境变量设置时，环境变量中的值此时尚未解析，配置文件中的两项一律留待 New 按最终生效的值检查。
+	if !envWins(EnvMaxReportSize) && !envWins(EnvMaxReportUnit) && (cfg.maxReportSizeName != "" || cfg.maxReportUnitName != "") {
+		// 只写了一项时，另一项按文档中的名称报出
+		sizeName, unitName := cfg.maxReportSizeName, cfg.maxReportUnitName
+		if sizeName == "" {
+			sizeName = "job-center 配置项 max-report-size"
+		}
+		if unitName == "" {
+			unitName = "job-center 配置项 max-report-unit"
+		}
+		if _, err := checkReportLimit(sizeName, unitName, cfg.MaxReportSize, cfg.MaxReportUnit); err != nil {
+			return Config{}, err
 		}
 	}
 
@@ -360,42 +389,60 @@ func quoted(value any) string {
 	return fmt.Sprint(value)
 }
 
-// byteSize 读取配置中的一个大小：纯数字按字节；字符串还可带单位 KB、MB，见 parseByteSize。
-func byteSize(value any) (int64, bool) {
-	if s, ok := value.(string); ok {
-		return parseByteSize(s)
-	}
-	return wholeNumber(value)
+// reportLimit 是校验后的请求体上限：生效的数值、单位与换算出的字节数。
+type reportLimit struct {
+	size  int
+	unit  string
+	bytes int64
 }
 
-var byteSizePattern = regexp.MustCompile(`(?i)^(\d+(?:\.\d+)?)\s*(KB|MB)?$`)
+// checkReportLimit 校验请求体上限并返回生效的数值、单位与字节数。单位不区分大小写，为空表示未设置，使用默认的 MB；
+// 数值为 0 表示未设置，使用默认值 1，单位照常生效；数值与单位相乘的结果须在 MinReportBytes–MaxReportBytes 之间。
+// 报错时以 sizeItem、unitItem 称呼数值与单位（配置项、环境变量名或 Config 字段名）。
+func checkReportLimit(sizeItem, unitItem string, size int, unit string) (reportLimit, error) {
+	text := strings.TrimSpace(unit)
+	unit = strings.ToUpper(text)
+	if unit == "" {
+		unit = DefaultMaxReportUnit
+	}
+	factor, ok := reportUnitFactor(unit)
+	if !ok {
+		return reportLimit{}, fmt.Errorf("%s 取值非法：%q（应为 KB 或 MB）", unitItem, text)
+	}
+	if size < 0 {
+		return reportLimit{}, fmt.Errorf("%s 取值非法：%d，应为非负整数", sizeItem, size)
+	}
+	if size == 0 {
+		size = DefaultMaxReportSize
+	}
+	// 乘积超出 int64 时按上限返回，由取值范围检查报错
+	bytes := int64(size)
+	if bytes > math.MaxInt64/factor {
+		bytes = math.MaxInt64
+	} else {
+		bytes *= factor
+	}
+	if bytes < MinReportBytes || bytes > MaxReportBytes {
+		return reportLimit{}, fmt.Errorf("%s 取值非法：%d %s（%d 字节），应在 %d–%d 之间（64KB–16MB）",
+			sizeItem, size, unit, bytes, MinReportBytes, MaxReportBytes)
+	}
+	return reportLimit{size: size, unit: unit, bytes: bytes}, nil
+}
 
-// parseByteSize 解析字符串形式的字节数：纯数字按字节，也可带单位 KB、MB（不区分大小写，数字与单位之间可有空白），
-// 如 1048576、512KB、1.5MB。KB 为 1024 字节，MB 为 1024×1024 字节；换算结果须为整数字节，否则视为非法。
-func parseByteSize(text string) (int64, bool) {
-	m := byteSizePattern.FindStringSubmatch(strings.TrimSpace(text))
-	if m == nil {
-		return 0, false
+// reportUnitFactor 返回单位 unit 对应的字节数；unit 须为大写的 KB 或 MB，其余单位返回 false。
+func reportUnitFactor(unit string) (int64, bool) {
+	switch unit {
+	case UnitKB:
+		return 1024, true
+	case UnitMB:
+		return 1024 * 1024, true
 	}
-	number, err := strconv.ParseFloat(m[1], 64)
-	if err != nil {
-		return 0, false
-	}
-	factor := 1.0
-	switch strings.ToUpper(m[2]) {
-	case "KB":
-		factor = 1024
-	case "MB":
-		factor = 1024 * 1024
-	}
-	n := number * factor
-	if n != math.Trunc(n) {
-		return 0, false // 换算结果不是整数字节
-	}
-	if n >= math.MaxInt64 {
-		return math.MaxInt64, true // 过大的值按上限返回，由取值范围检查报错
-	}
-	return int64(n), true
+	return 0, false
+}
+
+// badReportNumber 报告请求体上限的数值不是整数：item 为配置项或环境变量名，shown 为该值在报错中的写法。
+func badReportNumber(item, shown string) error {
+	return fmt.Errorf("%s 取值非法：%s（应为非负整数，与单位相乘后须在 %d–%d 字节之间）", item, shown, MinReportBytes, MaxReportBytes)
 }
 
 // wholeNumber 读取配置中的一个整数，不依赖配置库解析出的具体类型：

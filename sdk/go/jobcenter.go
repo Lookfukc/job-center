@@ -64,9 +64,10 @@ const (
 	EnvTimezone      = "JOB_CENTER_TIMEZONE"       // 应用的定时表达式所用的时区，默认 UTC
 	EnvRetentionDays = "JOB_CENTER_RETENTION_DAYS" // 中心保留该应用执行记录的天数，默认 30；-1 表示永久保留
 
-	// 以下两项只在本程序内生效，不上报给中心。
-	EnvLogLevel       = "JOB_CENTER_LOG_LEVEL"        // 任务日志发送到中心的最低级别：debug、info、warn、error，默认 info
-	EnvMaxReportBytes = "JOB_CENTER_MAX_REPORT_BYTES" // 单次推送日志、上报结果的请求体上限，默认 4194304（4 MB）
+	// 以下三项只在本程序内生效，不上报给中心。
+	EnvLogLevel      = "JOB_CENTER_LOG_LEVEL"       // 任务日志发送到中心的最低级别：debug、info、warn、error，默认 info
+	EnvMaxReportSize = "JOB_CENTER_MAX_REPORT_SIZE" // 单次推送日志、上报结果的请求体上限的数值，默认 1
+	EnvMaxReportUnit = "JOB_CENTER_MAX_REPORT_UNIT" // 该上限的单位：KB 或 MB，不区分大小写，默认 MB
 )
 
 // 默认值
@@ -76,14 +77,17 @@ const (
 	defaultRetention    = 30               // 未设置时中心保留执行记录的天数
 )
 
-// 单次请求体积上限（Config.MaxReportBytes）的默认值与取值范围
+// UnitKB、UnitMB 是请求体上限（Config.MaxReportSize）的单位；DefaultMaxReportSize、DefaultMaxReportUnit 是未设置时的
+// 数值与单位，即默认上限 1048576 字节（1 MB）；MinReportBytes、MaxReportBytes 是该上限换算为字节数后的取值范围。
 const (
-	defaultReportBytes = 4 << 20  // 默认 4194304（4 MB）；中心限制 16 MB，这里留有余量
-	minReportBytes     = 64 << 10 // 下限 65536（64 KB）
-	maxReportBytes     = 16 << 20 // 上限 16777216（16 MB）：中心一侧的限制，超了中心会拒收
+	UnitKB = "KB" // 1024 字节
+	UnitMB = "MB" // 1048576 字节
 
-	// reportBytesRange 是取值范围的提示，报错时附带。
-	reportBytesRange = "可选 65536–16777216，或 64KB–16MB"
+	DefaultMaxReportSize = 1      // 未设置时的数值
+	DefaultMaxReportUnit = UnitMB // 未设置时的单位
+
+	MinReportBytes = 64 << 10 // 下限 65536（64 KB）
+	MaxReportBytes = 16 << 20 // 上限 16777216（16 MB）：中心一侧的限制，超过时中心会拒收
 )
 
 // retryHeartbeat 是心跳上报失败后的重试间隔。测试中会调短该值。
@@ -118,10 +122,12 @@ type Config struct {
 	// 该设置只在本程序内过滤日志，不上报给中心。
 	LogLevel string
 
-	// MaxReportBytes 是单次向中心推送日志、上报结果时请求体的上限：日志特别多时按这个大小分批推送。
-	// 取值 65536–16777216（64KB–16MB），16 MB 是中心一侧的限制，超了中心会拒收；0 使用默认的 4194304（4 MB）。
-	// 只在本程序内生效，不上报给中心。配置文件和环境变量中还可带单位写（如 512KB、1.5MB），见 ConfigFromMap。
-	MaxReportBytes int
+	// MaxReportSize 是单次向中心推送日志、上报结果时请求体上限的数值，单位由 MaxReportUnit 指定：日志特别多时按这个大小分批推送。
+	// 与单位的乘积须在 65536–16777216（64KB–16MB）之间，16 MB 是中心一侧的限制，超了中心会拒收。
+	// 0 表示未设置，使用默认值 1。只在本程序内生效，不上报给中心。
+	MaxReportSize int
+	// MaxReportUnit 是 MaxReportSize 的单位：KB 或 MB，不区分大小写；为空表示未设置，使用默认的 MB。
+	MaxReportUnit string
 
 	// Disabled 为 true 时关闭执行器，对应配置项 enabled: false：不连接中心、不监听端口，注册的任务不生效。
 	// New 对此配置返回错误；包级 Run、Start、Attach 仍等待至程序退出后返回。
@@ -129,12 +135,19 @@ type Config struct {
 
 	Logger *slog.Logger // SDK 自身的日志器；为空时使用 slog.Default()
 
-	// 环境变量中的布尔值、数字格式非法时先记录原文，New 时连同变量名一并报出
-	rawAutoCreate     string
-	rawRetentionDays  string
-	rawLogLevel       string
-	rawMaxReportBytes string     // JOB_CENTER_MAX_REPORT_BYTES 的原文（可带单位，如 512KB），由 New 解析
+	// 环境变量中的布尔值、数字格式非法时先记录原文，New 时连同变量名一并报出；
+	// 请求体上限的数值与单位同样先记录原文，由 New 解析，并优先于代码中设置的值
+	rawAutoCreate    string
+	rawRetentionDays string
+	rawLogLevel      string
+	rawMaxReportSize string // JOB_CENTER_MAX_REPORT_SIZE 的原文
+	rawMaxReportUnit string // JOB_CENTER_MAX_REPORT_UNIT 的原文
+	// 请求体上限的数值、单位来自环境变量或配置文件时在此记录其名字，New 报错时使用；
+	// 为空表示由代码设置，报错时使用字段名
+	maxReportSizeName string
+	maxReportUnitName string
 	minLevel          slog.Level // LogLevel 对应的 slog 级别，由 New 计算
+	reportBytes       int        // MaxReportSize × MaxReportUnit 换算的字节数，由 New 计算
 }
 
 // ConfigFromEnv 从环境变量读取配置，未设置的项留空（由 New 填充默认值）。
@@ -177,8 +190,11 @@ func ConfigFromEnv() Config {
 			c.rawLogLevel = v
 		}
 	}
-	if v, ok := envValue(EnvMaxReportBytes); ok {
-		c.rawMaxReportBytes = v
+	if v, ok := envValue(EnvMaxReportSize); ok {
+		c.rawMaxReportSize, c.maxReportSizeName = v, EnvMaxReportSize
+	}
+	if v, ok := envValue(EnvMaxReportUnit); ok {
+		c.rawMaxReportUnit, c.maxReportUnitName = v, EnvMaxReportUnit
 	}
 	return c
 }
@@ -232,14 +248,16 @@ func (c *Config) normalize() error {
 	if c.rawLogLevel != "" {
 		return fmt.Errorf("%s 取值非法：%q（可选 debug、info、warn、error）", EnvLogLevel, c.rawLogLevel)
 	}
-	// 单次请求的体积上限：环境变量可带单位（如 512KB），原文在此解析，报错时连同变量名一并报出
-	if c.rawMaxReportBytes != "" {
-		n, ok := parseByteSize(c.rawMaxReportBytes)
-		if !ok {
-			return fmt.Errorf("%s 取值非法：%q（纯数字按字节，也可带单位写 512KB、4MB、16MB；%s）",
-				EnvMaxReportBytes, c.rawMaxReportBytes, reportBytesRange)
+	// 请求体上限：环境变量中的数值、单位优先于代码中设置的值，数值在此解析，格式非法时连同变量名一并报出
+	if c.rawMaxReportSize != "" {
+		n, err := strconv.Atoi(c.rawMaxReportSize)
+		if err != nil {
+			return badReportNumber(EnvMaxReportSize, strconv.Quote(c.rawMaxReportSize))
 		}
-		c.MaxReportBytes = int(n)
+		c.MaxReportSize = n
+	}
+	if c.rawMaxReportUnit != "" {
+		c.MaxReportUnit = c.rawMaxReportUnit
 	}
 	c.Timezone = strings.TrimSpace(c.Timezone)
 	if c.Timezone != "" {
@@ -253,15 +271,20 @@ func (c *Config) normalize() error {
 	if c.RetentionDays < -1 || c.RetentionDays > 3650 {
 		return fmt.Errorf("Config.RetentionDays 取值非法：%d，应为 -1（永久保留）或 1–3650", c.RetentionDays)
 	}
-	if c.MaxReportBytes == 0 {
-		c.MaxReportBytes = defaultReportBytes
+	// 请求体上限：单位为空、数值为 0 均表示未设置，由 checkReportLimit 填充默认值；
+	// 报错时按来源称呼：环境变量名、配置项名，由代码设置时为字段名
+	sizeName, unitName := c.maxReportSizeName, c.maxReportUnitName
+	if sizeName == "" {
+		sizeName = "Config.MaxReportSize"
 	}
-	if c.MaxReportBytes < minReportBytes || c.MaxReportBytes > maxReportBytes {
-		if c.rawMaxReportBytes != "" {
-			return fmt.Errorf("%s 取值非法：%q，即 %d 字节（%s）", EnvMaxReportBytes, c.rawMaxReportBytes, c.MaxReportBytes, reportBytesRange)
-		}
-		return fmt.Errorf("Config.MaxReportBytes 取值非法：%d，应为 65536–16777216（64KB–16MB）", c.MaxReportBytes)
+	if unitName == "" {
+		unitName = "Config.MaxReportUnit"
 	}
+	limit, err := checkReportLimit(sizeName, unitName, c.MaxReportSize, c.MaxReportUnit)
+	if err != nil {
+		return err
+	}
+	c.MaxReportSize, c.MaxReportUnit, c.reportBytes = limit.size, limit.unit, int(limit.bytes)
 	switch c.LogLevel = strings.ToLower(strings.TrimSpace(c.LogLevel)); c.LogLevel {
 	case "":
 		c.LogLevel, c.minLevel = "info", slog.LevelInfo

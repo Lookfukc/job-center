@@ -58,7 +58,7 @@ class ExecutorTest {
                 .shutdownTimeout(Duration.ofSeconds(1)).build());
     }
 
-    /** 同 {@link #use(FakeCenter)}，配置由调用方给出（用于 max-report-bytes 这类只能通过配置设置的项）。 */
+    /** 同 {@link #use(FakeCenter)}，配置由调用方给出（用于请求体上限这类只能通过配置设置的项）。 */
     private JobCenterExecutor use(FakeCenter c, JobCenterSettings settings) {
         exe = new JobCenterExecutor(settings);
         exe.setFlushInterval(Duration.ofMillis(300));
@@ -529,7 +529,7 @@ class ExecutorTest {
         int max = 64 << 10; // 通过配置把单次请求的上限压到 64 KB
         JobCenterExecutor e = use(center, JobCenterSettings.builder().server(center.baseUrl()).app("demo").token(TOKEN)
                 .bind("127.0.0.1").port(0).instanceName("inst-1").version("v1")
-                .shutdownTimeout(Duration.ofSeconds(1)).maxReportBytes("64KB").build());
+                .shutdownTimeout(Duration.ofSeconds(1)).maxReportSize(64).maxReportUnit("KB").build());
         exe.setFlushLines(1 << 20); // 运行期间不推送，全部日志留到终报，由终报前的分批推送按配置的上限切分
         int count = 2000;
         String pad = " 0123456789012345678901234567890123456789";

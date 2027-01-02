@@ -32,7 +32,7 @@ type Executor struct {
 	advertiseHost string // 上报给中心的地址
 	advertisePort string
 
-	reportBytes int // 单次推送日志、上报结果的请求体上限（Config.MaxReportBytes）
+	reportBytes int // 单次推送日志、上报结果的请求体上限：Config.MaxReportSize 按其单位换算的字节数
 
 	jobsMu sync.RWMutex
 	jobs   map[string]*Job
@@ -84,7 +84,7 @@ func New(cfg Config) (*Executor, error) {
 		client:        &http.Client{Timeout: callTimeout},
 		advertiseHost: host,
 		advertisePort: port,
-		reportBytes:   cfg.MaxReportBytes,
+		reportBytes:   cfg.reportBytes,
 		jobs:          map[string]*Job{},
 		runs:          map[string]*run{},
 		lifetime:      lifetime,
@@ -557,7 +557,7 @@ func (e *Executor) report(ctx context.Context, r *run) {
 }
 
 // reportOnce 上报一次结果，附带尚未推送的日志；失败时把尚未推送的日志全部放回队列，下次重试重新分批推送。
-// 中心限制单次请求的体积（16 MB），日志特别多时一次上报放不下：超出单次上限（reportBytes，默认 4 MB）的部分先分批推送给中心；
+// 中心限制单次请求的体积（16 MB），日志特别多时一次上报放不下：超出单次上限（reportBytes，默认 1 MB）的部分先分批推送给中心；
 // 推送不了（无法连接）时只携带开头和结尾各一部分，中间省略的行数写进日志。无论日志多少，结果都能上报。
 // 省略只是本次请求的取舍：终报成功才算这些日志处理完，终报失败时中间那段仍留在队列里，不会丢。
 func (e *Executor) reportOnce(ctx context.Context, r *run) error {

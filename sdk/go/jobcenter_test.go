@@ -464,8 +464,8 @@ func TestNewFillsDefaultsAndInfersAddress(t *testing.T) {
 	if e.cfg.ShutdownTimeout != defaultShutdownWait {
 		t.Errorf("ShutdownTimeout %s，默认应为 %s", e.cfg.ShutdownTimeout, defaultShutdownWait)
 	}
-	if e.cfg.MaxReportBytes != 4194304 || e.reportBytes != 4194304 {
-		t.Errorf("MaxReportBytes 未设置时默认应为 4194304，实际 cfg=%d executor=%d", e.cfg.MaxReportBytes, e.reportBytes)
+	if e.cfg.MaxReportSize != 1 || e.cfg.MaxReportUnit != "MB" || e.reportBytes != 1048576 {
+		t.Errorf("MaxReportSize 未设置时默认应为 1 MB（1048576 字节），实际 cfg=%d %s executor=%d", e.cfg.MaxReportSize, e.cfg.MaxReportUnit, e.reportBytes)
 	}
 	if e.cfg.Name == "" {
 		t.Error("实例名默认应为主机名")
@@ -510,27 +510,29 @@ func TestNewFillsDefaultsAndInfersAddress(t *testing.T) {
 func TestNewRejectsBadConfig(t *testing.T) {
 	good := Config{Center: "http://c:8080", App: "orders", Token: "secret-token"}
 	cases := map[string]func(*Config){
-		"没有中心地址":   func(c *Config) { c.Center = "" },
-		"中心地址没有协议": func(c *Config) { c.Center = "job-center:8080" },
-		"中心地址协议错误": func(c *Config) { c.Center = "ftp://job-center" },
-		"中心地址没有主机": func(c *Config) { c.Center = "http://" },
-		"没有应用名":    func(c *Config) { c.App = "" },
-		"应用名含空格":   func(c *Config) { c.App = "order sys" },
-		"应用名太长":    func(c *Config) { c.App = strings.Repeat("a", 64) },
-		"应用名带连续的点": func(c *Config) { c.App = "order..sync" },
-		"应用名以点开头":  func(c *Config) { c.App = ".orders" },
-		"应用名以点结尾":  func(c *Config) { c.App = "orders." },
-		"没有令牌":     func(c *Config) { c.Token = "" },
-		"令牌中含空格":   func(c *Config) { c.Token = "abc def" },
-		"监听地址没有端口": func(c *Config) { c.Address = "9700" },
-		"回调地址没有主机": func(c *Config) { c.Advertise = ":9700" },
-		"关闭等待为负数":  func(c *Config) { c.ShutdownTimeout = -time.Second },
-		"时区不合法":    func(c *Config) { c.Timezone = "Mars/Olympus" },
-		"保留天数超限":   func(c *Config) { c.RetentionDays = 3651 },
-		"保留天数为 -2": func(c *Config) { c.RetentionDays = -2 },
-		"请求体上限太小":  func(c *Config) { c.MaxReportBytes = 1000 },
-		"请求体上限太大":  func(c *Config) { c.MaxReportBytes = 20000000 },
-		"日志级别不合法":  func(c *Config) { c.LogLevel = "loud" },
+		"没有中心地址":     func(c *Config) { c.Center = "" },
+		"中心地址没有协议":   func(c *Config) { c.Center = "job-center:8080" },
+		"中心地址协议错误":   func(c *Config) { c.Center = "ftp://job-center" },
+		"中心地址没有主机":   func(c *Config) { c.Center = "http://" },
+		"没有应用名":      func(c *Config) { c.App = "" },
+		"应用名含空格":     func(c *Config) { c.App = "order sys" },
+		"应用名太长":      func(c *Config) { c.App = strings.Repeat("a", 64) },
+		"应用名带连续的点":   func(c *Config) { c.App = "order..sync" },
+		"应用名以点开头":    func(c *Config) { c.App = ".orders" },
+		"应用名以点结尾":    func(c *Config) { c.App = "orders." },
+		"没有令牌":       func(c *Config) { c.Token = "" },
+		"令牌中含空格":     func(c *Config) { c.Token = "abc def" },
+		"监听地址没有端口":   func(c *Config) { c.Address = "9700" },
+		"回调地址没有主机":   func(c *Config) { c.Advertise = ":9700" },
+		"关闭等待为负数":    func(c *Config) { c.ShutdownTimeout = -time.Second },
+		"时区不合法":      func(c *Config) { c.Timezone = "Mars/Olympus" },
+		"保留天数超限":     func(c *Config) { c.RetentionDays = 3651 },
+		"保留天数为 -2":   func(c *Config) { c.RetentionDays = -2 },
+		"请求体上限太小":    func(c *Config) { c.MaxReportSize, c.MaxReportUnit = 1, "KB" },
+		"请求体上限太大":    func(c *Config) { c.MaxReportSize = 17 },
+		"请求体上限为负数":   func(c *Config) { c.MaxReportSize = -1 },
+		"请求体上限单位不合法": func(c *Config) { c.MaxReportSize, c.MaxReportUnit = 1, "GB" },
+		"日志级别不合法":    func(c *Config) { c.LogLevel = "loud" },
 	}
 	for name, tune := range cases {
 		cfg := good
@@ -645,63 +647,156 @@ func TestConfigFromEnvAppSettings(t *testing.T) {
 	}
 }
 
-// 单次请求的体积上限：环境变量可写纯数字（字节）或带单位的大小（不区分大小写），留空或写 0 使用默认的 4 MB；
-// 超出范围、单位不认识、不是数字时 New 报错，并指出变量名、当前值和合法范围。
-func TestConfigFromEnvMaxReportBytes(t *testing.T) {
-	for value, want := range map[string]int{
-		"": defaultReportBytes, "0": defaultReportBytes, "0MB": defaultReportBytes,
-		"65536": 65536, "4194304": 4194304, "16777216": 16777216,
-		" 512KB ": 512 << 10, "2mb": 2 << 20, "16MB": 16 << 20, "1.5MB": 3 << 19, "4 MB": 4 << 20,
+// 单次请求的体积上限：环境变量 JOB_CENTER_MAX_REPORT_SIZE 为数值，JOB_CENTER_MAX_REPORT_UNIT 为单位（不区分大小写），
+// 留空或写 0 使用默认的 1 MB；单位无法识别、数值不是整数、超出范围时 New 报错，并指出变量名、当前值和合法范围。
+func TestConfigFromEnvMaxReport(t *testing.T) {
+	for _, c := range []struct {
+		size, unit string
+		wantSize   int
+		wantUnit   string
+		wantBytes  int
+	}{
+		{"", "", 1, "MB", 1 << 20}, {"0", "", 1, "MB", 1 << 20}, {"0", "MB", 1, "MB", 1 << 20}, {"4", "MB", 4, "MB", 4 << 20},
+		{"1", "", 1, "MB", 1 << 20}, {"2", "", 2, "MB", 2 << 20}, {"16", "MB", 16, "MB", 16 << 20}, {"2", "mb", 2, "MB", 2 << 20},
+		{"512", "KB", 512, "KB", 512 << 10}, {"512", "kb", 512, "KB", 512 << 10}, {" 64 ", " KB ", 64, "KB", 64 << 10},
+		{"16384", "KB", 16384, "KB", 16 << 20},
 	} {
 		quietEnv(t)
 		t.Setenv(EnvServer, "http://c:8080")
 		t.Setenv(EnvApp, "orders")
 		t.Setenv(EnvToken, "secret-token")
-		t.Setenv(EnvMaxReportBytes, value)
+		t.Setenv(EnvMaxReportSize, c.size)
+		t.Setenv(EnvMaxReportUnit, c.unit)
 		e, err := New(ConfigFromEnv())
 		if err != nil {
-			t.Errorf("%s=%q: 不应报错: %v", EnvMaxReportBytes, value, err)
+			t.Errorf("%s=%q %s=%q: 不应报错: %v", EnvMaxReportSize, c.size, EnvMaxReportUnit, c.unit, err)
 			continue
 		}
-		if e.reportBytes != want || e.cfg.MaxReportBytes != want {
-			t.Errorf("%s=%q: 上限为 %d，应为 %d", EnvMaxReportBytes, value, e.reportBytes, want)
+		if e.reportBytes != c.wantBytes || e.cfg.MaxReportSize != c.wantSize || e.cfg.MaxReportUnit != c.wantUnit {
+			t.Errorf("%s=%q %s=%q: 上限为 %d %s（%d 字节），应为 %d %s（%d 字节）",
+				EnvMaxReportSize, c.size, EnvMaxReportUnit, c.unit, e.cfg.MaxReportSize, e.cfg.MaxReportUnit, e.reportBytes,
+				c.wantSize, c.wantUnit, c.wantBytes)
 		}
 	}
-	// 单位不认识、不是数字、换算结果不是整数字节
-	for _, value := range []string{"4XB", "abc", "-5", "1.5", "0.1KB", "1 MB 2"} {
+
+	// 环境变量优先于代码中设置的值：数值与单位各自独立
+	quietEnv(t)
+	t.Setenv(EnvServer, "http://c:8080")
+	t.Setenv(EnvApp, "orders")
+	t.Setenv(EnvToken, "secret-token")
+	t.Setenv(EnvMaxReportSize, "2")
+	cfg := ConfigFromEnv()
+	cfg.MaxReportSize, cfg.MaxReportUnit = 8, "MB"
+	e, err := New(cfg)
+	if err != nil {
+		t.Fatalf("环境变量中的数值应优先于代码中的值: %v", err)
+	}
+	if e.reportBytes != 2<<20 || e.cfg.MaxReportSize != 2 || e.cfg.MaxReportUnit != "MB" {
+		t.Errorf("环境变量中的数值应优先于代码中的值，单位未设置时使用默认的 MB: size=%d unit=%s bytes=%d", e.cfg.MaxReportSize, e.cfg.MaxReportUnit, e.reportBytes)
+	}
+	t.Setenv(EnvMaxReportSize, "")
+	t.Setenv(EnvMaxReportUnit, "KB")
+	cfg = ConfigFromEnv()
+	cfg.MaxReportSize, cfg.MaxReportUnit = 64, "MB"
+	if e, err = New(cfg); err != nil || e.reportBytes != 64<<10 || e.cfg.MaxReportUnit != "KB" {
+		t.Errorf("环境变量中的单位应优先于代码中的值: size=%d unit=%s bytes=%d, err=%v", e.cfg.MaxReportSize, e.cfg.MaxReportUnit, e.reportBytes, err)
+	}
+
+	// 数值不是整数：连同变量名和原文一并报出
+	for _, value := range []string{"abc", "1.5", "512KB", "1 MB"} {
 		quietEnv(t)
 		t.Setenv(EnvServer, "http://c:8080")
 		t.Setenv(EnvApp, "orders")
 		t.Setenv(EnvToken, "secret-token")
-		t.Setenv(EnvMaxReportBytes, value)
+		t.Setenv(EnvMaxReportSize, value)
 		_, err := New(ConfigFromEnv())
-		assertBadReportBytes(t, err, EnvMaxReportBytes, strconv.Quote(value))
+		assertBadReport(t, err, EnvMaxReportSize, strconv.Quote(value))
 	}
-	// 格式合法但超出范围：太小、太大
-	for _, value := range []string{"1000", "20000000", "1.5KB", "32MB"} {
+	// 单位无法识别
+	for _, value := range []string{"GB", "bytes", "K"} {
 		quietEnv(t)
 		t.Setenv(EnvServer, "http://c:8080")
 		t.Setenv(EnvApp, "orders")
 		t.Setenv(EnvToken, "secret-token")
-		t.Setenv(EnvMaxReportBytes, value)
+		t.Setenv(EnvMaxReportUnit, value)
 		_, err := New(ConfigFromEnv())
-		assertBadReportBytes(t, err, EnvMaxReportBytes, strconv.Quote(value))
+		assertBadReport(t, err, EnvMaxReportUnit, strconv.Quote(value), "KB 或 MB")
 	}
-	// 直接填充 Config 时同样检查范围，报错指出字段名和当前值
-	_, err := New(Config{Center: "http://c:8080", App: "orders", Token: "secret-token", MaxReportBytes: 20000000})
-	assertBadReportBytes(t, err, "Config.MaxReportBytes", "20000000")
+	// 格式合法但超出范围：不足 64 KB、超过 16 MB
+	for _, c := range []struct{ size, unit, shown string }{
+		{"1", "KB", "1 KB（1024 字节）"}, {"63", "kb", "63 KB（64512 字节）"},
+		{"20000", "KB", "20000 KB（20480000 字节）"}, {"17", "MB", "17 MB（17825792 字节）"}, {"17", "", "17 MB（17825792 字节）"},
+	} {
+		quietEnv(t)
+		t.Setenv(EnvServer, "http://c:8080")
+		t.Setenv(EnvApp, "orders")
+		t.Setenv(EnvToken, "secret-token")
+		t.Setenv(EnvMaxReportSize, c.size)
+		t.Setenv(EnvMaxReportUnit, c.unit)
+		_, err := New(ConfigFromEnv())
+		assertBadReport(t, err, EnvMaxReportSize, c.shown, "65536–16777216")
+	}
+	// 数值为负数
+	quietEnv(t)
+	t.Setenv(EnvServer, "http://c:8080")
+	t.Setenv(EnvApp, "orders")
+	t.Setenv(EnvToken, "secret-token")
+	t.Setenv(EnvMaxReportSize, "-5")
+	if _, err := New(ConfigFromEnv()); err == nil {
+		t.Errorf("%s=-5: 应报错", EnvMaxReportSize)
+	} else {
+		assertBadReport(t, err, EnvMaxReportSize, "-5", "非负整数")
+	}
+
+	// 直接填充 Config 时同样检查，报错指出字段名和当前值
+	good := Config{Center: "http://c:8080", App: "orders", Token: "secret-token"}
+	base := good
+	base.MaxReportSize = 17
+	_, err = New(base)
+	assertBadReport(t, err, "Config.MaxReportSize", "17 MB（17825792 字节）", "65536–16777216")
+	base = good
+	base.MaxReportSize, base.MaxReportUnit = 4, "GB"
+	_, err = New(base)
+	assertBadReport(t, err, "Config.MaxReportUnit", `"GB"`, "KB 或 MB")
+	base = good
+	base.MaxReportSize = -1
+	_, err = New(base)
+	assertBadReport(t, err, "Config.MaxReportSize", "-1", "非负整数")
+	// 单位为空时使用默认的 MB，小写转为大写；数值为 0 时使用默认的 1 MB，单位不生效
+	for _, c := range []struct {
+		size      int
+		unit      string
+		wantSize  int
+		wantUnit  string
+		wantBytes int
+	}{
+		{2, "", 2, "MB", 2 << 20}, {512, "kb", 512, "KB", 512 << 10}, {0, "MB", 1, "MB", 1 << 20}, {0, "", 1, "MB", 1 << 20},
+		{4, "MB", 4, "MB", 4 << 20},
+	} {
+		base = good
+		base.MaxReportSize, base.MaxReportUnit = c.size, c.unit
+		e, err := New(base)
+		if err != nil {
+			t.Errorf("%d %q: 不应报错: %v", c.size, c.unit, err)
+			continue
+		}
+		if e.reportBytes != c.wantBytes || e.cfg.MaxReportSize != c.wantSize || e.cfg.MaxReportUnit != c.wantUnit {
+			t.Errorf("%d %q: 上限为 %d %s（%d 字节），应为 %d %s（%d 字节）",
+				c.size, c.unit, e.cfg.MaxReportSize, e.cfg.MaxReportUnit, e.reportBytes, c.wantSize, c.wantUnit, c.wantBytes)
+		}
+	}
 }
 
-// assertBadReportBytes 检查报错指出了配置项 item、当前值 shown（原文在报错中的写法）和合法范围。
-func assertBadReportBytes(t *testing.T, err error, item, shown string) {
+// assertBadReport 检查报错非空，且包含 want 中的各项（配置项、当前值、合法范围等）。
+func assertBadReport(t *testing.T, err error, want ...string) {
 	t.Helper()
 	if err == nil {
-		t.Errorf("%s=%s: 应报错", item, shown)
+		t.Errorf("应报错并包含 %q", want)
 		return
 	}
-	for _, want := range []string{item, shown, "65536–16777216"} {
-		if !strings.Contains(err.Error(), want) {
-			t.Errorf("%s=%s: 报错 %q 应包含 %q", item, shown, err, want)
+	for _, s := range want {
+		if !strings.Contains(err.Error(), s) {
+			t.Errorf("报错 %q 应包含 %q", err, s)
 		}
 	}
 }
@@ -1203,7 +1298,7 @@ func floodJob() Job {
 
 // shrinkRequests 把单次请求的体积上限调小到 64 KB，供 startWith 的配置修改函数调用。
 func shrinkRequests(cfg *Config) {
-	cfg.MaxReportBytes = 64 << 10
+	cfg.MaxReportSize, cfg.MaxReportUnit = 64, UnitKB
 }
 
 // noFlushWhileRunning 让任务运行期间不触发推送：全部日志留到上报结果时处理。

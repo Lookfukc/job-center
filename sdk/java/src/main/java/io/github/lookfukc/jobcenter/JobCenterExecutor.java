@@ -61,7 +61,7 @@ public final class JobCenterExecutor {
     private int maxKept = 1000;
     /** 结果上报失败时的最长重试时间 */
     private Duration reportTTL = Duration.ofHours(1);
-    /** 单次推送日志、上报结果的请求体上限，构造时取自 job-center.max-report-bytes（默认 4 MB，中心限制 16 MB）。 */
+    /** 单次推送日志、上报结果的请求体上限（字节），构造时由 job-center.max-report-size 与 max-report-unit 换算而来（默认 1 MB，中心限制 16 MB）。 */
     private int maxReportBytes = JobCenterSettings.DEFAULT_MAX_REPORT_BYTES;
     /** 心跳失败后的重试间隔 */
     private Duration retryHeartbeat = Duration.ofSeconds(10);
